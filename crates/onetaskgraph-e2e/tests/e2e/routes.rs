@@ -4065,3 +4065,61 @@ fn a_routed_task_copy_whose_task_cannot_land_takes_back_the_counterpart_it_made(
         "the plan's links are as they were"
     );
 }
+
+#[test]
+fn a_routed_task_copy_makes_no_counterpart_where_it_lands_on_a_source_without_projects_or_of_none()
+{
+    // A routed task lands on a source that holds no projects, or names a project its own source
+    // does not hold: neither has a counterpart to make, so none is made anywhere, and the task
+    // is filed under the project id it names, as before.
+    let sandbox = Sandbox::new();
+    let plan = sandbox.subdirectory(PLAN);
+    sandbox.project_document(&document(&json!({
+        PLAN: {"plugin": "local-md", "config": {"root": plan}},
+        NOTES: {
+            "plugin": "local-md",
+            "config": {"root": sandbox.subdirectory(NOTES)},
+            "routes": [
+                {"repositories": ["github.com/widgetco/*"], "to": "bare"},
+                {"repositories": ["github.com/lanternco/*"], "to": TEAM},
+            ],
+        },
+        TEAM: {"plugin": "local-md", "config": {"root": sandbox.subdirectory(TEAM)}},
+        "bare": {"plugin": "in-memory", "config": {"capabilities": {"projects": "unsupported"}}},
+    })));
+    record(&plan, "projects", "goal", "title: Goal\nstatus: todo");
+    record(
+        &plan,
+        "tasks",
+        "app",
+        "title: App\nstatus: todo\nproject: goal\nrepositories: [github.com/widgetco/app]",
+    );
+    record(
+        &plan,
+        "tasks",
+        "lamp",
+        "title: Lamp\nstatus: todo\nproject: ghost\nrepositories: [github.com/lanternco/lamp]",
+    );
+    let plan_before = tree(&plan);
+    let copied = answer(
+        &sandbox,
+        &["task", "copy", "plan:app", "plan:lamp", "--to", NOTES],
+    );
+    assert_eq!(
+        source_of(&landed(&copied, "plan:app")),
+        "bare",
+        "{copied:#}"
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&copied, "plan:lamp")),
+        "team:ghost"
+    );
+    assert!(projects_in(&sandbox, TEAM).is_empty());
+    assert!(tree(&sandbox.project().join(NOTES)).is_empty());
+    let after = tree(&plan);
+    let goal = plan.join("projects").join("goal.md").display().to_string();
+    assert_eq!(
+        after[&goal], plan_before[&goal],
+        "the plan's project records no counterpart"
+    );
+}

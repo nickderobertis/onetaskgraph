@@ -381,6 +381,11 @@ fn a_screen_places_and_judges_each_planned_write_as_its_write_then_does_reading_
         matches!(remote, Err(EngineError::ScreenReadsRemote { .. })),
         "{remote:?}"
     );
+    let error = remote.expect_err("the screen refuses");
+    assert_eq!(
+        onetaskgraph_core::Failure::from(&error).kind(),
+        "screen-reads-remote"
+    );
     assert_eq!(stores.served(), mark, "the screen sent a board a request");
 
     // A policy that cannot decide never passes, so the screen fails as the write would; and with

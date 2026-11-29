@@ -1664,7 +1664,7 @@ struct Running {
     /// this command made, because none was anywhere it reaches — see
     /// [`Engine::routed_counterpart`] — by the project's qualified id: the project's home for
     /// the rest of the command, so a task landing elsewhere is filed under a member of it.
-    routed_counterparts: BTreeMap<String, GlobalId>,
+    routed_counterparts: BTreeMap<GlobalId, GlobalId>,
     /// Every source whose first page of projects this command read to pin them — see
     /// [`Engine::pin_filing_projects`] — so it is read at most once.
     projects_paged: BTreeSet<SourceName>,
@@ -9122,10 +9122,7 @@ impl Engine {
         let made = if document {
             None
         } else {
-            running
-                .routed_counterparts
-                .get(&qualified.to_string())
-                .cloned()
+            running.routed_counterparts.get(&qualified).cloned()
         };
         let home = match made {
             Some(made) => Some(made),
@@ -9303,9 +9300,7 @@ impl Engine {
             self.relink_project(project, &landed, running, journal)
                 .await?;
         }
-        running
-            .routed_counterparts
-            .insert(project.to_string(), landed);
+        running.routed_counterparts.insert(project.clone(), landed);
         Ok(Some(created))
     }
 
