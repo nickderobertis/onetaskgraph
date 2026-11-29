@@ -1619,7 +1619,6 @@ impl Exposure {
         exposure
     }
 
-    /// Whether it exposes nothing at all.
     fn is_empty(&self) -> bool {
         self.text.is_empty()
             && self.paths.is_empty()

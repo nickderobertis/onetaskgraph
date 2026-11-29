@@ -914,3 +914,53 @@ fn tasks_screened_together_are_judged_as_their_copy_together_judges_them() {
         "a write named the folder's place rather than where it landed: {written:#?}"
     );
 }
+
+#[test]
+fn a_write_whose_term_a_replacement_rewrites_is_admitted_and_lands_rewritten() {
+    // With a replacement declared for the term, the sanitisation passes the text rewritten: the
+    // screen admits it, and the copy then writes the replacement and never the term.
+    let stores = Stores::new();
+    stores.task(
+        "in-text",
+        "Plain step",
+        OPEN,
+        "",
+        "Retry the way quietharbor does.",
+    );
+    let mut configured = stores.configured.clone();
+    configured["write_policy"]["replacements"] = json!([{"term": TERM, "with": "the-service"}]);
+    let replacing = linked(&stores._sandbox, &configured);
+    let mark = stores.served();
+    let screened = stores
+        .runtime
+        .block_on(replacing.screen(&ScreenRequest {
+            destination: name("site"),
+            writes: vec![PlannedWrite::Task {
+                item: qualified("in-text"),
+            }],
+        }))
+        .expect("the screen answers");
+    assert_eq!(screened.writes[0].verdict, ScreenVerdict::Admitted);
+    assert_eq!(stores.served(), mark, "the screen sent a board a request");
+
+    let landed = stores
+        .runtime
+        .block_on(replacing.copy(&copy_request(&["in-text"])))
+        .expect("the copy lands");
+    assert!(landed.items[0].destination().is_some(), "{landed:?}");
+    let written: Vec<String> = stores
+        .site
+        .served_since(mark.0)
+        .iter()
+        .filter(|(document, _)| is_mutation(document))
+        .map(|(document, variables)| format!("{document}{variables}").to_lowercase())
+        .collect();
+    assert!(
+        written.iter().any(|write| write.contains("the-service")),
+        "no write carried the replacement: {written:#?}"
+    );
+    assert!(
+        written.iter().all(|write| !write.contains(TERM)),
+        "a write carried the term: {written:#?}"
+    );
+}

@@ -6195,3 +6195,30 @@ fn a_routed_task_copy_out_of_a_private_plan_makes_no_public_counterpart_of_its_p
         "the private project records no counterpart"
     );
 }
+
+#[test]
+fn a_routed_task_copy_whose_counterpart_its_policy_refuses_writes_nothing() {
+    // The task is clean and its public project is not: the counterpart the copy would make of
+    // it on `site` is put to the policy before it is written, refused, and nothing of the copy
+    // is written anywhere — the draft's links included.
+    let store = routing_store(|_| json!({}));
+    store.record(
+        "draft",
+        "projects",
+        "goal",
+        &format!("title: \"{A_TEXT}\"\nstatus: todo"),
+        PLAIN,
+    );
+    store.record(
+        "draft",
+        "tasks",
+        "open",
+        &format!("title: Open work\nstatus: todo\nproject: goal\nrepositories: [{OPEN}]"),
+        PLAIN,
+    );
+    let before = store.tree();
+    let (kind, said) = store.refused(&["task", "copy", "draft:open", "--to", "site"]);
+    assert_eq!(kind, "boundary-refused", "{said}");
+    assert!(said.contains("counterpart of draft:goal"), "{said}");
+    assert_eq!(store.tree(), before, "a refused copy wrote");
+}
