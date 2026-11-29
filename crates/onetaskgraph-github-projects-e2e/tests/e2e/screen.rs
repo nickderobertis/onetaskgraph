@@ -73,6 +73,9 @@ impl Stores {
             .private("hiddenco", "vaultkeeper")
             .public("nickderobertis", "openwidget");
         let cache = sandbox.subdirectory("cache");
+        // A public folder whose own place on this machine carries the term, so a reference a copy
+        // points at a record there names it.
+        let published = sandbox.subdirectory("quietharbor-published");
         let mut configured: Value = serde_json::from_str(&document(&json!({
             "drafts": {"plugin": "local-md", "config": {"root": root}, "visibility": visibility},
             "site": {
@@ -81,6 +84,7 @@ impl Stores {
                 "routes": [{"repositories": ["github.com/widgetco/*"], "to": "vault"}],
             },
             "vault": {"plugin": "github-projects", "config": private, "visibility": "private"},
+            "published": {"plugin": "local-md", "config": {"root": published}, "visibility": "public"},
         })))
         .expect("a configuration document");
         configured["write_policy"] = home.sanitizing_write_policy_naming_home(&sandbox);
@@ -122,24 +126,8 @@ impl Stores {
     }
 
     fn copy(&self, tasks: &[&str]) -> Result<onetaskgraph_core::CopyReport, EngineError> {
-        let request = CopyRequest {
-            items: CopyItems::new(tasks.iter().map(|task| qualified(task)).collect())
-                .expect("at least one task"),
-            scope: CopyScope::Tasks,
-            status_policy: StatusPolicy::Source,
-            destination: name("site"),
-            match_by: None,
-            target_task: None,
-            recreate: false,
-            create: false,
-            dry_run: false,
-            comments: false,
-            no_link: false,
-            expect: None,
-            statuses: Vec::new(),
-            conditions: Default::default(),
-        };
-        self.runtime.block_on(self.engine.copy(&request))
+        self.runtime
+            .block_on(self.engine.copy(&copy_request(tasks)))
     }
 
     fn comment(&self, on: &str, body: &str, author: Option<&str>) -> Result<(), EngineError> {
@@ -195,6 +183,27 @@ impl onetaskgraph_core::boundary::WritePolicy for Undecided {
         Ok(onetaskgraph_core::boundary::WriteVerdict::Unavailable {
             reason: "undecided".to_owned(),
         })
+    }
+}
+
+/// A task copy of `tasks` of the folder to `site`.
+fn copy_request(tasks: &[&str]) -> CopyRequest {
+    CopyRequest {
+        items: CopyItems::new(tasks.iter().map(|task| qualified(task)).collect())
+            .expect("at least one task"),
+        scope: CopyScope::Tasks,
+        status_policy: StatusPolicy::Source,
+        destination: name("site"),
+        match_by: None,
+        target_task: None,
+        recreate: false,
+        create: false,
+        dry_run: false,
+        comments: false,
+        no_link: false,
+        expect: None,
+        statuses: Vec::new(),
+        conditions: Default::default(),
     }
 }
 
