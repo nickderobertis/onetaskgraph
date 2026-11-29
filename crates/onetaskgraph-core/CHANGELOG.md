@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.4](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.17.3...onetaskgraph-core-v0.17.4) - 2026-11-29
+
+### Added
+
+- *(templates)* [**breaking**] let a list variable hold entries of any type, refined by its schema ([#4117](https://github.com/nickderobertis/onetaskgraph/pull/4117))
+
 ## [0.17.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.17.1...onetaskgraph-core-v0.17.2) - 2026-11-27
 
 ### Added
