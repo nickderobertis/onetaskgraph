@@ -617,6 +617,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
     let sandbox = Sandbox::new();
     let plan = folders(&sandbox);
     record(&plan, "projects", "goal", "title: Goal\nstatus: todo");
+    record(&plan, "projects", "aim", "title: Aim\nstatus: todo");
     record(
         &plan,
         "tasks",
@@ -662,16 +663,40 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
         "an item no route matched says so rather than naming an entry:\n{unrouted}"
     );
 
+    // The routed task is filed under its project's counterpart in the source it landed in,
+    // made by that copy because the project had none anywhere — and a later copy of the project
+    // finds that counterpart as its home rather than making a second.
+    let counterpart = filed_under(&sandbox, &landed(&copied, "plan:app"));
+    assert_eq!(counterpart, "team:goal");
+    let reused = answer(
+        &sandbox,
+        &["project", "copy", "plan:goal", "--no-tasks", "--to", NOTES],
+    );
+    assert_eq!(landed(&reused, "plan:goal"), counterpart, "{reused:#}");
+    assert_eq!(
+        outcome(&reused, "plan:goal")["action"],
+        json!("updated"),
+        "{reused:#}"
+    );
+    let notes = tree(&sandbox.subdirectory(NOTES));
+    assert!(
+        !notes
+            .values()
+            .any(|bytes| String::from_utf8_lossy(bytes).contains("title: Goal")),
+        "a second counterpart was made in notes: {:?}",
+        notes.keys().collect::<Vec<_>>()
+    );
+
     // `task create` names the project in the source it names; routed away, the task is
     // filed under that project's member in the source it lands in, created on first need.
     let home = landed(
         &answer(
             &sandbox,
-            &["project", "copy", "plan:goal", "--no-tasks", "--to", NOTES],
+            &["project", "copy", "plan:aim", "--no-tasks", "--to", NOTES],
         ),
-        "plan:goal",
+        "plan:aim",
     );
-    assert_eq!(home, "notes:goal");
+    assert_eq!(home, "notes:aim");
     let body = sandbox.subdirectory("bodies").join("body.md");
     std::fs::write(&body, "What to do.\n").expect("a body");
     let body = body.display().to_string();
@@ -682,7 +707,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
             "create",
             NOTES,
             "--project",
-            "goal",
+            "aim",
             "--title",
             "Pets work",
             "--repository",
@@ -706,7 +731,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
             "create",
             NOTES,
             "--project",
-            "goal",
+            "aim",
             "--title",
             "Own work",
             "--repository",
@@ -729,7 +754,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
             "create",
             NOTES,
             "--project",
-            "goal",
+            "aim",
             "--title",
             "More pets work",
             "--repository",
