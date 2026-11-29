@@ -3144,7 +3144,8 @@ engine's write-back uses.
   at `onetaskgraph.origin` unless that provenance is withheld there, is as private as the task
   and its project together, and is recorded on the source project's `onetaskgraph.copies`.
   A later task of the same project, in this copy or a later one, finds it rather than making a
-  second. Every such project is created only after the copy has admitted every item, and before
+  second, and a later `project copy` of the project takes it as the project's home, which
+  already exists and so stays where it is. Every such project is created only after the copy has admitted every item, and before
   any task lands under it. It is taken back with the rest if the copy cannot finish. A
   `--no-link` copy records nothing on the source project, and a dry run creates nothing. A
   project the copy withholds from a public source, because it is private or cannot be
