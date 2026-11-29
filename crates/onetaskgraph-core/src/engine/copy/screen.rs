@@ -15,7 +15,7 @@
 //! rather than restating them. They are engine types, not schema roots — no command line
 //! serialises them — so they leave the schema bundle and both SDKs as they were.
 
-use onetaskgraph_plugin_api::{Classification, SourceName};
+use onetaskgraph_plugin_api::{Classification, CommentBody, SourceName};
 
 use super::super::boundary::{DeclaredTerm, Exposure, SanitizeSurface, WriteVerdict, located};
 use super::{
@@ -49,7 +49,10 @@ pub enum PlannedWrite {
     Comment {
         /// The item it is written on, by its qualified id where it is held.
         on: GlobalId,
-        /// Its body.
+        /// Its body. A `String` rather than a [`CommentBody`] because the consumer the
+        /// contract was stated for builds it as one; an empty body is refused by the screen as
+        /// its write refuses it.
+        // llmlint: ignore[invalid_states_unrepresentable] The contract fixes this field as `String`: a consumer in another repository builds against it, and the screen refuses an empty body as `CommentBody::new` does.
         body: String,
         /// The author it names, where the write names one — judged as `task comment add`
         /// judges the author it is given; `None` adds nothing.
@@ -145,7 +148,7 @@ impl Engine {
     /// # Errors
     ///
     /// [`EngineError`] when `request.destination` or a source a write names is not configured
-    /// or cannot be written, when a task names nothing, when a task's source counts its
+    /// or cannot be written, when a comment's body is empty, when a task names nothing, when a task's source counts its
     /// requests — [`EngineError::ScreenReadsRemote`], since a screen reads no remote item — and
     /// when the policy cannot decide, which is never a pass.
     pub async fn screen(&self, request: &ScreenRequest) -> Result<ScreenReport, EngineError> {
@@ -234,6 +237,14 @@ impl Engine {
                 }
                 PlannedWrite::Comment { on, body, author } => {
                     let destination = self.writable(&on.source)?;
+                    // A body no source takes as a comment is refused as its write refuses it,
+                    // rather than judged as though it could be written.
+                    let body = CommentBody::new(body.clone()).map_err(|error| {
+                        EngineError::SourceFailed {
+                            name: on.source.to_string(),
+                            error,
+                        }
+                    })?;
                     let exposure = Exposure::text(body.as_str())
                         .and(Exposure::metadata(author.iter().cloned()));
                     let verdict = self

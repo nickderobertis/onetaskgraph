@@ -9226,8 +9226,7 @@ impl Engine {
     /// Made as a member project is (see [`Engine::member_in`]): titled and at the status of its
     /// source project, naming the repositories of the task it is made for, admitted to the boundary before it is written, and taken back if the copy
     /// cannot finish. It is as private as the task it is made for and its source project
-    /// together, names its source project at `onetaskgraph.origin` unless that provenance is
-    /// withheld where it lands, and is recorded on its source project's `onetaskgraph.copies`
+    /// together, names its source project at `onetaskgraph.origin`, and is recorded on its source project's `onetaskgraph.copies`
     /// — unless `--no-link` — so a later copy of another task of the project files under it
     /// rather than making a second. A dry run makes nothing; neither does a source that holds no
     /// projects, or a source project that cannot be read: each is `None`.
@@ -9249,13 +9248,13 @@ impl Engine {
         // The repositories of the task it is made for, so a board creates it where that task can
         // be filed under it: GitHub files a sub-issue only beside a parent of the same owner.
         let repositories = repositories_of(&item.item).to_vec();
-        let mut metadata = BTreeMap::new();
-        if !self.withholds_provenance(&project.source, &item.to) {
-            metadata.insert(
-                GlobalId::ORIGIN_KEY.to_owned(),
-                Value::String(project.to_string()),
-            );
-        }
+        // Its origin is never withheld here: a source declared private makes the boundary
+        // active, so a project whose provenance `item.to` would withhold is withheld whole by
+        // `Engine::withholds_project` before a counterpart is ever made of it.
+        let metadata = BTreeMap::from([(
+            GlobalId::ORIGIN_KEY.to_owned(),
+            Value::String(project.to_string()),
+        )]);
         let mut made = Project {
             version: None,
             id: project.native.clone(),

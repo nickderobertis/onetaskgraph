@@ -3938,3 +3938,130 @@ fn a_linear_home_linear_rewrites_keeps_the_members_recorded_before_its_last_writ
     );
     assert_eq!(landed(&report, "plan:app").split(':').next(), Some("annex"));
 }
+
+/// The plan `goal`, held nowhere else, with `lib` routed nowhere and `app` routed to `team`.
+fn plan_spanning_two_sources(sandbox: &Sandbox) -> std::path::PathBuf {
+    let plan = folders(sandbox);
+    record(&plan, "projects", "goal", "title: Goal\nstatus: todo");
+    record(
+        &plan,
+        "tasks",
+        "lib",
+        "title: Lib\nstatus: todo\nproject: goal\nrepositories: [github.com/nickderobertis/lib]",
+    );
+    record(
+        &plan,
+        "tasks",
+        "app",
+        "title: App\nstatus: todo\nproject: goal\nrepositories: [github.com/widgetco/app]",
+    );
+    plan
+}
+
+#[test]
+fn one_task_copy_landing_a_project_s_tasks_in_two_sources_makes_a_counterpart_once_in_each() {
+    let sandbox = Sandbox::new();
+    plan_spanning_two_sources(&sandbox);
+    let copied = answer(
+        &sandbox,
+        &["task", "copy", "plan:lib", "plan:app", "--to", NOTES],
+    );
+    // The first task makes the project's counterpart where it lands, and that counterpart is
+    // the home for the rest of the copy: the routed task is filed under a member of it.
+    assert_eq!(
+        filed_under(&sandbox, &landed(&copied, "plan:lib")),
+        "notes:goal"
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&copied, "plan:app")),
+        "team:goal"
+    );
+    assert_eq!(members_of(&sandbox, "notes:goal"), vec!["team:goal"]);
+    let links = &metadata_of(&sandbox, "plan:goal")["onetaskgraph.copies"];
+    assert_eq!(links[NOTES], "notes:goal", "{links:#}");
+    assert_eq!(links[TEAM], "team:goal", "{links:#}");
+
+    // Copied again, every task is filed where it was, and no second counterpart is made.
+    let again = answer(
+        &sandbox,
+        &["task", "copy", "plan:lib", "plan:app", "--to", NOTES],
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&again, "plan:lib")),
+        "notes:goal"
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&again, "plan:app")),
+        "team:goal"
+    );
+    assert_eq!(projects_in(&sandbox, NOTES), vec!["notes:goal"]);
+    assert_eq!(projects_in(&sandbox, TEAM), vec!["team:goal"]);
+}
+
+#[test]
+fn a_dry_run_of_a_routed_task_copy_makes_no_counterpart_and_writes_nothing() {
+    let sandbox = Sandbox::new();
+    plan_spanning_two_sources(&sandbox);
+    let held = || {
+        [PLAN, NOTES, TEAM]
+            .iter()
+            .map(|folder| tree(&sandbox.project().join(folder)))
+            .collect::<Vec<_>>()
+    };
+    let before = held();
+    let dry = answer(
+        &sandbox,
+        &[
+            "task",
+            "copy",
+            "plan:lib",
+            "plan:app",
+            "--to",
+            NOTES,
+            "--dry-run",
+        ],
+    );
+    assert_eq!(held(), before, "a dry run leaves every source as it was");
+    assert_eq!(
+        outcome(&dry, "plan:app")["placed"],
+        json!({"destination": TEAM, "route": 0}),
+        "{dry:#}"
+    );
+    assert_eq!(
+        outcome(&dry, "plan:lib")["placed"],
+        json!({"destination": NOTES, "route": null}),
+        "{dry:#}"
+    );
+}
+
+#[test]
+fn a_routed_task_copy_whose_task_cannot_land_takes_back_the_counterpart_it_made() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sandbox = Sandbox::new();
+    let plan = plan_spanning_two_sources(&sandbox);
+    // `team` takes a project, and then cannot take the task filed under it.
+    let tasks = sandbox.project().join(TEAM).join("tasks");
+    std::fs::create_dir_all(&tasks).expect("the folder");
+    let plan_before = tree(&plan);
+    let set = |mode: u32| {
+        std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(mode))
+            .expect("the folder's permissions");
+    };
+    set(0o555);
+    let refusal = refused(&sandbox, &["task", "copy", "plan:app", "--to", NOTES], 1);
+    set(0o755);
+    assert!(
+        refusal.contains("Permission denied") && !refusal.contains("could not be undone"),
+        "the task's write failed and the copy was undone:\n{refusal}"
+    );
+    assert!(
+        tree(&sandbox.project().join(TEAM)).is_empty(),
+        "the counterpart the copy made was taken back"
+    );
+    assert!(tree(&sandbox.project().join(NOTES)).is_empty());
+    assert_eq!(
+        tree(&plan),
+        plan_before,
+        "the plan's links are as they were"
+    );
+}

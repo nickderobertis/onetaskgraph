@@ -703,3 +703,177 @@ fn a_screen_judges_the_body_its_copy_writes_after_the_copy_rewrites_its_links() 
     );
     assert_eq!(std::fs::read(&pointing).expect("the task"), before);
 }
+
+/// A linking caller's policy that answers every repository public, refuses a write whose text
+/// names the term, passes every other, and cannot list the terms it judges by.
+struct Unlisted;
+
+#[async_trait::async_trait]
+impl onetaskgraph_core::boundary::WritePolicy for Unlisted {
+    async fn repository_visibility(
+        &self,
+        _repository: &onetaskgraph_plugin_api::Repository,
+    ) -> Result<
+        onetaskgraph_core::boundary::RepositoryVisibility,
+        onetaskgraph_core::boundary::PolicyError,
+    > {
+        Ok(onetaskgraph_core::boundary::RepositoryVisibility::Public)
+    }
+
+    async fn check_public_write(
+        &self,
+        input: &onetaskgraph_core::boundary::PublicWriteInput,
+    ) -> Result<onetaskgraph_core::boundary::WriteVerdict, onetaskgraph_core::boundary::PolicyError>
+    {
+        Ok(if input.text.iter().any(|text| text.contains(TERM)) {
+            onetaskgraph_core::boundary::WriteVerdict::Refuse {
+                reason: "the text".to_owned(),
+            }
+        } else {
+            onetaskgraph_core::boundary::WriteVerdict::Pass
+        })
+    }
+
+    async fn declared_terms(
+        &self,
+        _request: &onetaskgraph_core::boundary::TermsRequest,
+    ) -> Result<
+        Option<Vec<onetaskgraph_core::boundary::DeclaredTerm>>,
+        onetaskgraph_core::boundary::PolicyError,
+    > {
+        Err(onetaskgraph_core::boundary::PolicyError {
+            message: "the terms cannot be listed".to_owned(),
+        })
+    }
+}
+
+#[test]
+fn a_screen_refuses_naming_no_term_a_policy_cannot_list_and_refuses_an_empty_comment() {
+    let stores = Stores::new();
+    stores.task(
+        "in-text",
+        "Plain step",
+        OPEN,
+        "",
+        "Retry the way quietharbor does.",
+    );
+    let unlisted = linked(&stores._sandbox, &stores.configured)
+        .with_write_policy(std::sync::Arc::new(Unlisted));
+    let mark = stores.served();
+    let report = stores
+        .runtime
+        .block_on(unlisted.screen(&ScreenRequest {
+            destination: name("site"),
+            writes: vec![
+                PlannedWrite::Task {
+                    item: qualified("in-text"),
+                },
+                PlannedWrite::Comment {
+                    on: "site:X-1".parse().expect("an id"),
+                    body: "Ask quietharbor first.".to_owned(),
+                    author: None,
+                },
+            ],
+        }))
+        .expect("the screen answers");
+    // Still refused, at the surface the policy stopped at — naming no term it could not list.
+    for write in &report.writes {
+        assert_eq!(
+            refused(write),
+            (RefusedSurface::Text, Vec::new()),
+            "{write:#?}"
+        );
+    }
+
+    // A comment no source takes is refused as its write refuses it, not judged.
+    let empty = stores
+        .runtime
+        .block_on(stores.engine.screen(&ScreenRequest {
+            destination: name("site"),
+            writes: vec![PlannedWrite::Comment {
+                on: "site:X-1".parse().expect("an id"),
+                body: String::new(),
+                author: None,
+            }],
+        }));
+    assert!(
+        matches!(&empty, Err(EngineError::SourceFailed { name, .. }) if name == "site"),
+        "{empty:?}"
+    );
+    assert_eq!(stores.served(), mark, "the screen sent a board a request");
+}
+
+#[test]
+fn tasks_screened_together_are_judged_as_their_copy_together_judges_them() {
+    // `pointing` names `referent` by its place in the folder. Screened together they are one
+    // copied set, as copying them together is: the reference is judged as pointing where
+    // `referent` lands, and both are admitted — and the copy of both then lands both, the
+    // reference pointed at `referent`'s issue.
+    let stores = Stores::new();
+    let plan = stores.root.join("projects");
+    std::fs::create_dir_all(&plan).expect("the folder");
+    std::fs::write(
+        plan.join("plan.md"),
+        "---\ntitle: Plan\nstatus: todo\n---\nThe plan.\n",
+    )
+    .expect("a project");
+    stores.task(
+        "referent",
+        "Referent",
+        OPEN,
+        "project: plan\n",
+        "Public work.",
+    );
+    let referent = stores
+        .root
+        .join("tasks")
+        .join("referent.md")
+        .display()
+        .to_string();
+    stores.task(
+        "pointing",
+        "Plain step",
+        OPEN,
+        "project: plan\n",
+        &format!("Read `{referent}` first."),
+    );
+    let screened = stores
+        .runtime
+        .block_on(stores.engine.screen(&ScreenRequest {
+            destination: name("site"),
+            writes: vec![
+                PlannedWrite::Task {
+                    item: qualified("referent"),
+                },
+                PlannedWrite::Task {
+                    item: qualified("pointing"),
+                },
+            ],
+        }))
+        .expect("the screen answers");
+    for write in &screened.writes {
+        assert_eq!(write.lands_on, Some(name("site")), "{write:#?}");
+        assert_eq!(write.verdict, ScreenVerdict::Admitted, "{write:#?}");
+    }
+    let mark = stores.served();
+    let landed = stores
+        .copy(&["referent", "pointing"])
+        .expect("the copy of both lands");
+    let at: Vec<String> = landed
+        .items
+        .iter()
+        .map(|outcome| outcome.destination().expect("landed").to_string())
+        .collect();
+    assert!(at.iter().all(|id| id.starts_with("site:")), "{at:?}");
+    let written: Vec<String> = stores
+        .site
+        .served_since(mark.0)
+        .iter()
+        .filter(|(document, _)| is_mutation(document))
+        .map(|(document, variables)| format!("{document}{variables}"))
+        .collect();
+    assert!(
+        written.iter().all(|write| !write.contains(&referent)),
+        "a write named the folder's place rather than where it landed: {written:#?}"
+    );
+}
