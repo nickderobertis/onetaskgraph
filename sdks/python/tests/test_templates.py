@@ -335,7 +335,7 @@ variables:
 def test_a_list_declared_items_any_reads_back_as_any_and_renders_mixed_entries(
     binary: Path, tmp_path: Path
 ) -> None:
-    """`items: any` is the generated model's `any`, and a mixed answer renders each kind."""
+    """Pins the generated enum member a Python caller compares `items` against."""
     criteria = tmp_path / "criteria.md"
     criteria.write_text(CRITERIA, encoding="utf-8", newline="\n")
     client = Client(binary, cwd=tmp_path)

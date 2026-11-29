@@ -896,8 +896,6 @@ fn a_list_of_any_items_is_reported_as_any_and_its_item_type_is_never_redeclared(
         run(&sandbox, &arguments)
     };
 
-    // The base alone reports `items: any`, in the machine output the bundle describes and in
-    // the human table.
     let base = library.join("base.md");
     let output = variables(&base, true);
     assert!(output.status.success(), "{}", stderr(&output));
@@ -912,7 +910,6 @@ fn a_list_of_any_items_is_reported_as_any_and_its_item_type_is_never_redeclared(
     let text = variables(&base, false);
     assert!(stdout(&text).contains("list<any>"), "{}", stdout(&text));
 
-    // A file redeclaring it `any` may change its description and give it a schema.
     std::fs::write(
         &task,
         "---\nonetaskgraph_template: 1\nvariables:\n  criteria:\n    description: Criteria\n    type: list\n    items: any\n    schema: {type: array, maxItems: 2}\n---\n{% extends \"base.md\" %}",
@@ -924,7 +921,6 @@ fn a_list_of_any_items_is_reported_as_any_and_its_item_type_is_never_redeclared(
     assert_eq!(described["variables"][0]["items"], "any");
     assert_eq!(described["variables"][0]["description"], "Criteria");
 
-    // One redeclaring it `string` is refused, naming both files.
     std::fs::write(
         &task,
         "---\nonetaskgraph_template: 1\nvariables:\n  criteria: {description: c, type: list, items: string}\n---\n{% extends \"base.md\" %}",
@@ -942,7 +938,6 @@ fn a_list_of_any_items_is_reported_as_any_and_its_item_type_is_never_redeclared(
     let failure: Value = serde_json::from_str(&stdout(&output)).expect("a failure document");
     assert_eq!(failure["failure"]["kind"], "template-chain-conflict");
 
-    // An `items` nobody defines is refused naming the three that exist.
     std::fs::write(
         &task,
         "---\nonetaskgraph_template: 1\nvariables:\n  criteria: {description: c, type: list, items: number}\n---\n",

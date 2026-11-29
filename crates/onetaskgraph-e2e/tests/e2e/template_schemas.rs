@@ -631,7 +631,7 @@ variables:\n  \
 {% endfor %}\n";
 
 #[test]
-fn a_list_of_any_items_holds_mixed_entries_to_its_schema_through_every_rendering_verb() {
+fn a_list_of_any_items_holds_mixed_entries_to_its_schema_through_template_render_and_task_create() {
     let fixture = Fixture::new();
     let inputs = fixture.sandbox.subdirectory("inputs");
     std::fs::write(inputs.join("any.md"), ANY_SCHEMED).expect("a template");
@@ -639,12 +639,10 @@ fn a_list_of_any_items_holds_mixed_entries_to_its_schema_through_every_rendering
     let mixed = "criteria=[Plans keep loading, {text: The gate is green, check: just check}]";
     let rendered = "- Plans keep loading\n- The gate is green (checked by just check)\n";
 
-    // `template variables` reports the item type as front matter spells it.
     let described = fixture.json(&["template", "variables", &template]);
     assert_eq!(described["variables"][0]["type"], "list");
     assert_eq!(described["variables"][0]["items"], "any");
 
-    // An answer mixing both kinds renders, each entry reaching the body as its own value.
     let output = fixture.exits(
         &[
             "template",
@@ -700,7 +698,6 @@ fn a_list_of_any_items_holds_mixed_entries_to_its_schema_through_every_rendering
         );
     }
 
-    // A task created from a conforming mixed answer lands with that rendering.
     let id = stdout(&fixture.exits(
         &[
             "task",
