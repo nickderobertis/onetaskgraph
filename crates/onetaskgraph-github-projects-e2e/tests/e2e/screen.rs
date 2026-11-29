@@ -37,6 +37,8 @@ struct Stores {
     site: GitHubBoardFields,
     vault: GitHubBoardFields,
     root: PathBuf,
+    /// The configuration document the engine was built from.
+    configured: Value,
     engine: Engine,
     runtime: tokio::runtime::Runtime,
 }
@@ -51,8 +53,13 @@ fn issue(id: &str, repo: &str) -> Value {
 
 impl Stores {
     fn new() -> Self {
+        Self::with(json!("unknown"), "drafts")
+    }
+
+    /// The stores, the folder declared `visibility` and kept in the directory `folder`.
+    fn with(visibility: Value, folder: &str) -> Self {
         let sandbox = Sandbox::new();
-        let root = sandbox.subdirectory("drafts");
+        let root = sandbox.subdirectory(folder);
         let (mut public, site) =
             github_projects_with_items(&sandbox, vec![issue("X-1", OPEN), issue(MARKED, OPEN)]);
         public["repository"] = json!(OPEN);
@@ -67,7 +74,7 @@ impl Stores {
             .public("nickderobertis", "openwidget");
         let cache = sandbox.subdirectory("cache");
         let mut configured: Value = serde_json::from_str(&document(&json!({
-            "drafts": {"plugin": "local-md", "config": {"root": root}},
+            "drafts": {"plugin": "local-md", "config": {"root": root}, "visibility": visibility},
             "site": {
                 "plugin": "github-projects", "config": public, "visibility": "public",
                 "cache": {"enabled": true, "dir": cache},
@@ -77,23 +84,13 @@ impl Stores {
         })))
         .expect("a configuration document");
         configured["write_policy"] = home.sanitizing_write_policy_naming_home(&sandbox);
-        sandbox.project_document(&configured.to_string());
-        let environment = onetaskgraph_core::Environment::from_pairs([(
-            "XDG_CONFIG_HOME",
-            sandbox.config_home().to_string_lossy().into_owned(),
-        )]);
-        let loaded = onetaskgraph_core::config::load(
-            &sandbox.project(),
-            &environment,
-            &onetaskgraph_core::config::Layer::default(),
-        )
-        .expect("the configuration loads");
-        let engine = Engine::build(&loaded.config, &loaded.secrets);
+        let engine = linked(&sandbox, &configured);
         Self {
             _sandbox: sandbox,
             site,
             vault,
             root,
+            configured,
             engine,
             runtime: tokio::runtime::Runtime::new().expect("a runtime"),
         }
@@ -156,6 +153,48 @@ impl Stores {
                     .add_comment(&on.parse().expect("an id"), &comment),
             )
             .map(|_| ())
+    }
+}
+
+/// The engine a Rust caller links over `configured`, written as this sandbox's configuration.
+fn linked(sandbox: &Sandbox, configured: &Value) -> Engine {
+    sandbox.project_document(&configured.to_string());
+    let environment = onetaskgraph_core::Environment::from_pairs([(
+        "XDG_CONFIG_HOME",
+        sandbox.config_home().to_string_lossy().into_owned(),
+    )]);
+    let loaded = onetaskgraph_core::config::load(
+        &sandbox.project(),
+        &environment,
+        &onetaskgraph_core::config::Layer::default(),
+    )
+    .expect("the configuration loads");
+    Engine::build(&loaded.config, &loaded.secrets)
+}
+
+/// A linking caller's policy that answers every repository public and cannot decide any write.
+struct Undecided;
+
+#[async_trait::async_trait]
+impl onetaskgraph_core::boundary::WritePolicy for Undecided {
+    async fn repository_visibility(
+        &self,
+        _repository: &onetaskgraph_plugin_api::Repository,
+    ) -> Result<
+        onetaskgraph_core::boundary::RepositoryVisibility,
+        onetaskgraph_core::boundary::PolicyError,
+    > {
+        Ok(onetaskgraph_core::boundary::RepositoryVisibility::Public)
+    }
+
+    async fn check_public_write(
+        &self,
+        _input: &onetaskgraph_core::boundary::PublicWriteInput,
+    ) -> Result<onetaskgraph_core::boundary::WriteVerdict, onetaskgraph_core::boundary::PolicyError>
+    {
+        Ok(onetaskgraph_core::boundary::WriteVerdict::Unavailable {
+            reason: "undecided".to_owned(),
+        })
     }
 }
 
@@ -327,6 +366,44 @@ fn a_screen_places_and_judges_each_planned_write_as_its_write_then_does_reading_
     );
     assert_eq!(stores.served(), mark, "the screen sent a board a request");
 
+    // A policy that cannot decide never passes, so the screen fails as the write would; and with
+    // no `write_policy` and no source declaring a visibility the boundary is inactive, so the
+    // same task is admitted.
+    let in_text = || ScreenRequest {
+        destination: name("site"),
+        writes: vec![task("in-text")],
+    };
+    let undecided = linked(&stores._sandbox, &stores.configured)
+        .with_write_policy(std::sync::Arc::new(Undecided));
+    let answer = stores.runtime.block_on(undecided.screen(&in_text()));
+    assert!(
+        matches!(answer, Err(EngineError::BoundaryUnavailable { .. })),
+        "{answer:?}"
+    );
+    let mut inactive = stores.configured.clone();
+    inactive
+        .as_object_mut()
+        .expect("a document")
+        .remove("write_policy");
+    for source in inactive["sources"]
+        .as_object_mut()
+        .expect("the sources")
+        .values_mut()
+    {
+        source
+            .as_object_mut()
+            .expect("a source")
+            .remove("visibility");
+    }
+    let open = linked(&stores._sandbox, &inactive);
+    let answer = stores
+        .runtime
+        .block_on(open.screen(&in_text()))
+        .expect("the screen answers");
+    assert_eq!(answer.writes[0].verdict, ScreenVerdict::Admitted);
+    linked(&stores._sandbox, &stores.configured);
+    assert_eq!(stores.served(), mark, "the screen sent a board a request");
+
     // The store's real writes agree. The admitted tasks land — the private one on the private
     // board — and so does the admitted comment.
     let landed = stores
@@ -435,4 +512,109 @@ fn a_screen_places_and_judges_each_planned_write_as_its_write_then_does_reading_
     );
     assert_eq!(stores.site.comments_on("X-1").len(), comments);
     assert!(stores.site.comments_on(MARKED).is_empty());
+}
+
+/// A private folder kept in `folder`, holding the plan `plan` with the private task `notes` and
+/// the public task `link-only`, whose content names `notes` by its place on this machine.
+fn naming_a_private_record(folder: &str) -> (Stores, String) {
+    let stores = Stores::with(json!("private"), folder);
+    let plan = stores.root.join("projects");
+    std::fs::create_dir_all(&plan).expect("the folder");
+    std::fs::write(
+        plan.join("plan.md"),
+        "---\ntitle: Plan\nstatus: todo\n---\nThe plan.\n",
+    )
+    .expect("a project");
+    stores.task(
+        "notes",
+        "Notes",
+        ROUTED,
+        "project: plan\n",
+        "Private notes.",
+    );
+    let notes = stores
+        .root
+        .join("tasks")
+        .join("notes.md")
+        .display()
+        .to_string();
+    stores.task(
+        "link-only",
+        "Plain step",
+        OPEN,
+        "project: plan\n",
+        &format!("Read `{notes}` first."),
+    );
+    (stores, notes)
+}
+
+/// What the screen answers for `link-only` copied to `site`, and whether it read a board.
+fn screen_link_only(stores: &Stores) -> (ScreenVerdict, bool) {
+    let mark = stores.served();
+    let screened = stores
+        .runtime
+        .block_on(stores.engine.screen(&ScreenRequest {
+            destination: name("site"),
+            writes: vec![PlannedWrite::Task {
+                item: qualified("link-only"),
+            }],
+        }))
+        .expect("the screen answers");
+    assert_eq!(screened.writes[0].lands_on, Some(name("site")));
+    (screened.writes[0].verdict.clone(), stores.served() != mark)
+}
+
+#[test]
+fn a_screen_judges_the_body_its_copy_writes_after_the_copy_rewrites_its_links() {
+    // A body naming a private record by its place: the copy takes the place out before it is
+    // screened, reading the private sources' places to know it, and the screen does the same.
+    let (stores, notes) = naming_a_private_record("drafts");
+    let (verdict, read) = screen_link_only(&stores);
+    assert_eq!(verdict, ScreenVerdict::Admitted);
+    assert!(
+        read,
+        "the screen made none of the reads its copy's rewrite makes"
+    );
+    let mark = stores.served();
+    let landed = stores.copy(&["link-only"]).expect("the copy lands");
+    assert!(landed.items[0].destination().is_some(), "{landed:?}");
+    let written: Vec<String> = stores
+        .site
+        .served_since(mark.0)
+        .iter()
+        .filter(|(document, _)| is_mutation(document))
+        .map(|(document, variables)| format!("{document}{variables}"))
+        .collect();
+    assert!(!written.is_empty());
+    assert!(
+        written.iter().all(|write| !write.contains(&notes)),
+        "a write named the private record's place: {written:#?}"
+    );
+
+    // Where that place itself carries a term, the copy refuses it — it screens what it rewrote
+    // from, so what it writes is what the policy passed — and the screen says so first.
+    let (stores, _) = naming_a_private_record("quietharbor-drafts");
+    let (verdict, _) = screen_link_only(&stores);
+    let ScreenVerdict::Refused(refusal) = verdict else {
+        panic!("refused, not {verdict:?}");
+    };
+    assert_eq!(
+        (refusal.surface, refusal.terms),
+        (RefusedSurface::Text, vec![TERM.to_owned()])
+    );
+    let mark = stores.served();
+    let error = stores
+        .copy(&["link-only"])
+        .expect_err("the copy is refused");
+    assert!(
+        matches!(error, EngineError::BoundaryRefused { .. }),
+        "{error}"
+    );
+    assert!(
+        !stores
+            .sent_since(mark)
+            .iter()
+            .any(|(document, _)| is_mutation(document)),
+        "a refused copy wrote"
+    );
 }

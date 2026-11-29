@@ -1,12 +1,15 @@
 //! `Engine::screen`: where each of a caller's planned writes would land and whether the public
-//! boundary would refuse it, decided before anything is written — and without reading a board.
+//! boundary would refuse it, decided before anything is written.
 //!
 //! A task is placed by the very routing a copy places it by ([`Engine::placement_of`]), and a
 //! write landing anywhere not declared private is put to the same `write_policy` sanitisation,
-//! over the same exposure, that its write would be. What a screen reads is configuration, the
-//! items it is named in sources whose requests spend nothing — a folder of Markdown — and the
-//! host's write-policy commands: never a board, an item of a source that counts its requests,
-//! or a destination's live visibility.
+//! over the same exposure, that its write would be — its body after the link rewriting the copy
+//! makes first. What a screen reads is configuration, the items it is named in sources whose
+//! requests spend nothing — a folder of Markdown — and the host's write-policy commands. It reads
+//! no item of a source that counts its requests and no destination's live visibility, and a
+//! write whose body holds no address reads no board at all; one whose body may hold one makes
+//! exactly the reads that copy's rewriting makes: the locations of the sources declared private,
+//! and the counterparts its references name.
 //!
 //! These declarations are the contract's one source: a consumer imports them from this crate
 //! rather than restating them. They are engine types, not schema roots — no command line
@@ -62,6 +65,7 @@ pub struct ScreenReport {
 }
 
 /// What a screen found of one planned write.
+// llmlint: ignore[invalid_states_unrepresentable] The contract `of-visibility-routing` builds against states these four fields exactly, `lands_on` an `Option` beside the verdict; `Engine::screen` is the one constructor and sets `lands_on` and `visibility` to `None` exactly when the verdict is `Unplaceable`, which `tests/e2e/screen.rs` and `routed_counterpart.rs` assert.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScreenedWrite {
     /// The request entry's position.
@@ -127,13 +131,14 @@ impl From<SanitizeSurface> for RefusedSurface {
 
 impl Engine {
     /// Where each of `request`'s planned writes would land, and whether the public boundary
-    /// would refuse it — before any is made, reading no board.
+    /// would refuse it — before any is made.
     ///
     /// A task is placed as a copy to `request.destination` places it, by its own repositories
     /// and classification; a private one its routes send nowhere declared private is
     /// [`ScreenVerdict::Unplaceable`]. A comment lands where the item it is written on is held.
     /// A write landing on a source not declared private is put, while the boundary is active, to
-    /// the same `write_policy` check, over the same exposure, its write would be; one landing on
+    /// the same `write_policy` check, over the same exposure, its write would be — a task's body
+    /// after the link rewriting its copy makes first, reading what that rewriting reads; one landing on
     /// a source declared private is admitted here, its backend's agreement being the write's own
     /// check, and so is whether the item a comment is written on is itself private.
     ///
@@ -161,7 +166,20 @@ impl Engine {
             statuses: Vec::new(),
             conditions: Default::default(),
         };
-        let mut running = super::Running::default();
+        // The tasks named together are one copied set, as a copy of them would be: a body's
+        // reference to another of them is rewritten to where that one lands.
+        let mut running = super::Running {
+            carries_work: true,
+            resolvable: request
+                .writes
+                .iter()
+                .filter_map(|write| match write {
+                    PlannedWrite::Task { item } => Some(item.clone()),
+                    PlannedWrite::Comment { .. } => None,
+                })
+                .collect(),
+            ..super::Running::default()
+        };
         let mut terms = None;
         let mut writes = Vec::with_capacity(request.writes.len());
         for (index, write) in request.writes.iter().enumerate() {
@@ -191,9 +209,21 @@ impl Engine {
                         continue;
                     }
                     let destination = self.writable(&to)?;
-                    let planned = self
+                    let mut planned = self
                         .screened_plan(source, read, to.clone(), classification)
                         .await?;
+                    // The body a copy screens is the one it writes: its private addresses taken
+                    // out and its references pointed where they land, by the copy's own steps.
+                    self.prepare_public_body(&mut planned, &mut running).await?;
+                    let copied = running.resolvable.clone();
+                    self.rewrite_references(
+                        std::slice::from_mut(&mut planned),
+                        &copied,
+                        running.carries_work,
+                        &mut running.references,
+                        None,
+                    )
+                    .await?;
                     note_private(&mut running, &planned);
                     let exposure =
                         exposure_of(&planned, |far| self.withholds(&to, far, &running.private));

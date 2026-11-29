@@ -470,3 +470,32 @@ fn a_routed_copy_holding_a_refused_or_unplaceable_task_is_refused_whole_making_n
         "{screened:#?}"
     );
 }
+
+#[test]
+fn without_a_link_a_routed_counterpart_is_found_again_by_its_origin() {
+    let setup = Setup::new();
+    setup.task("open-a", OPEN, "Public work.");
+    setup.task("open-b", OPEN, "More public work.");
+    let plan = setup.plan_file();
+
+    // `--no-link` writes nothing to the source, its project included: the counterpart it makes
+    // names that project as its origin, and the next copy finds it by that rather than making a
+    // second.
+    let (first, _) = setup.ok(&["task", "copy", "drafts:open-a", "--to", "site", "--no-link"]);
+    let (second, _) = setup.ok(&["task", "copy", "drafts:open-b", "--to", "site", "--no-link"]);
+    assert_eq!(
+        setup.plan_file(),
+        plan,
+        "a --no-link copy wrote to the source project"
+    );
+    assert_eq!(
+        setup.site.items_titled("Launch plan").len(),
+        1,
+        "a second counterpart"
+    );
+    let filed = |report: &Value, id: &str| {
+        setup.shown("task", &Setup::landed(report, id))["project"].clone()
+    };
+    assert!(filed(&first, "open-a").is_string(), "{first:#}");
+    assert_eq!(filed(&first, "open-a"), filed(&second, "open-b"));
+}
