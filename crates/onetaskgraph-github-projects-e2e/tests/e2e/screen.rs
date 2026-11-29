@@ -554,10 +554,9 @@ fn naming_a_private_record(folder: &str) -> (Stores, String) {
         "project: plan\n",
         "Private notes.",
     );
-    let notes = stores
-        .root
-        .join("tasks")
-        .join("notes.md")
+    // The place the folder reports: its canonical path, which on Windows is not the joined one.
+    let notes = std::fs::canonicalize(stores.root.join("tasks").join("notes.md"))
+        .expect("the task's place")
         .display()
         .to_string();
     stores.task(
@@ -659,10 +658,9 @@ fn a_screen_judges_the_body_its_copy_writes_after_the_copy_rewrites_its_links() 
         "project: plan\n",
         "Public work.",
     );
-    let referent = stores
-        .root
-        .join("tasks")
-        .join("referent.md")
+    // The place the folder reports: its canonical path, which on Windows is not the joined one.
+    let referent = std::fs::canonicalize(stores.root.join("tasks").join("referent.md"))
+        .expect("the task's place")
         .display()
         .to_string();
     stores.task(
@@ -866,10 +864,9 @@ fn tasks_screened_together_are_judged_as_their_copy_together_judges_them() {
         "project: plan\n",
         "Public work.",
     );
-    let referent = stores
-        .root
-        .join("tasks")
-        .join("referent.md")
+    // The place the folder reports: its canonical path, which on Windows is not the joined one.
+    let referent = std::fs::canonicalize(stores.root.join("tasks").join("referent.md"))
+        .expect("the task's place")
         .display()
         .to_string();
     stores.task(
