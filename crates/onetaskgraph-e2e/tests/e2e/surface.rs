@@ -303,7 +303,7 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
     assert_eq!(bundle["version"], 72);
-    // Version 72: a list variable's `items: any`.
+    // `any` is appended, never inserted: both SDKs generate their enum from this order.
     let item_types: Vec<&str> = bundle["roots"]["ItemType"]["oneOf"]
         .as_array()
         .expect("an item vocabulary")

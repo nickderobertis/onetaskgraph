@@ -294,7 +294,7 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
     assert emitted_bundle["version"] == 72
-    # Version 72: a list variable's `items: any`.
+    # `any` is appended, never inserted: both SDKs generate their enum from this order.
     item_types = [branch["const"] for branch in emitted_bundle["roots"]["ItemType"]["oneOf"]]
     assert item_types == ["string", "object", "any"]
     # Version 71: a find search's `limit` and its answer's `limited`.
