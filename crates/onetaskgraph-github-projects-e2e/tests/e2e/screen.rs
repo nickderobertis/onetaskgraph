@@ -31,6 +31,12 @@ const STRANDED: &str = "hiddenco/vaultkeeper";
 /// An issue of the public board whose id carries the term.
 const MARKED: &str = "QUIETHARBOR-7";
 
+/// A real write's answer, its refusal boxed as a caller holding several would hold it.
+type Written<T> = Result<T, Box<EngineError>>;
+
+/// One refused write, named for its assertion, and the call that makes it.
+type Refusal<'a> = (&'a str, Box<dyn Fn() -> Written<()> + 'a>);
+
 struct Stores {
     /// Held so the sandbox outlives every board and file the stores use.
     _sandbox: Sandbox,
@@ -125,12 +131,13 @@ impl Stores {
         sent
     }
 
-    fn copy(&self, tasks: &[&str]) -> Result<onetaskgraph_core::CopyReport, EngineError> {
+    fn copy(&self, tasks: &[&str]) -> Written<onetaskgraph_core::CopyReport> {
         self.runtime
             .block_on(self.engine.copy(&copy_request(tasks)))
+            .map_err(Box::new)
     }
 
-    fn comment(&self, on: &str, body: &str, author: Option<&str>) -> Result<(), EngineError> {
+    fn comment(&self, on: &str, body: &str, author: Option<&str>) -> Written<()> {
         let comment = NewComment {
             body: onetaskgraph_plugin_api::CommentBody::new(body.to_owned()).expect("a body"),
             author: author.map(str::to_owned),
@@ -141,6 +148,7 @@ impl Stores {
                     .add_comment(&on.parse().expect("an id"), &comment),
             )
             .map(|_| ())
+            .map_err(Box::new)
     }
 }
 
@@ -435,7 +443,7 @@ fn a_screen_places_and_judges_each_planned_write_as_its_write_then_does_reading_
     // sends neither board the term.
     let issues = (stores.site.issues(), stores.vault.issues());
     let comments = stores.site.comments_on("X-1").len();
-    let refusals: Vec<(&str, Box<dyn Fn() -> Result<(), EngineError> + '_>)> = vec![
+    let refusals: Vec<Refusal<'_>> = vec![
         (
             "in-text",
             Box::new(|| stores.copy(&["in-text"]).map(|_| ())),
@@ -474,12 +482,12 @@ fn a_screen_places_and_judges_each_planned_write_as_its_write_then_does_reading_
         let error = write().expect_err(what);
         if what == "stranded" {
             assert!(
-                matches!(error, EngineError::NotPrivateDestination { .. }),
+                matches!(*error, EngineError::NotPrivateDestination { .. }),
                 "{what}: {error}"
             );
         } else {
             assert!(
-                matches!(error, EngineError::BoundaryRefused { .. }),
+                matches!(*error, EngineError::BoundaryRefused { .. }),
                 "{what}: {error}"
             );
         }
@@ -616,7 +624,7 @@ fn a_screen_judges_the_body_its_copy_writes_after_the_copy_rewrites_its_links() 
         .copy(&["link-only"])
         .expect_err("the copy is refused");
     assert!(
-        matches!(error, EngineError::BoundaryRefused { .. }),
+        matches!(*error, EngineError::BoundaryRefused { .. }),
         "{error}"
     );
     assert!(
@@ -626,4 +634,72 @@ fn a_screen_judges_the_body_its_copy_writes_after_the_copy_rewrites_its_links() 
             .any(|(document, _)| is_mutation(document)),
         "a refused copy wrote"
     );
+
+    // And the screen judges what the rewriting writes rather than what it read: a body naming a
+    // record already copied to a folder whose own place carries the term is clean as read, and
+    // carries the term once its reference points at that copy — which the copy refuses, and so
+    // does the screen.
+    let stores = Stores::new();
+    let plan = stores.root.join("projects");
+    std::fs::create_dir_all(&plan).expect("the folder");
+    std::fs::write(
+        plan.join("plan.md"),
+        "---\ntitle: Plan\nstatus: todo\n---\nThe plan.\n",
+    )
+    .expect("a project");
+    stores.task(
+        "referent",
+        "Referent",
+        OPEN,
+        "project: plan\n",
+        "Public work.",
+    );
+    let referent = stores
+        .root
+        .join("tasks")
+        .join("referent.md")
+        .display()
+        .to_string();
+    stores.task(
+        "pointing",
+        "Plain step",
+        OPEN,
+        "project: plan\n",
+        &format!("Read `{referent}` first."),
+    );
+    let to_published = |tasks: &[&str]| {
+        let request = CopyRequest {
+            destination: name("published"),
+            ..copy_request(tasks)
+        };
+        stores
+            .runtime
+            .block_on(stores.engine.copy(&request))
+            .map_err(Box::new)
+    };
+    to_published(&["referent"]).expect("the referent is copied");
+    let screened = stores
+        .runtime
+        .block_on(stores.engine.screen(&ScreenRequest {
+            destination: name("published"),
+            writes: vec![PlannedWrite::Task {
+                item: qualified("pointing"),
+            }],
+        }))
+        .expect("the screen answers");
+    let ScreenVerdict::Refused(refusal) = &screened.writes[0].verdict else {
+        panic!("refused, not {screened:#?}");
+    };
+    assert_eq!(
+        (refusal.surface, refusal.terms.clone()),
+        (RefusedSurface::Text, vec![TERM.to_owned()])
+    );
+    let pointing = stores.root.join("tasks").join("pointing.md");
+    let before = std::fs::read(&pointing).expect("the task");
+    let error = to_published(&["pointing"]).expect_err("the copy is refused");
+    assert!(
+        matches!(*error, EngineError::BoundaryRefused { .. }),
+        "{error}"
+    );
+    assert_eq!(std::fs::read(&pointing).expect("the task"), before);
 }
