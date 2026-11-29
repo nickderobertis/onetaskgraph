@@ -88,6 +88,10 @@ pub use engine::{
     UpdateFields, graph_label, settled,
 };
 pub use engine::{
+    BoundaryRefusal, PlannedWrite, RefusedSurface, ScreenReport, ScreenRequest, ScreenVerdict,
+    ScreenedWrite,
+};
+pub use engine::{
     DocumentCreate, ProjectCreate, Regenerated, Regeneration, RenderRequest, RenderTemplate,
     RenderedRecord, TaskCreate, TaskCreated, TemplateAnswers, UnusedAnswers,
 };

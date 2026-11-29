@@ -48,6 +48,7 @@ mod privacy;
 mod projections;
 mod query;
 mod record;
+mod screen;
 mod sections;
 mod snapshot;
 use crate::section_links::{LinearSectionForm, SectionForm};
@@ -56,6 +57,10 @@ pub use locate::{
 };
 use onetaskgraph_plugin_api::StoredHeading;
 pub use projections::{MirrorTarget, PublicProjection, PublicProjections};
+pub use screen::{
+    BoundaryRefusal, PlannedWrite, RefusedSurface, ScreenReport, ScreenRequest, ScreenVerdict,
+    ScreenedWrite,
+};
 pub(super) use snapshot::single as single_detail;
 
 use query::{Slot, failed};
@@ -1655,6 +1660,11 @@ struct Running {
     /// Keyed by the source project and the source the item lands in, because a routed task
     /// lands in its home's member project rather than in the home.
     filings: BTreeMap<(String, SourceName), Option<NativeId>>,
+    /// Each source project a routed task of this command was filed under a counterpart of that
+    /// this command made, because none was anywhere it reaches — see
+    /// [`Engine::routed_counterpart`] — by the project's qualified id: every source it made one
+    /// in, so a task landing in another is given one of its own rather than a member.
+    routed_counterparts: BTreeMap<String, Vec<GlobalId>>,
     /// Every source whose first page of projects this command read to pin them — see
     /// [`Engine::pin_filing_projects`] — so it is read at most once.
     projects_paged: BTreeSet<SourceName>,
@@ -9103,6 +9113,21 @@ impl Engine {
             running.filings.insert(key, Some(link.native.clone()));
             return Ok(Some(link.native));
         }
+        // A project a routed task of this copy already gave a counterpart had none anywhere
+        // reachable, so each other source a task of it lands on is given its own.
+        if !document && let Some(made) = running.routed_counterparts.get(&qualified.to_string()) {
+            let made = made.clone();
+            let filed = match made.iter().find(|made| made.source == item.to) {
+                Some(made) => Some(made.native.clone()),
+                None if self.withholds_project(&qualified, &item.to, running).await => None,
+                None => {
+                    self.routed_counterpart(request, item, &qualified, running, journal)
+                        .await?
+                }
+            };
+            running.filings.insert(key, filed.clone());
+            return Ok(filed);
+        }
         let home = self.find_home(request, &qualified, running).await?;
         if document
             && request.recreate
@@ -9114,15 +9139,149 @@ impl Engine {
         }
         let filed = match home {
             Some(home) if home.source == item.to => Some(home.native),
-            Some(home) => {
-                self.member_in(request.dry_run, &home, &item.to, None, running, journal)
-                    .await?
-            }
+            // A counterpart an earlier routed task copy made where this one lands, which its
+            // source project links to there, is that counterpart rather than a member beside it.
+            Some(home) => match self.linked_in(&qualified, &item.to, running).await? {
+                Some(direct) => Some(direct),
+                None => {
+                    self.member_in(request.dry_run, &home, &item.to, None, running, journal)
+                        .await?
+                }
+            },
             None if self.withholds_project(&qualified, &item.to, running).await => None,
+            // A routed copy files a task under a counterpart of its project where it lands, made
+            // there once: a source project's id means nothing to another source, and a board
+            // cannot file anything under it.
+            None if self.routes.routes(&request.destination) && !document => {
+                match self
+                    .routed_counterpart(request, item, &qualified, running, journal)
+                    .await?
+                {
+                    Some(made) => Some(made),
+                    // A dry run — `task locate`'s included — makes nothing, and answers as before.
+                    None => Some(project.clone()),
+                }
+            }
             None => Some(project.clone()),
         };
         running.filings.insert(key, filed.clone());
         Ok(filed)
+    }
+
+    /// The project `project`'s own `onetaskgraph.copies` link names in `to`, when `to` holds it
+    /// and it names `project` as its origin — or names none, where that provenance is withheld.
+    async fn linked_in(
+        &self,
+        project: &GlobalId,
+        to: &SourceName,
+        running: &mut Running,
+    ) -> Result<Option<NativeId>, EngineError> {
+        let Some(link) = self.project_link(project, to, running).await? else {
+            return Ok(None);
+        };
+        let there = self.writable(to)?;
+        let named = there
+            .source()
+            .get_project(&link.native)
+            .await
+            .map_err(|error| refused(there, error))?;
+        let withheld = self.withholds_provenance(&project.source, to);
+        Ok(named
+            .filter(|named| {
+                origin_of(&named.metadata).as_ref() == Some(project)
+                    || (withheld && origin_of(&named.metadata).is_none())
+            })
+            .map(|_| link.native))
+    }
+
+    /// A counterpart of the source project `project` in the source `item` lands in, created
+    /// there for a routed task copy that found none in any source it reaches — the copy's own
+    /// destination or a source its routes name.
+    ///
+    /// Made as a member project is (see [`Engine::member_in`]): titled and at the status of its
+    /// source project, admitted to the boundary before it is written, and taken back if the copy
+    /// cannot finish. It is as private as the task it is made for and its source project
+    /// together, names its source project at `onetaskgraph.origin` unless that provenance is
+    /// withheld where it lands, and is recorded on its source project's `onetaskgraph.copies`
+    /// — unless `--no-link` — so a later copy of another task of the project files under it
+    /// rather than making a second. A dry run makes nothing; neither does a source that holds no
+    /// projects, or a source project that cannot be read: each is `None`.
+    async fn routed_counterpart(
+        &self,
+        request: &CopyRequest,
+        item: &Planned,
+        project: &GlobalId,
+        running: &mut Running,
+        journal: &mut Journal,
+    ) -> Result<Option<NativeId>, EngineError> {
+        let there = self.writable(&item.to)?;
+        if request.dry_run || !there.source().capabilities().projects.is_native() {
+            return Ok(None);
+        }
+        let Some(held) = self.source_project(project, running).await? else {
+            return Ok(None);
+        };
+        let mut metadata = BTreeMap::new();
+        if !self.withholds_provenance(&project.source, &item.to) {
+            metadata.insert(
+                GlobalId::ORIGIN_KEY.to_owned(),
+                Value::String(project.to_string()),
+            );
+        }
+        let mut made = Project {
+            version: None,
+            id: project.native.clone(),
+            title: held.title.clone(),
+            content: None,
+            status: held.status.clone(),
+            labels: Vec::new(),
+            url: None,
+            location: None,
+            created_at: None,
+            updated_at: None,
+            metadata,
+            repositories: Vec::new(),
+            classification: item.classification.strictest(held.classification),
+        };
+        let rewrite = self
+            .admit(
+                there,
+                &Outbound {
+                    item: format!("the counterpart of {project} in {}", item.to),
+                    classification: made.classification,
+                    target: WriteTarget::New {
+                        repositories: &[],
+                        project: None,
+                    },
+                    exposure: &Exposure::of_project(&made),
+                },
+            )
+            .await?;
+        rewrite.project(&mut made);
+        let created =
+            crate::expandable_blocks::authored(there.source().write_project(&ItemWrite {
+                target: None,
+                item: made,
+                depends_on: Vec::new(),
+            }))
+            .await
+            .map_err(|error| create_refused(there, Creating::Project, error))?;
+        journal.record(Undo::Created {
+            at: item.to.clone(),
+            kind: Level::Project,
+            id: created.clone(),
+        });
+        let landed = GlobalId::new(item.to.clone(), created.clone());
+        if !request.no_link {
+            self.relink_project(project, &landed, running, journal)
+                .await?;
+        }
+        running
+            .routed_counterparts
+            .entry(project.to_string())
+            .or_default()
+            .push(landed);
+        Ok(Some(created))
     }
 
     /// The source project `project`, read once per command.
