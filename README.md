@@ -3141,8 +3141,9 @@ engine's write-back uses.
   be filed under it, and is also recorded on the source project's own `onetaskgraph.copies`.
   When the project has no counterpart in any source the copy reaches, the copy creates one on
   the source the task lands on, once. It has the source project's title and status, names it
-  at `onetaskgraph.origin` unless that provenance is withheld there, is as private as the task
-  and its project together, and is recorded on the source project's `onetaskgraph.copies`.
+  at `onetaskgraph.origin`, is as private as the task and its project together, and is
+  recorded on the source project's `onetaskgraph.copies`. A source that holds no projects
+  gets no counterpart, and neither does a project the task's own source does not hold.
   A later task of the same project, in this copy or a later one, finds it rather than making a
   second, and a later `project copy` of the project takes it as the project's home, which
   already exists and so stays where it is. Every such project is created only after the copy has admitted every item, and before
@@ -3423,7 +3424,7 @@ in request order. Each gives the write's `index`, `lands_on`, `lands_on`'s decla
   private, which is exactly a task a copy refuses for its placement.
 
 A comment is judged on its body and author, and on the item it names, which a refusal of it
-would print. Whether that item is itself private stays the write's own check. A task is judged
+would print. An empty body is refused, as its write refuses it. Whether that item is itself private stays the write's own check. A task is judged
 as a copy creating it would screen it, its body after the copy's own link rewriting: a private
 record's place taken out, and each reference pointed at its counterpart. A copy names its item by
 its source id, so a term in that id is refused as `Metadata`.
