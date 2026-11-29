@@ -704,8 +704,9 @@ fn a_screen_judges_the_body_its_copy_writes_after_the_copy_rewrites_its_links() 
     assert_eq!(std::fs::read(&pointing).expect("the task"), before);
 }
 
-/// A linking caller's policy that answers every repository public, refuses a write whose text
-/// names the term, passes every other, and cannot list the terms it judges by.
+/// A linking caller's policy that only checks: it answers every repository public, refuses a
+/// write any entry of which — text, path or short field — names the term, says nothing of
+/// which entry that was, and cannot list the terms it judges by.
 struct Unlisted;
 
 #[async_trait::async_trait]
@@ -725,13 +726,19 @@ impl onetaskgraph_core::boundary::WritePolicy for Unlisted {
         input: &onetaskgraph_core::boundary::PublicWriteInput,
     ) -> Result<onetaskgraph_core::boundary::WriteVerdict, onetaskgraph_core::boundary::PolicyError>
     {
-        Ok(if input.text.iter().any(|text| text.contains(TERM)) {
-            onetaskgraph_core::boundary::WriteVerdict::Refuse {
-                reason: "the text".to_owned(),
-            }
-        } else {
-            onetaskgraph_core::boundary::WriteVerdict::Pass
-        })
+        let entries = input.text.iter().chain(&input.paths).chain(&input.metadata);
+        Ok(
+            if entries
+                .into_iter()
+                .any(|entry| entry.to_lowercase().contains(TERM))
+            {
+                onetaskgraph_core::boundary::WriteVerdict::Refuse {
+                    reason: "an entry".to_owned(),
+                }
+            } else {
+                onetaskgraph_core::boundary::WriteVerdict::Pass
+            },
+        )
     }
 
     async fn declared_terms(
@@ -757,9 +764,28 @@ fn a_screen_refuses_naming_no_term_a_policy_cannot_list_and_refuses_an_empty_com
         "",
         "Retry the way quietharbor does.",
     );
+    stores.task(
+        "in-path",
+        "Plain step",
+        OPEN,
+        "metadata:\n  myapp.doc: docs/quietharbor\n",
+        "Public work.",
+    );
+    stores.task(
+        "in-metadata",
+        "Wire quietharbor in",
+        OPEN,
+        "",
+        "Public work.",
+    );
     let unlisted = linked(&stores._sandbox, &stores.configured)
         .with_write_policy(std::sync::Arc::new(Unlisted));
     let mark = stores.served();
+    let comment = |on: &str, body: &str, author: Option<&str>| PlannedWrite::Comment {
+        on: on.parse().expect("an id"),
+        body: body.to_owned(),
+        author: author.map(str::to_owned),
+    };
     let report = stores
         .runtime
         .block_on(unlisted.screen(&ScreenRequest {
@@ -768,22 +794,33 @@ fn a_screen_refuses_naming_no_term_a_policy_cannot_list_and_refuses_an_empty_com
                 PlannedWrite::Task {
                     item: qualified("in-text"),
                 },
-                PlannedWrite::Comment {
-                    on: "site:X-1".parse().expect("an id"),
-                    body: "Ask quietharbor first.".to_owned(),
-                    author: None,
+                PlannedWrite::Task {
+                    item: qualified("in-path"),
                 },
+                PlannedWrite::Task {
+                    item: qualified("in-metadata"),
+                },
+                comment("site:X-1", "Ask quietharbor first.", None),
+                comment("site:X-1", "Fine.", Some("quietharbor-bot")),
+                comment(&format!("site:{MARKED}"), "Fine.", None),
             ],
         }))
         .expect("the screen answers");
-    // Still refused, at the surface the policy stopped at — naming no term it could not list.
-    for write in &report.writes {
-        assert_eq!(
-            refused(write),
-            (RefusedSurface::Text, Vec::new()),
-            "{write:#?}"
-        );
-    }
+    // A policy that only checks names no entry, so the surface is the first it refuses asked
+    // about that surface alone — and no term is named that it could not list.
+    let surfaces: Vec<(RefusedSurface, Vec<String>)> = report.writes.iter().map(refused).collect();
+    assert_eq!(
+        surfaces,
+        [
+            RefusedSurface::Text,
+            RefusedSurface::Paths,
+            RefusedSurface::Metadata,
+            RefusedSurface::Text,
+            RefusedSurface::Metadata,
+            RefusedSurface::Locators,
+        ]
+        .map(|surface| (surface, Vec::new()))
+    );
 
     // A comment no source takes is refused as its write refuses it, not judged.
     let empty = stores
