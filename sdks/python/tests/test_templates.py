@@ -304,3 +304,47 @@ def test_a_search_path_or_var_that_is_not_strings_is_refused_before_the_binary_i
         )
     )
     assert rendered.answers["title"] == "t"
+
+
+CRITERIA = """---
+onetaskgraph_template: 1
+variables:
+  criteria:
+    description: Each a sentence or a checked criterion
+    type: list
+    items: any
+    schema:
+      type: array
+      items:
+        oneOf:
+          - {type: string}
+          - type: object
+            required: [text, check]
+            properties: {text: {type: string}, check: {type: string}}
+---
+{% for criterion in criteria %}
+{% if criterion is string %}
+- {{ criterion }}
+{% elif criterion is mapping %}
+- {{ criterion.text }} (checked by {{ criterion.check }})
+{% endif %}
+{% endfor %}
+"""
+
+
+def test_a_list_declared_items_any_reads_back_as_any_and_renders_mixed_entries(
+    binary: Path, tmp_path: Path
+) -> None:
+    """Pins the generated enum member a Python caller compares `items` against."""
+    criteria = tmp_path / "criteria.md"
+    criteria.write_text(CRITERIA, encoding="utf-8", newline="\n")
+    client = Client(binary, cwd=tmp_path)
+    described = run(client.template_variables(str(criteria)))
+    assert described.variables[0].items == ItemType.ItemTypeAny
+    rendered = run(
+        client.template_render(
+            str(criteria),
+            answers={"criteria": ["Plans load", {"text": "Gate green", "check": "just check"}]},
+        )
+    )
+    assert rendered.body == "- Plans load\n- Gate green (checked by just check)\n"

@@ -10,3 +10,4 @@ from enum import StrEnum
 class ItemType(StrEnum):
     ItemTypeString = "string"
     ItemTypeObject = "object"
+    ItemTypeAny = "any"

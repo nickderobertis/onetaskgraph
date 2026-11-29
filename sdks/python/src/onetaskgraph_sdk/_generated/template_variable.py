@@ -22,6 +22,7 @@ class VariableType(StrEnum):
 class ItemType(StrEnum):
     ItemTypeString = "string"
     ItemTypeObject = "object"
+    ItemTypeAny = "any"
 
 
 class TemplateVariable(BaseModel):

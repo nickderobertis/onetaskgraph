@@ -1612,7 +1612,7 @@ variables:                        # optional; name -> declaration
   <name>:                         # ^[a-z][a-z0-9_]*$
     description: <string>         # required, non-empty: what a prompt shows
     type: string                  # string | text | integer | boolean | list | object; default string
-    items: string                 # list only: string | object; default string
+    items: string                 # list only: string | object | any; default string
     required: true                # default: true without `default`, false with one
     default: <value of `type`>    # optional; `required: true` beside a default is refused
     schema: <JSON Schema>         # object and list only: draft 2020-12, inline; optional
@@ -1650,6 +1650,47 @@ refused `render` leaves the item's content and stored answers as they were. A sc
 variable of any other type, or one that does not compile, is refused by its key; a variable
 with no `schema` is held to its type alone, exactly as before. `template variables --json`
 reports each declared schema, and a redeclaration nearer the rendered file gives its own.
+
+A `list` variable declared `items: any` takes entries of every JSON type — string, number,
+boolean, null, list and mapping — and its `schema`, when it declares one, says which it
+admits, so a list can grow a richer kind of entry while every answer written before stays
+valid. Each entry reaches the body as its own value, which minijinja's `is string` and
+`is mapping` tests tell apart. This list admits a plain sentence or a criterion naming the
+check that verifies it, and nothing else:
+
+```jinja
+---
+onetaskgraph_template: 1
+variables:
+  criteria:
+    description: What must be true, each a sentence or a checked criterion
+    type: list
+    items: any
+    schema:
+      type: array
+      items:
+        oneOf:
+          - {type: string, minLength: 1}
+          - type: object
+            required: [text, check]
+            additionalProperties: false
+            properties:
+              text: {type: string}
+              check: {type: string}
+---
+{% for criterion in criteria %}
+{% if criterion is string %}
+- {{ criterion }}
+{% elif criterion is mapping %}
+- {{ criterion.text }} (checked by {{ criterion.check }})
+{% endif %}
+{% endfor %}
+```
+
+`criteria: [Plans keep loading, {text: The gate is green, check: just check}]` renders both
+lines; `{text: The gate is green}` is refused at `/1`. Like any `items`, `any` is never
+redeclared down a chain as another item type, and a prompt reads the whole list as YAML, as
+it does for `object` entries.
 
 `template variables` lists the declared set and the template's **digest**: `sha256:` over
 every chain file's name and bytes, which moves whenever any file of the chain does. Each

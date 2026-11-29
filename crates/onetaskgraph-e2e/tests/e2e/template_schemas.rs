@@ -580,3 +580,223 @@ fn a_boolean_schema_accepts_every_answer_or_refuses_every_one_writing_nothing() 
         "",
     );
 }
+
+/// A `list` variable declared `items: any`, whose schema admits a plain string or one keyed
+/// object kind — a criterion naming the check that verifies it — and whose body tells the two
+/// apart with `is string` and `is mapping`.
+const ANY_SCHEMED: &str = "---\n\
+onetaskgraph_template: 1\n\
+variables:\n  \
+  criteria:\n    \
+    description: What must be true, each a sentence or a checked criterion\n    \
+    type: list\n    \
+    items: any\n    \
+    schema:\n      \
+      type: array\n      \
+      items:\n        \
+        oneOf:\n          \
+          - {type: string, minLength: 1}\n          \
+          - type: object\n            \
+            required: [text, check]\n            \
+            additionalProperties: false\n            \
+            properties:\n              \
+              text: {type: string}\n              \
+              check: {type: string}\n\
+---\n\
+{% for criterion in criteria %}\n\
+{% if criterion is string %}\n\
+- {{ criterion }}\n\
+{% elif criterion is mapping %}\n\
+- {{ criterion.text }} (checked by {{ criterion.check }})\n\
+{% endif %}\n\
+{% endfor %}\n";
+
+/// The same variable with no schema, whose body names the JSON kind of each entry.
+const ANY_UNSCHEMED: &str = "---\n\
+onetaskgraph_template: 1\n\
+variables:\n  \
+  criteria:\n    \
+    description: Entries of any kind\n    \
+    type: list\n    \
+    items: any\n\
+---\n\
+{% for entry in criteria %}\n\
+{% if entry is string %}string\n\
+{% elif entry is none %}null\n\
+{% elif entry is boolean %}boolean\n\
+{% elif entry is number %}number\n\
+{% elif entry is mapping %}mapping\n\
+{% elif entry is sequence %}sequence\n\
+{% endif %}\n\
+{% endfor %}\n";
+
+#[test]
+fn a_list_of_any_items_holds_mixed_entries_to_its_schema_through_template_render_and_task_create() {
+    let fixture = Fixture::new();
+    let inputs = fixture.sandbox.subdirectory("inputs");
+    std::fs::write(inputs.join("any.md"), ANY_SCHEMED).expect("a template");
+    let template = fixture.input("any.md");
+    let mixed = "criteria=[Plans keep loading, {text: The gate is green, check: just check}]";
+    let rendered = "- Plans keep loading\n- The gate is green (checked by just check)\n";
+
+    let described = fixture.json(&["template", "variables", &template]);
+    assert_eq!(described["variables"][0]["type"], "list");
+    assert_eq!(described["variables"][0]["items"], "any");
+
+    let output = fixture.exits(
+        &[
+            "template",
+            "render",
+            &template,
+            "--var",
+            mixed,
+            "--no-interactive",
+        ],
+        0,
+    );
+    assert_eq!(stdout(&output), rendered);
+
+    // An object of another kind, and an entry of another JSON type, are refused at the entry,
+    // by `template render` and by `task create`, writing nothing.
+    for (answer, pointer) in [
+        (
+            "criteria=[Plans keep loading, {text: The gate is green}]",
+            "/1",
+        ),
+        ("criteria=[Plans keep loading, 3]", "/1"),
+        ("criteria=[\"\"]", "/0"),
+    ] {
+        fixture.refused(
+            &[
+                "template",
+                "render",
+                &template,
+                "--var",
+                answer,
+                "--no-interactive",
+            ],
+            "criteria",
+            pointer,
+        );
+        fixture.refused(
+            &[
+                "task",
+                "create",
+                "notes",
+                "--project",
+                "P-1",
+                "--title",
+                "Criteria",
+                "--template",
+                &template,
+                "--var",
+                answer,
+                "--no-interactive",
+            ],
+            "criteria",
+            pointer,
+        );
+    }
+
+    let id = stdout(&fixture.exits(
+        &[
+            "task",
+            "create",
+            "notes",
+            "--project",
+            "P-1",
+            "--title",
+            "Criteria",
+            "--template",
+            &template,
+            "--var",
+            mixed,
+            "--no-interactive",
+        ],
+        0,
+    ))
+    .trim()
+    .to_owned();
+    assert_eq!(Kind::Task.content(&fixture, &id), rendered);
+}
+
+#[test]
+fn a_default_its_any_items_schema_refuses_is_refused_before_anything_renders_or_is_written() {
+    let fixture = Fixture::new();
+    let inputs = fixture.sandbox.subdirectory("inputs");
+    // The second entry of the default is an object of no admitted kind.
+    std::fs::write(
+        inputs.join("bad-default.md"),
+        ANY_SCHEMED.replace(
+            "    items: any\n",
+            "    items: any\n    default: [Plans keep loading, {text: no check}]\n",
+        ),
+    )
+    .expect("a template");
+    let template = fixture.input("bad-default.md");
+    for arguments in [
+        vec!["template", "render", &template, "--no-interactive"],
+        vec![
+            "task",
+            "create",
+            "notes",
+            "--project",
+            "P-1",
+            "--title",
+            "Criteria",
+            "--template",
+            &template,
+            "--no-interactive",
+        ],
+    ] {
+        let before = fixture.folder();
+        let output = fixture.exits(&arguments, 1);
+        assert!(
+            stderr(&output).contains("front matter key `variables.criteria.default`"),
+            "the refusal names the default: {}",
+            stderr(&output)
+        );
+        assert!(stdout(&output).is_empty(), "nothing renders");
+        assert_eq!(fixture.folder(), before, "nothing is written");
+    }
+}
+
+#[test]
+fn a_list_of_any_items_with_no_schema_accepts_entries_of_every_json_type() {
+    let fixture = Fixture::new();
+    let inputs = fixture.sandbox.subdirectory("inputs");
+    std::fs::write(inputs.join("loose-any.md"), ANY_UNSCHEMED).expect("a template");
+    let template = fixture.input("loose-any.md");
+    let output = fixture.exits(
+        &[
+            "template",
+            "render",
+            &template,
+            "--var",
+            "criteria=[plain, 3, 2.5, true, null, [a, b], {k: v}]",
+            "--no-interactive",
+        ],
+        0,
+    );
+    assert_eq!(
+        stdout(&output),
+        "string\nnumber\nnumber\nboolean\nnull\nsequence\nmapping\n"
+    );
+    // A list is still a list: an answer that is not one is refused as before.
+    let output = fixture.exits(
+        &[
+            "template",
+            "render",
+            &template,
+            "--var",
+            "criteria={k: v}",
+            "--no-interactive",
+        ],
+        2,
+    );
+    assert!(
+        stderr(&output).contains("expected a list"),
+        "{}",
+        stderr(&output)
+    );
+}
