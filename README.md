@@ -3423,14 +3423,17 @@ in request order. Each gives the write's `index`, `lands_on`, `lands_on`'s decla
 
 A comment is judged on its body and author, and on the item it names, which a refusal of it
 would print. Whether that item is itself private stays the write's own check. A task is judged
-as a copy creating it would screen it: a copy names its item by its source id, so a term in that
-id is refused as `Metadata`. Its body is judged as its source holds it, without the link
-rewriting a copy does first, because that rewriting would read the destinations.
+as a copy creating it would screen it, its body after the copy's own link rewriting: a private
+record's place taken out, and each reference pointed at its counterpart. A copy names its item by
+its source id, so a term in that id is refused as `Metadata`.
 
 The screen reads configuration, the items it names in sources that spend no requests (a folder
-of Markdown), and the write policy's commands. It never reads a board, an item of a source that
-counts its requests, or a destination's live visibility. A task held by such a source fails the
-screen as `screen-reads-remote`. A policy that cannot decide fails it as `boundary-unavailable`,
+of Markdown), and the write policy's commands. It never reads an item of a source that counts its
+requests, or a destination's live visibility, and a comment, or a task whose body holds no
+address, reads no board at all. A task whose body may hold one makes exactly the reads its copy's
+rewriting makes: the places of the sources declared private, and the counterparts its references
+name. A task held by a source that counts its requests fails the screen as
+`screen-reads-remote`. A policy that cannot decide fails it as `boundary-unavailable`,
 because an undecided check never passes. A screen writes nothing and changes nothing a later
 write decides: each real write is still screened and refused as its own.
 

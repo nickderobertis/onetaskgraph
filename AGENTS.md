@@ -1681,6 +1681,14 @@ them do; this is the inventory of what is owed, not a status board.
      limit, each task whole as a listing reads it, `limited` exactly when more matched; each page
      asks no more rows than its search lacks nor than 100, nothing once it holds its limit or has
      ended, a text asked twice is sent once, and each hit is read whole in one detail slot.
+176. A routed task copy to a public board files each task under its project's counterpart on the
+     board it lands on — a private board's made once, as private as its task, recorded on the
+     source project's links and found again by the next copy — and a copy holding a refused or
+     unplaceable task is refused whole, making no counterpart.
+177. `Engine::screen` places each planned task and comment as its write would and judges it as its
+     write's own sanitisation does, after the copy's link rewriting, naming the surface and the
+     declared terms, sending no board a request for a write whose body names no record; the
+     real copies and comment writes then agree with every verdict.
 
 ## The public boundary
 
