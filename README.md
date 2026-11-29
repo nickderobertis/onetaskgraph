@@ -3403,31 +3403,29 @@ rewritable and fixed values apart, so a value fixed in one write is never screen
 the same value another may rewrite.
 
 **Asking before writing: `Engine::screen`.** A Rust caller linking `onetaskgraph-core` can ask,
-before it writes anything, where each planned write would land and whether the boundary would
-refuse it. It passes a `ScreenRequest`: the destination a task copy would name, and a list of
-`PlannedWrite`s. Each is a task by its qualified id, or a comment's body, and the author it names
-if any, on an existing item. The answer is a `ScreenReport` holding one `ScreenedWrite` per write,
-in request order. Each gives the write's `index`, `lands_on`, `lands_on`'s declared
-`visibility`, and a `verdict`:
+before it writes anything, where each planned task copy or comment would land and whether the
+boundary would refuse it. The request, report and verdict types are declared once, in
+`crates/onetaskgraph-core/src/engine/copy/screen.rs`, and their doc comments are the reference;
+what follows is how a verdict is reached.
 
 - A task lands where a copy's routes place it, by its own repositories and classification. A
   comment lands on the source of the item it is written on.
-- `Admitted`: the write lands on a source declared private, or the boundary admits it.
-- `Refused`: the same `write_policy` sanitisation its write would be put to, over the same
-  exposure, refuses it. The refusal gives the `surface` the policy stopped at (`Text`, `Paths`,
-  `Metadata` or `Locators`), the policy's neutral `reason`, and `terms`. The surface is the
-  policy's own: the first entry its answer says still carries a term, or, for a policy that
-  only checks, the first surface it refuses when asked about that surface alone. `terms` lists
-  the terms `terms_command` declares that the private-terms matcher finds on that surface. It is
-  empty without a `terms_command`, and it reaches the caller alone.
-- `Unplaceable`, with `lands_on` `null`: a private task no route sends to a source declared
-  private, which is exactly a task a copy refuses for its placement.
+- A write landing on a source declared private, or admitted by the boundary, is admitted.
+- A write the same `write_policy` sanitisation its write would be put to refuses, over the same
+  exposure, is refused, naming the surface the policy stopped at and the terms found there. The
+  surface is the policy's own: the first entry its answer says still carries a term, or, for a
+  policy that only checks, the first surface it refuses when asked about that surface alone. The
+  terms are those `terms_command` declares that the private-terms matcher finds on that
+  surface: none without a `terms_command`, and they reach the caller alone.
+- A private task no route sends to a source declared private is unplaceable, which is exactly a
+  task a copy refuses for its placement.
 
 A comment is judged on its body and author, and on the item it names, which a refusal of it
-would print. An empty body is refused, as its write refuses it. Whether that item is itself private stays the write's own check. A task is judged
-as a copy creating it would screen it, its body after the copy's own link rewriting: a private
-record's place taken out, and each reference pointed at its counterpart. A copy names its item by
-its source id, so a term in that id is refused as `Metadata`.
+would print. An empty body is refused, as its write refuses it. Whether that item is itself
+private stays the write's own check. A task is judged as a copy creating it would screen it, its
+body after the copy's own link rewriting: a private record's place taken out, and each reference
+pointed at its counterpart. A copy names its item by its source id, so a term in that id is
+refused as metadata.
 
 The screen reads configuration, the items it names in sources that spend no requests (a folder
 of Markdown), and the write policy's commands. It never reads an item of a source that counts its
