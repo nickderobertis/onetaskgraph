@@ -873,6 +873,91 @@ fn a_malformed_template_and_a_chain_type_conflict_are_refused_by_name() {
 }
 
 #[test]
+fn a_list_of_any_items_is_reported_as_any_and_its_item_type_is_never_redeclared() {
+    let sandbox = Sandbox::new();
+    let library = sandbox.subdirectory("library");
+    let task = sandbox.project().join("t.md");
+    std::fs::write(
+        library.join("base.md"),
+        "---\nonetaskgraph_template: 1\nvariables:\n  criteria: {description: c, type: list, items: any}\n---\n{% for c in criteria %}{{ c }}\n{% endfor %}",
+    )
+    .expect("written");
+    let variables = |template: &Path, json: bool| {
+        let mut arguments = vec![
+            "template",
+            "variables",
+            path(template),
+            "--search-path",
+            path(&library),
+        ];
+        if json {
+            arguments.push("--json");
+        }
+        run(&sandbox, &arguments)
+    };
+
+    // The base alone reports `items: any`, in the machine output the bundle describes and in
+    // the human table.
+    let base = library.join("base.md");
+    let output = variables(&base, true);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let described: Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    validates(
+        &bundle(&sandbox),
+        "TemplateVariables",
+        &described,
+        "template variables",
+    );
+    assert_eq!(described["variables"][0]["items"], "any");
+    let text = variables(&base, false);
+    assert!(stdout(&text).contains("list<any>"), "{}", stdout(&text));
+
+    // A file redeclaring it `any` may change its description and give it a schema.
+    std::fs::write(
+        &task,
+        "---\nonetaskgraph_template: 1\nvariables:\n  criteria:\n    description: Criteria\n    type: list\n    items: any\n    schema: {type: array, maxItems: 2}\n---\n{% extends \"base.md\" %}",
+    )
+    .expect("written");
+    let output = variables(&task, true);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let described: Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+    assert_eq!(described["variables"][0]["items"], "any");
+    assert_eq!(described["variables"][0]["description"], "Criteria");
+
+    // One redeclaring it `string` is refused, naming both files.
+    std::fs::write(
+        &task,
+        "---\nonetaskgraph_template: 1\nvariables:\n  criteria: {description: c, type: list, items: string}\n---\n{% extends \"base.md\" %}",
+    )
+    .expect("written");
+    let output = variables(&task, true);
+    let problem = stderr(&output);
+    assert_eq!(output.status.code(), Some(1), "{problem}");
+    assert!(
+        problem.contains(
+            "\"criteria\" is declared with items string in t.md and with items any in base.md"
+        ),
+        "{problem}"
+    );
+    let failure: Value = serde_json::from_str(&stdout(&output)).expect("a failure document");
+    assert_eq!(failure["failure"]["kind"], "template-chain-conflict");
+
+    // An `items` nobody defines is refused naming the three that exist.
+    std::fs::write(
+        &task,
+        "---\nonetaskgraph_template: 1\nvariables:\n  criteria: {description: c, type: list, items: number}\n---\n",
+    )
+    .expect("written");
+    let output = run(&sandbox, &["template", "variables", path(&task)]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        stderr(&output).contains("is not one of string, object, any"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+#[test]
 fn loop_controls_and_the_urlencode_filter_render_as_minijinja_renders_them() {
     let sandbox = Sandbox::new();
     let task = sandbox.project().join("t.md");
@@ -1212,6 +1297,74 @@ variables:\n  \
         assert_eq!(
             String::from_utf8(output.stdout).expect("UTF-8"),
             "Given|4|me\nfirst line\n  second, indented\n- alpha\n- beta\n3/deep\n"
+        );
+    }
+
+    /// A list of `any` entries is asked for as a list of objects is: one YAML list over several
+    /// lines, each entry kept as the JSON value it reads as.
+    #[test]
+    fn a_list_of_any_items_is_asked_for_as_one_yaml_list_of_mixed_entries() {
+        let sandbox = Sandbox::new();
+        let task = sandbox.project().join("criteria.md");
+        std::fs::write(
+            &task,
+            "---\nonetaskgraph_template: 1\nvariables:\n  criteria: {description: The criteria, type: list, items: any}\n---\n{% for c in criteria %}{% if c is string %}s:{{ c }}|{% elif c is mapping %}m:{{ c.check }}|{% endif %}{% endfor %}",
+        )
+        .expect("the template");
+        let (mut master, terminal) = pseudo_terminal();
+        let mut command = Command::new(onetaskgraph_e2e_support::binary());
+        for (variable, _) in std::env::vars() {
+            if variable.starts_with("ONETASKGRAPH_") {
+                command.env_remove(variable);
+            }
+        }
+        let child = command
+            .current_dir(sandbox.project())
+            .env("XDG_CONFIG_HOME", sandbox.config_home())
+            .env_remove("HOME")
+            .args(["template", "render", path(&task)])
+            .stdin(terminal.try_clone().expect("a second handle"))
+            .stderr(terminal)
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("the binary starts");
+        drop(command);
+
+        let text = Arc::new(Mutex::new(String::new()));
+        let reader = {
+            let text = Arc::clone(&text);
+            let mut master = master.try_clone().expect("a reading handle");
+            std::thread::spawn(move || {
+                let mut buffer = [0u8; 4096];
+                while let Ok(read) = master.read(&mut buffer) {
+                    if read == 0 {
+                        break;
+                    }
+                    text.lock()
+                        .expect("the screen")
+                        .push_str(&String::from_utf8_lossy(&buffer[..read]));
+                }
+            })
+        };
+        let mut screen = Screen {
+            text: Arc::clone(&text),
+            seen: 0,
+        };
+        screen.expect("criteria (list of any, required): The criteria");
+        screen.expect("then a line holding only `.`:");
+        master
+            .write_all(b"- plain\r- {text: t, check: just check}\r.\r")
+            .expect("typed");
+        master.flush().expect("flushed");
+
+        let output = child.wait_with_output().expect("the binary exits");
+        drop(master);
+        reader.join().expect("the reader ends");
+        let transcript = text.lock().expect("the screen").clone();
+        assert!(output.status.success(), "{}\n{transcript}", stderr(&output));
+        assert_eq!(
+            String::from_utf8(output.stdout).expect("UTF-8"),
+            "s:plain|m:just check|"
         );
     }
 }

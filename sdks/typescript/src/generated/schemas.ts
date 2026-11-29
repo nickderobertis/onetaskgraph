@@ -11672,6 +11672,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "Mappings from string keys to values.",
         "type": "string",
         "const": "object"
+      },
+      {
+        "description": "Values of every JSON type — string, number, boolean, null, list and mapping — which the\nvariable's `schema`, when it declares one, refines.",
+        "type": "string",
+        "const": "any"
       }
     ]
   },
@@ -33771,6 +33776,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Mappings from string keys to values.",
             "type": "string",
             "const": "object"
+          },
+          {
+            "description": "Values of every JSON type — string, number, boolean, null, list and mapping — which the\nvariable's `schema`, when it declares one, refines.",
+            "type": "string",
+            "const": "any"
           }
         ]
       }
@@ -33901,6 +33911,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Mappings from string keys to values.",
             "type": "string",
             "const": "object"
+          },
+          {
+            "description": "Values of every JSON type — string, number, boolean, null, list and mapping — which the\nvariable's `schema`, when it declares one, refines.",
+            "type": "string",
+            "const": "any"
           }
         ]
       }

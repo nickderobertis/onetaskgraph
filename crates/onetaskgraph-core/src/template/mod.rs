@@ -15,7 +15,7 @@
 //!   <name>:                         # ^[a-z][a-z0-9_]*$
 //!     description: <string>         # required, non-empty: what a prompt shows
 //!     type: string                  # string | text | integer | boolean | list | object
-//!     items: string                 # list only: string | object; default string
+//!     items: string                 # list only: string | object | any; default string
 //!     required: true                # default: true without `default`, false with one
 //!     default: <value of `type`>    # optional; `required: true` beside one is refused
 //!     schema: <JSON Schema>         # object and list only: draft 2020-12, inline
@@ -147,11 +147,14 @@ pub enum ItemType {
     String,
     /// Mappings from string keys to values.
     Object,
+    /// Values of every JSON type — string, number, boolean, null, list and mapping — which the
+    /// variable's `schema`, when it declares one, refines.
+    Any,
 }
 
 impl ItemType {
     /// Every item type, in the order front matter documents them.
-    pub const ALL: [Self; 2] = [Self::String, Self::Object];
+    pub const ALL: [Self; 3] = [Self::String, Self::Object, Self::Any];
 
     /// The item type a front matter `items:` spells, if it spells one.
     fn parse(text: &str) -> Option<Self> {
@@ -164,6 +167,7 @@ impl ItemType {
         match self {
             Self::String => "string",
             Self::Object => "object",
+            Self::Any => "any",
         }
     }
 }
@@ -327,6 +331,7 @@ fn check_value(kind: VariableType, items: Option<ItemType>, value: &Value) -> Re
                 entries.iter().enumerate().find(|(_, entry)| match items {
                     ItemType::String => !entry.is_string(),
                     ItemType::Object => !entry.is_object(),
+                    ItemType::Any => false,
                 })
             {
                 return Err(format!(

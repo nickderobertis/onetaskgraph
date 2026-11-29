@@ -407,7 +407,7 @@ fn declaration_of(
                         return Err(TemplateError::malformed(
                             file,
                             Some(&path),
-                            "is not one of string, object",
+                            "is not one of string, object, any",
                         ));
                     }
                 };

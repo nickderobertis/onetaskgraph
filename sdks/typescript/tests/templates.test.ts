@@ -300,3 +300,37 @@ test("a search path that is not a list and vars that are not a mapping are refus
     ).rejects.toThrow("vars is not a plain object");
   }
 });
+
+const CRITERIA = `---
+onetaskgraph_template: 1
+variables:
+  criteria:
+    description: Each a sentence or a checked criterion
+    type: list
+    items: any
+    schema:
+      type: array
+      items:
+        oneOf:
+          - {type: string}
+          - {type: object, required: [text, check], properties: {text: {type: string}, check: {type: string}}}
+---
+{% for criterion in criteria %}
+{% if criterion is string %}
+- {{ criterion }}
+{% elif criterion is mapping %}
+- {{ criterion.text }} (checked by {{ criterion.check }})
+{% endif %}
+{% endfor %}
+`;
+
+test("a list declared items: any reads back as any and renders mixed entries", async () => {
+  const criteria = resolve(root, "criteria.md");
+  writeFileSync(criteria, CRITERIA);
+  const described = await client.templateVariables(criteria);
+  expect(described.variables[0]?.items).toBe("any");
+  const rendered = await client.templateRender(criteria, {
+    answers: { criteria: ["Plans load", { text: "Gate green", check: "just check" }] },
+  });
+  expect(rendered.body).toBe("- Plans load\n- Gate green (checked by just check)\n");
+});
