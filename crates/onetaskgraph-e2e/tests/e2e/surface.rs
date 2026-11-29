@@ -302,7 +302,15 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 71);
+    assert_eq!(bundle["version"], 72);
+    // Version 72: a list variable's `items: any`.
+    let item_types: Vec<&str> = bundle["roots"]["ItemType"]["oneOf"]
+        .as_array()
+        .expect("an item vocabulary")
+        .iter()
+        .filter_map(|branch| branch["const"].as_str())
+        .collect();
+    assert_eq!(item_types, ["string", "object", "any"], "{item_types:?}");
     // Version 71: a find search's `limit`, at least 1, and its answer's `limited`.
     let find_query =
         bundle["roots"]["FindRequest"]["$defs"]["FindQuery"]["properties"]["limit"].clone();
