@@ -388,6 +388,33 @@ impl OnevcsHome {
         })
     }
 
+    /// [`Self::sanitizing_write_policy`], every command naming this home itself, for an engine a
+    /// test links — as [`Self::write_policy_naming_home`] names it for the two commands that
+    /// only check.
+    #[must_use]
+    pub fn sanitizing_write_policy_naming_home(&self, sandbox: &Sandbox) -> Value {
+        let mut policy = self.write_policy_naming_home(sandbox);
+        let through = |command: &str| {
+            let mut argv = policy["check_command"]
+                .as_array()
+                .expect("the check command")
+                .iter()
+                .take(4)
+                .cloned()
+                .collect::<Vec<_>>();
+            argv.extend(
+                ["boundary", command, "--input", "-"]
+                    .iter()
+                    .map(|part| json!(part)),
+            );
+            Value::Array(argv)
+        };
+        let (sanitize, terms) = (through("sanitize"), through("terms"));
+        policy["sanitize_command"] = sanitize;
+        policy["terms_command"] = terms;
+        policy
+    }
+
     /// [`Self::write_policy`], every command run through a recorder writing to `sandbox`.
     #[must_use]
     pub fn recorded(&self, sandbox: &Sandbox) -> BoundaryRecord {

@@ -1619,6 +1619,70 @@ impl Exposure {
         exposure
     }
 
+    fn is_empty(&self) -> bool {
+        self.text.is_empty()
+            && self.paths.is_empty()
+            && self.metadata.is_empty()
+            && self.fixed.is_empty()
+            && self.locators.is_empty()
+    }
+
+    /// Only what it exposes on `surface` — rewritable and fixed entries alike — so a policy can
+    /// be asked about that surface alone.
+    fn only(&self, surface: SanitizeSurface) -> Self {
+        let mut part = Self::default();
+        match surface {
+            SanitizeSurface::Text => {
+                part.text.clone_from(&self.text);
+                part.fixed.text.clone_from(&self.fixed.text);
+            }
+            SanitizeSurface::Path => {
+                part.paths.clone_from(&self.paths);
+                part.fixed.paths.clone_from(&self.fixed.paths);
+            }
+            SanitizeSurface::Metadata => {
+                part.metadata.clone_from(&self.metadata);
+                part.fixed.metadata.clone_from(&self.fixed.metadata);
+            }
+            SanitizeSurface::Locators => part.locators.clone_from(&self.locators),
+        }
+        part
+    }
+
+    /// Every entry it exposes on `surface`.
+    fn entries(&self, surface: SanitizeSurface) -> Vec<String> {
+        let part = self.only(surface);
+        part.text
+            .into_iter()
+            .chain(part.fixed.text)
+            .chain(part.paths)
+            .chain(part.fixed.paths)
+            .chain(part.metadata)
+            .chain(part.fixed.metadata)
+            .chain(part.locators.into_iter().map(|locator| locator.value))
+            .collect()
+    }
+
+    /// The entry one [`Unfixed`] of an answer to this exposure points at, when it points at one.
+    fn entry(&self, unfixed: &Unfixed) -> Option<String> {
+        let index = usize::try_from(unfixed.index).ok()?;
+        let list = match (unfixed.surface, unfixed.fixed) {
+            (SanitizeSurface::Text, false) => &self.text,
+            (SanitizeSurface::Text, true) => &self.fixed.text,
+            (SanitizeSurface::Path, false) => &self.paths,
+            (SanitizeSurface::Path, true) => &self.fixed.paths,
+            (SanitizeSurface::Metadata, false) => &self.metadata,
+            (SanitizeSurface::Metadata, true) => &self.fixed.metadata,
+            (SanitizeSurface::Locators, _) => {
+                return self
+                    .locators
+                    .get(index)
+                    .map(|locator| locator.value.clone());
+            }
+        };
+        list.get(index).cloned()
+    }
+
     /// The document a sanitisation of this exposure sends.
     fn input(
         &self,
@@ -1894,7 +1958,7 @@ impl Engine {
         let origin = origin.to_string();
         let origin = origin.as_str();
         let exposure = Exposure::short([origin.to_owned()]);
-        let answer = self.screen(&exposure).await;
+        let answer = self.screen_exposure(&exposure).await;
         if answer.verdict != WriteVerdict::Pass {
             return None;
         }
@@ -2354,7 +2418,7 @@ impl Engine {
         if let Some(rewrite) = self.boundary.passed(&union) {
             return Ok(rewrite);
         }
-        let answer = self.screen(&union).await;
+        let answer = self.screen_exposure(&union).await;
         if answer.verdict == WriteVerdict::Pass {
             let rewrite = Rewrite::of(&union, &answer);
             self.boundary.pass(&union, &rewrite);
@@ -2445,7 +2509,7 @@ impl Engine {
         if let Some(rewrite) = self.boundary.passed(&exposure) {
             return Ok(rewrite);
         }
-        let answer = self.screen(&exposure).await;
+        let answer = self.screen_exposure(&exposure).await;
         if answer.verdict == WriteVerdict::Pass {
             let rewrite = Rewrite::of(&exposure, &answer);
             self.boundary.pass(&exposure, &rewrite);
@@ -2454,8 +2518,88 @@ impl Engine {
         Err(refusal(destination, item, &exposure, &answer))
     }
 
+    /// Where a refusal of `exposure` — `answer`, a verdict that is not a pass — stopped, and
+    /// which of the policy's declared terms the entries there carry.
+    ///
+    /// The surface is the policy's to decide: the first entry its answer says still carries a
+    /// term, or — for a policy that says none, as one that only checks — the first surface it
+    /// refuses when asked about that surface alone, in the order text, paths, metadata,
+    /// identifiers. The terms are the ones [`WritePolicy::declared_terms`] lists that the
+    /// private-terms specification's own matcher finds in those entries, `terms` holding that
+    /// list for the caller so it is asked at most once; a policy that cannot list them names
+    /// none. They are private output, handed back to the caller alone.
+    pub(crate) async fn refused_at(
+        &self,
+        exposure: &Exposure,
+        answer: &SanitizeVerdict,
+        terms: &mut Option<Option<Vec<DeclaredTerm>>>,
+    ) -> (SanitizeSurface, Vec<String>) {
+        let (surface, entries) = match answer.unfixed.first() {
+            Some(first) => (
+                first.surface,
+                answer
+                    .unfixed
+                    .iter()
+                    .filter(|unfixed| unfixed.surface == first.surface)
+                    .filter_map(|unfixed| exposure.entry(unfixed))
+                    .collect(),
+            ),
+            None => {
+                let mut stopped = SanitizeSurface::Text;
+                for surface in [
+                    SanitizeSurface::Text,
+                    SanitizeSurface::Path,
+                    SanitizeSurface::Metadata,
+                    SanitizeSurface::Locators,
+                ] {
+                    let part = exposure.only(surface);
+                    if part.is_empty() {
+                        continue;
+                    }
+                    if matches!(
+                        self.screen_exposure(&part).await.verdict,
+                        WriteVerdict::Refuse { .. }
+                    ) {
+                        stopped = surface;
+                        break;
+                    }
+                }
+                (stopped, exposure.entries(stopped))
+            }
+        };
+        if terms.is_none() {
+            *terms = Some(
+                self.boundary
+                    .policy
+                    .declared_terms(&TermsRequest {
+                        scope: self.boundary.scope.clone(),
+                        replacements: self.boundary.replacements.clone(),
+                    })
+                    .await
+                    .ok()
+                    .flatten(),
+            );
+        }
+        let Some(Some(rules)) = terms.as_ref() else {
+            return (surface, Vec::new());
+        };
+        let Ok(matcher) = privateterms::Matcher::new(rules.clone(), &[]) else {
+            return (surface, Vec::new());
+        };
+        let mut found: Vec<String> = Vec::new();
+        for entry in &entries {
+            for rule in matcher.find(entry) {
+                let term = &matcher.rules()[rule].rule.term;
+                if !found.contains(term) {
+                    found.push(term.clone());
+                }
+            }
+        }
+        (surface, found)
+    }
+
     /// What the caller's policy says of `exposure`, one it could not be asked unavailable.
-    pub(crate) async fn screen(&self, exposure: &Exposure) -> SanitizeVerdict {
+    pub(crate) async fn screen_exposure(&self, exposure: &Exposure) -> SanitizeVerdict {
         let input = exposure.input(self.boundary.scope.clone(), &self.boundary.replacements);
         let answer = self
             .boundary
@@ -3229,7 +3373,7 @@ impl Engine {
             return Ok(());
         }
         let locators = located(destination, item, Exposure::default());
-        let answer = self.screen(&locators).await;
+        let answer = self.screen_exposure(&locators).await;
         let shown = |kind: LocatorKind, value: &str| {
             screened_locator(&locators, &answer.locators, kind, value).to_string()
         };
@@ -3293,7 +3437,7 @@ impl Engine {
         if let Some(rewrite) = self.boundary.passed(&whole) {
             return Ok(rewrite);
         }
-        let answer = self.screen(&whole).await;
+        let answer = self.screen_exposure(&whole).await;
         match &answer.verdict {
             WriteVerdict::Pass => {
                 let rewrite = Rewrite::of(&whole, &answer);
@@ -3350,7 +3494,7 @@ impl Engine {
                     (SanitizeSurface::Locators, _) => usize::MAX,
                 };
                 let predates = if answer.unfixed.is_empty() {
-                    self.screen(&write).await.verdict == WriteVerdict::Pass
+                    self.screen_exposure(&write).await.verdict == WriteVerdict::Pass
                 } else {
                     answer.unfixed.iter().any(|unfixed| {
                         usize::try_from(unfixed.index)
@@ -3510,7 +3654,7 @@ impl Engine {
             {
                 let comments = fresh_comments;
                 let stored = StoredTask::read(destination, item, &fresh, &comments).await?;
-                let answer = self.screen(&stored.exposure).await;
+                let answer = self.screen_exposure(&stored.exposure).await;
                 if answer.verdict != WriteVerdict::Pass {
                     return Err(refusal(destination, item, &stored.exposure, &answer));
                 }
@@ -3577,7 +3721,7 @@ impl Engine {
         let comments = every_comment(destination, id).await?;
         let stored = StoredTask::read(destination, item, &fresh, &comments).await?;
         let whole = write.clone().and(stored.exposure);
-        let answer = self.screen(&whole).await;
+        let answer = self.screen_exposure(&whole).await;
         let shown = screened_locator(&whole, &answer.locators, LocatorKind::Item, item);
         if answer.verdict != WriteVerdict::Pass {
             return Err(refusal(destination, item, &whole, &answer));

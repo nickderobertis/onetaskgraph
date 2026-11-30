@@ -334,12 +334,29 @@ fn serve_connections<C, A>(
                     };
                     let after = answer(&request, &mut writer);
                     if matches!(after, After::Close) || request.closes() {
+                        close_gracefully(&mut reader, &writer);
                         return;
                     }
                 }
             });
         }
     });
+}
+
+/// How long a closing connection waits for its client to close its own side.
+const CLOSE_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// End a connection with a FIN rather than a reset: stop writing, then read until the client
+/// closes its side. Dropping a socket outright is an abortive close on Windows whenever any byte
+/// the client sent is still unread, and the client then reports `os error 10054` instead of the
+/// connection having closed — so which one it saw would depend on timing.
+fn close_gracefully(reader: &mut BufReader<TcpStream>, writer: &TcpStream) {
+    use std::io::Read;
+    // A shutdown or a timeout that fails is a connection already gone, which is the end sought.
+    let _ = writer.shutdown(std::net::Shutdown::Write);
+    let _ = reader.get_ref().set_read_timeout(Some(CLOSE_DRAIN));
+    let mut discarded = [0_u8; 4096];
+    while matches!(reader.read(&mut discarded), Ok(read) if read > 0) {}
 }
 
 /// Every failure a loopback server or proxy in this process has reported, in order.

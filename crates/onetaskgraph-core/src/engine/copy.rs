@@ -48,6 +48,7 @@ mod privacy;
 mod projections;
 mod query;
 mod record;
+mod screen;
 mod sections;
 mod snapshot;
 use crate::section_links::{LinearSectionForm, SectionForm};
@@ -56,6 +57,10 @@ pub use locate::{
 };
 use onetaskgraph_plugin_api::StoredHeading;
 pub use projections::{MirrorTarget, PublicProjection, PublicProjections};
+pub use screen::{
+    BoundaryRefusal, PlannedWrite, RefusedSurface, ScreenReport, ScreenRequest, ScreenVerdict,
+    ScreenedWrite,
+};
 pub(super) use snapshot::single as single_detail;
 
 use query::{Slot, failed};
@@ -1655,6 +1660,11 @@ struct Running {
     /// Keyed by the source project and the source the item lands in, because a routed task
     /// lands in its home's member project rather than in the home.
     filings: BTreeMap<(String, SourceName), Option<NativeId>>,
+    /// Each source project a routed task of this command was filed under a counterpart of that
+    /// this command made, because none was anywhere it reaches — see
+    /// [`Engine::routed_counterpart`] — by the project's qualified id: the project's home for
+    /// the rest of the command, so a task landing elsewhere is filed under a member of it.
+    routed_counterparts: BTreeMap<GlobalId, GlobalId>,
     /// Every source whose first page of projects this command read to pin them — see
     /// [`Engine::pin_filing_projects`] — so it is read at most once.
     projects_paged: BTreeSet<SourceName>,
@@ -1740,6 +1750,9 @@ struct MemberFiling {
     classification: Classification,
     /// The tasks, by their source ids.
     tasks: Vec<GlobalId>,
+    /// The repositories a member created for them names, so a board creates it where they can be
+    /// filed under it — none for a project copy's members, which are created as they always were.
+    repositories: Vec<Repository>,
 }
 
 /// Where a routed project copy lands its home, and how the tasks it carries follow it.
@@ -4399,6 +4412,7 @@ impl Engine {
                             class.strictest(task.classification)
                         }),
                         tasks: filed().map(|task| task.source.clone()).collect(),
+                        repositories: Vec::new(),
                     };
                     if let Some(member) = self
                         .member_in(request.dry_run, home, &to, Some(&files), running, journal)
@@ -9103,7 +9117,17 @@ impl Engine {
             running.filings.insert(key, Some(link.native.clone()));
             return Ok(Some(link.native));
         }
-        let home = self.find_home(request, &qualified, running).await?;
+        // A counterpart a routed task of this copy made, because its project had none anywhere
+        // it reaches, is that project's home for the rest of the copy.
+        let made = if document {
+            None
+        } else {
+            running.routed_counterparts.get(&qualified).cloned()
+        };
+        let home = match made {
+            Some(made) => Some(made),
+            None => self.find_home(request, &qualified, running).await?,
+        };
         if document
             && request.recreate
             && !request.dry_run
@@ -9112,17 +9136,172 @@ impl Engine {
             self.relink_project(&qualified, home, running, journal)
                 .await?;
         }
+        let routed_task = !document && self.routes.routes(&request.destination);
         let filed = match home {
             Some(home) if home.source == item.to => Some(home.native),
+            Some(home) if routed_task => {
+                self.routed_member(request, item, &qualified, &home, running, journal)
+                    .await?
+            }
             Some(home) => {
                 self.member_in(request.dry_run, &home, &item.to, None, running, journal)
                     .await?
             }
             None if self.withholds_project(&qualified, &item.to, running).await => None,
+            // A routed copy files a task under a counterpart of its project where it lands, made
+            // there once: a source project's id means nothing to another source, and a board
+            // cannot file anything under it.
+            None if routed_task => {
+                match self
+                    .routed_counterpart(request, item, &qualified, running, journal)
+                    .await?
+                {
+                    Some(made) => Some(made),
+                    // A dry run — `task locate`'s included — makes nothing, and answers as before.
+                    None => Some(project.clone()),
+                }
+            }
             None => Some(project.clone()),
         };
         running.filings.insert(key, filed.clone());
         Ok(filed)
+    }
+
+    /// The member project `home` — the counterpart of the source project `project` in another
+    /// source — names where the routed task `item` lands, created there when it names none (see
+    /// [`Engine::member_in`]): as private as that task, at least, and in its repositories, so a
+    /// board files it beside the task. One this copy creates is also recorded on `project`'s own
+    /// `onetaskgraph.copies` — unless `--no-link` — so the source project names its counterpart
+    /// in every source a task of it landed in.
+    async fn routed_member(
+        &self,
+        request: &CopyRequest,
+        item: &Planned,
+        project: &GlobalId,
+        home: &GlobalId,
+        running: &mut Running,
+        journal: &mut Journal,
+    ) -> Result<Option<NativeId>, EngineError> {
+        let filing = MemberFiling {
+            classification: item.classification,
+            tasks: vec![item.source.clone()],
+            repositories: repositories_of(&item.item).to_vec(),
+        };
+        let before = journal.entries.len();
+        let member = self
+            .member_in(
+                request.dry_run,
+                home,
+                &item.to,
+                Some(&filing),
+                running,
+                journal,
+            )
+            .await?;
+        let created = journal.entries[before..].iter().any(|entry| {
+            matches!(entry, Undo::Created { at, kind: Level::Project, .. } if at == &item.to)
+        });
+        if created
+            && !request.no_link
+            && let Some(member) = &member
+        {
+            self.relink_project(
+                project,
+                &GlobalId::new(item.to.clone(), member.clone()),
+                running,
+                journal,
+            )
+            .await?;
+        }
+        Ok(member)
+    }
+
+    /// A counterpart of the source project `project` in the source `item` lands in, created
+    /// there for a routed task copy that found none in any source it reaches — the copy's own
+    /// destination or a source its routes name.
+    ///
+    /// Made as a member project is (see [`Engine::member_in`]): titled and at the status of its
+    /// source project, naming the repositories of the task it is made for, admitted to the boundary before it is written, and taken back if the copy
+    /// cannot finish. It is as private as the task it is made for and its source project
+    /// together, names its source project at `onetaskgraph.origin`, and is recorded on its source project's `onetaskgraph.copies`
+    /// — unless `--no-link` — so a later copy of another task of the project files under it
+    /// rather than making a second. A dry run makes nothing; neither does a source that holds no
+    /// projects, or a source project that cannot be read: each is `None`.
+    async fn routed_counterpart(
+        &self,
+        request: &CopyRequest,
+        item: &Planned,
+        project: &GlobalId,
+        running: &mut Running,
+        journal: &mut Journal,
+    ) -> Result<Option<NativeId>, EngineError> {
+        let there = self.writable(&item.to)?;
+        if request.dry_run || !there.source().capabilities().projects.is_native() {
+            return Ok(None);
+        }
+        let Some(held) = self.source_project(project, running).await? else {
+            return Ok(None);
+        };
+        // The repositories of the task it is made for, so a board creates it where that task can
+        // be filed under it: GitHub files a sub-issue only beside a parent of the same owner.
+        let repositories = repositories_of(&item.item).to_vec();
+        // Its origin is never withheld here: a source declared private makes the boundary
+        // active, so a project whose provenance `item.to` would withhold is withheld whole by
+        // `Engine::withholds_project` before a counterpart is ever made of it.
+        let metadata = BTreeMap::from([(
+            GlobalId::ORIGIN_KEY.to_owned(),
+            Value::String(project.to_string()),
+        )]);
+        let mut made = Project {
+            version: None,
+            id: project.native.clone(),
+            title: held.title.clone(),
+            content: None,
+            status: held.status.clone(),
+            labels: Vec::new(),
+            url: None,
+            location: None,
+            created_at: None,
+            updated_at: None,
+            metadata,
+            repositories: repositories.clone(),
+            classification: item.classification.strictest(held.classification),
+        };
+        let rewrite = self
+            .admit(
+                there,
+                &Outbound {
+                    item: format!("the counterpart of {project} in {}", item.to),
+                    classification: made.classification,
+                    target: WriteTarget::New {
+                        repositories: &repositories,
+                        project: None,
+                    },
+                    exposure: &Exposure::of_project(&made),
+                },
+            )
+            .await?;
+        rewrite.project(&mut made);
+        let created =
+            crate::expandable_blocks::authored(there.source().write_project(&ItemWrite {
+                target: None,
+                item: made,
+                depends_on: Vec::new(),
+            }))
+            .await
+            .map_err(|error| create_refused(there, Creating::Project, error))?;
+        journal.record(Undo::Created {
+            at: item.to.clone(),
+            kind: Level::Project,
+            id: created.clone(),
+        });
+        let landed = GlobalId::new(item.to.clone(), created.clone());
+        if !request.no_link {
+            self.relink_project(project, &landed, running, journal)
+                .await?;
+        }
+        running.routed_counterparts.insert(project.clone(), landed);
+        Ok(Some(created))
     }
 
     /// The source project `project`, read once per command.
@@ -9511,6 +9690,9 @@ impl Engine {
             ),
             None => format!("the member project of {home}"),
         };
+        let repositories = filing
+            .map(|filing| filing.repositories.clone())
+            .unwrap_or_default();
         let mut member = Project {
             version: None,
             id: home.native.clone(),
@@ -9523,7 +9705,7 @@ impl Engine {
             created_at: None,
             updated_at: None,
             metadata,
-            repositories: Vec::new(),
+            repositories: repositories.clone(),
             classification,
         };
         let rewrite = self
@@ -9533,7 +9715,7 @@ impl Engine {
                     item,
                     classification: member.classification,
                     target: WriteTarget::New {
-                        repositories: &[],
+                        repositories: &repositories,
                         project: None,
                     },
                     exposure: &Exposure::of_project(&member),

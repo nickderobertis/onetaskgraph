@@ -3133,6 +3133,24 @@ engine's write-back uses.
   `onetaskgraph.member_of`: the home's own list is what ties them. A home has at most one
   member per source. `task create` files a routed task the same way, under the member of the
   project it names.
+- **A task copied on its own** into a source with routes is filed under its project's
+  counterpart on the source it lands on, whether that is the named destination or a source a
+  route sends it to. That counterpart is the project's home, when the home is on that source.
+  Otherwise it is the home's member there, as above. A member the copy creates is at least as
+  private as the task, names the task's repositories, so a board creates it where the task can
+  be filed under it, and is also recorded on the source project's own `onetaskgraph.copies`.
+  When the project has no counterpart in any source the copy reaches, the copy creates one on
+  the source the task lands on, once. It has the source project's title and status, names it
+  at `onetaskgraph.origin`, is as private as the task and its project together, and is
+  recorded on the source project's `onetaskgraph.copies`. A source that holds no projects
+  gets no counterpart, and neither does a project the task's own source does not hold.
+  A later task of the same project, in this copy or a later one, finds it rather than making a
+  second, and a later `project copy` of the project takes it as the project's home, which
+  already exists and so stays where it is. Every such project is created only after the copy has admitted every item, and before
+  any task lands under it. It is taken back with the rest if the copy cannot finish. A
+  `--no-link` copy records nothing on the source project, and a dry run creates nothing. A
+  project the copy withholds from a public source, because it is private or cannot be
+  classified, is still withheld: its task lands under no project there.
 - **A document** goes with its project's home.
 
 **A copy never creates a second project of one plan in a source.** When a copy would create
@@ -3383,6 +3401,41 @@ the copy — `this copy's N writes` — never which item or what of it the check
 unavailable check makes the copy unavailable the same way. With a `sanitize_command`, which rewrites per item, the batch keeps each write's
 rewritable and fixed values apart, so a value fixed in one write is never screened only behind
 the same value another may rewrite.
+
+**Asking before writing: `Engine::screen`.** A Rust caller linking `onetaskgraph-core` can ask,
+before it writes anything, where each planned task copy or comment would land and whether the
+boundary would refuse it. The request, report and verdict types are declared once, in
+`crates/onetaskgraph-core/src/engine/copy/screen.rs`, and their doc comments are the reference;
+what follows is how a verdict is reached.
+
+- A task lands where a copy's routes place it, by its own repositories and classification. A
+  comment lands on the source of the item it is written on.
+- A write landing on a source declared private, or admitted by the boundary, is admitted.
+- A write the same `write_policy` sanitisation its write would be put to refuses, over the same
+  exposure, is refused, naming the surface the policy stopped at and the terms found there. The
+  surface is the policy's own: the first entry its answer says still carries a term, or, for a
+  policy that only checks, the first surface it refuses when asked about that surface alone. The
+  terms are those `terms_command` declares that the private-terms matcher finds on that
+  surface: none without a `terms_command`, and they reach the caller alone.
+- A private task no route sends to a source declared private is unplaceable, which is exactly a
+  task a copy refuses for its placement.
+
+A comment is judged on its body and author, and on the item it names, which a refusal of it
+would print. An empty body is refused, as its write refuses it. Whether that item is itself
+private stays the write's own check. A task is judged as a copy creating it would screen it, its
+body after the copy's own link rewriting: a private record's place taken out, and each reference
+pointed at its counterpart. A copy names its item by its source id, so a term in that id is
+refused as metadata.
+
+The screen reads configuration, the items it names in sources that spend no requests (a folder
+of Markdown), and the write policy's commands. It never reads an item of a source that counts its
+requests, or a destination's live visibility, and a comment, or a task whose body holds no
+address, reads no board at all. A task whose body may hold one makes exactly the reads its copy's
+rewriting makes: the places of the sources declared private, and the counterparts its references
+name. A task held by a source that counts its requests fails the screen as
+`screen-reads-remote`. A policy that cannot decide fails it as `boundary-unavailable`,
+because an undecided check never passes. A screen writes nothing and changes nothing a later
+write decides: each real write is still screened and refused as its own.
 
 **Replacing a declared term instead of refusing it.** With a `sanitize_command`, every write
 the boundary screens is put to it **in place of** `check_command` — the same one call, no second

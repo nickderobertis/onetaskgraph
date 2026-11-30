@@ -617,6 +617,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
     let sandbox = Sandbox::new();
     let plan = folders(&sandbox);
     record(&plan, "projects", "goal", "title: Goal\nstatus: todo");
+    record(&plan, "projects", "aim", "title: Aim\nstatus: todo");
     record(
         &plan,
         "tasks",
@@ -662,16 +663,40 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
         "an item no route matched says so rather than naming an entry:\n{unrouted}"
     );
 
+    // The routed task is filed under its project's counterpart in the source it landed in,
+    // made by that copy because the project had none anywhere — and a later copy of the project
+    // finds that counterpart as its home rather than making a second.
+    let counterpart = filed_under(&sandbox, &landed(&copied, "plan:app"));
+    assert_eq!(counterpart, "team:goal");
+    let reused = answer(
+        &sandbox,
+        &["project", "copy", "plan:goal", "--no-tasks", "--to", NOTES],
+    );
+    assert_eq!(landed(&reused, "plan:goal"), counterpart, "{reused:#}");
+    assert_eq!(
+        outcome(&reused, "plan:goal")["action"],
+        json!("updated"),
+        "{reused:#}"
+    );
+    let notes = tree(&sandbox.subdirectory(NOTES));
+    assert!(
+        !notes
+            .values()
+            .any(|bytes| String::from_utf8_lossy(bytes).contains("title: Goal")),
+        "a second counterpart was made in notes: {:?}",
+        notes.keys().collect::<Vec<_>>()
+    );
+
     // `task create` names the project in the source it names; routed away, the task is
     // filed under that project's member in the source it lands in, created on first need.
     let home = landed(
         &answer(
             &sandbox,
-            &["project", "copy", "plan:goal", "--no-tasks", "--to", NOTES],
+            &["project", "copy", "plan:aim", "--no-tasks", "--to", NOTES],
         ),
-        "plan:goal",
+        "plan:aim",
     );
-    assert_eq!(home, "notes:goal");
+    assert_eq!(home, "notes:aim");
     let body = sandbox.subdirectory("bodies").join("body.md");
     std::fs::write(&body, "What to do.\n").expect("a body");
     let body = body.display().to_string();
@@ -682,7 +707,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
             "create",
             NOTES,
             "--project",
-            "goal",
+            "aim",
             "--title",
             "Pets work",
             "--repository",
@@ -706,7 +731,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
             "create",
             NOTES,
             "--project",
-            "goal",
+            "aim",
             "--title",
             "Own work",
             "--repository",
@@ -729,7 +754,7 @@ fn task_create_and_task_copy_land_a_widgetco_task_in_the_routed_source_and_any_o
             "create",
             NOTES,
             "--project",
-            "goal",
+            "aim",
             "--title",
             "More pets work",
             "--repository",
@@ -3912,4 +3937,231 @@ fn a_linear_home_linear_rewrites_keeps_the_members_recorded_before_its_last_writ
         "{item:#}"
     );
     assert_eq!(landed(&report, "plan:app").split(':').next(), Some("annex"));
+}
+
+/// The plan `goal`, held nowhere else, with `lib` routed nowhere and `app` routed to `team`.
+fn plan_spanning_two_sources(sandbox: &Sandbox) -> std::path::PathBuf {
+    let plan = folders(sandbox);
+    record(&plan, "projects", "goal", "title: Goal\nstatus: todo");
+    record(
+        &plan,
+        "tasks",
+        "lib",
+        "title: Lib\nstatus: todo\nproject: goal\nrepositories: [github.com/nickderobertis/lib]",
+    );
+    record(
+        &plan,
+        "tasks",
+        "app",
+        "title: App\nstatus: todo\nproject: goal\nrepositories: [github.com/widgetco/app]",
+    );
+    plan
+}
+
+#[test]
+fn one_task_copy_landing_a_project_s_tasks_in_two_sources_makes_a_counterpart_once_in_each() {
+    let sandbox = Sandbox::new();
+    plan_spanning_two_sources(&sandbox);
+    let copied = answer(
+        &sandbox,
+        &["task", "copy", "plan:lib", "plan:app", "--to", NOTES],
+    );
+    // The first task makes the project's counterpart where it lands, and that counterpart is
+    // the home for the rest of the copy: the routed task is filed under a member of it.
+    assert_eq!(
+        filed_under(&sandbox, &landed(&copied, "plan:lib")),
+        "notes:goal"
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&copied, "plan:app")),
+        "team:goal"
+    );
+    assert_eq!(members_of(&sandbox, "notes:goal"), vec!["team:goal"]);
+    let links = &metadata_of(&sandbox, "plan:goal")["onetaskgraph.copies"];
+    assert_eq!(links[NOTES], "notes:goal", "{links:#}");
+    assert_eq!(links[TEAM], "team:goal", "{links:#}");
+
+    // Copied again, every task is filed where it was, and no second counterpart is made.
+    let again = answer(
+        &sandbox,
+        &["task", "copy", "plan:lib", "plan:app", "--to", NOTES],
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&again, "plan:lib")),
+        "notes:goal"
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&again, "plan:app")),
+        "team:goal"
+    );
+    assert_eq!(projects_in(&sandbox, NOTES), vec!["notes:goal"]);
+    assert_eq!(projects_in(&sandbox, TEAM), vec!["team:goal"]);
+}
+
+#[test]
+fn a_dry_run_of_a_routed_task_copy_makes_no_counterpart_and_writes_nothing() {
+    let sandbox = Sandbox::new();
+    plan_spanning_two_sources(&sandbox);
+    let held = || {
+        [PLAN, NOTES, TEAM]
+            .iter()
+            .map(|folder| tree(&sandbox.project().join(folder)))
+            .collect::<Vec<_>>()
+    };
+    let before = held();
+    let dry = answer(
+        &sandbox,
+        &[
+            "task",
+            "copy",
+            "plan:lib",
+            "plan:app",
+            "--to",
+            NOTES,
+            "--dry-run",
+        ],
+    );
+    assert_eq!(held(), before, "a dry run leaves every source as it was");
+    assert_eq!(
+        outcome(&dry, "plan:app")["placed"],
+        json!({"destination": TEAM, "route": 0}),
+        "{dry:#}"
+    );
+    assert_eq!(
+        outcome(&dry, "plan:lib")["placed"],
+        json!({"destination": NOTES, "route": null}),
+        "{dry:#}"
+    );
+}
+
+// A folder's permissions are Unix's to refuse a write with; the sibling below proves the same
+// undo on every platform, through a Linear workspace that refuses the task's create.
+#[cfg(unix)]
+#[test]
+fn a_routed_task_copy_whose_task_cannot_land_takes_back_the_counterpart_it_made() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let sandbox = Sandbox::new();
+    let plan = plan_spanning_two_sources(&sandbox);
+    // `team` takes a project, and then cannot take the task filed under it.
+    let tasks = sandbox.project().join(TEAM).join("tasks");
+    std::fs::create_dir_all(&tasks).expect("the folder");
+    let plan_before = tree(&plan);
+    let set = |mode: u32| {
+        std::fs::set_permissions(&tasks, std::fs::Permissions::from_mode(mode))
+            .expect("the folder's permissions");
+    };
+    set(0o555);
+    let refusal = refused(&sandbox, &["task", "copy", "plan:app", "--to", NOTES], 1);
+    set(0o755);
+    assert!(
+        refusal.contains("Permission denied") && !refusal.contains("could not be undone"),
+        "the task's write failed and the copy was undone:\n{refusal}"
+    );
+    assert!(
+        tree(&sandbox.project().join(TEAM)).is_empty(),
+        "the counterpart the copy made was taken back"
+    );
+    assert!(tree(&sandbox.project().join(NOTES)).is_empty());
+    assert_eq!(
+        tree(&plan),
+        plan_before,
+        "the plan's links are as they were"
+    );
+}
+
+#[test]
+fn a_routed_task_copy_whose_task_linear_refuses_takes_back_the_counterpart_it_made_there() {
+    let sandbox = Sandbox::new();
+    let plan = plan_spanning_two_sources(&sandbox);
+    // Linear takes the project's counterpart, and then refuses the task filed under it under
+    // every id the create tries.
+    let refusals = vec![
+        onetaskgraph_linear::graphql::ISSUE_CREATE;
+        usize::from(onetaskgraph_linear::CREATE_ID_GENERATIONS)
+    ];
+    let linear = crate::fixtures::linear_empty_workspace_failing(&sandbox, &refusals);
+    sandbox.secrets_file("LINEAR_API_KEY=fixture-key\n");
+    sandbox.project_document(&document(&json!({
+        PLAN: {"plugin": "local-md", "config": {"root": plan}},
+        NOTES: {
+            "plugin": "local-md",
+            "config": {"root": sandbox.subdirectory(NOTES)},
+            "routes": [{"repositories": ["github.com/widgetco/*"], "to": LINEAR}],
+        },
+        LINEAR: {"plugin": "linear", "config": linear},
+    })));
+    let plan_before = tree(&plan);
+    let refusal = refused(&sandbox, &["task", "copy", "plan:app", "--to", NOTES], 1);
+    assert!(
+        !refusal.contains("could not be undone"),
+        "the task's create failed and the copy was undone:\n{refusal}"
+    );
+    assert!(
+        listed(&sandbox, LINEAR).is_empty(),
+        "the counterpart the copy made was taken back"
+    );
+    assert!(tree(&sandbox.project().join(NOTES)).is_empty());
+    assert_eq!(
+        tree(&plan),
+        plan_before,
+        "the plan's links are as they were"
+    );
+}
+
+#[test]
+fn a_routed_task_copy_makes_no_counterpart_where_it_lands_on_a_source_without_projects_or_of_none()
+{
+    // A routed task lands on a source that holds no projects, or names a project its own source
+    // does not hold: neither has a counterpart to make, so none is made anywhere, and the task
+    // is filed under the project id it names, as before.
+    let sandbox = Sandbox::new();
+    let plan = sandbox.subdirectory(PLAN);
+    sandbox.project_document(&document(&json!({
+        PLAN: {"plugin": "local-md", "config": {"root": plan}},
+        NOTES: {
+            "plugin": "local-md",
+            "config": {"root": sandbox.subdirectory(NOTES)},
+            "routes": [
+                {"repositories": ["github.com/widgetco/*"], "to": "bare"},
+                {"repositories": ["github.com/lanternco/*"], "to": TEAM},
+            ],
+        },
+        TEAM: {"plugin": "local-md", "config": {"root": sandbox.subdirectory(TEAM)}},
+        "bare": {"plugin": "in-memory", "config": {"capabilities": {"projects": "unsupported"}}},
+    })));
+    record(&plan, "projects", "goal", "title: Goal\nstatus: todo");
+    record(
+        &plan,
+        "tasks",
+        "app",
+        "title: App\nstatus: todo\nproject: goal\nrepositories: [github.com/widgetco/app]",
+    );
+    record(
+        &plan,
+        "tasks",
+        "lamp",
+        "title: Lamp\nstatus: todo\nproject: ghost\nrepositories: [github.com/lanternco/lamp]",
+    );
+    let plan_before = tree(&plan);
+    let copied = answer(
+        &sandbox,
+        &["task", "copy", "plan:app", "plan:lamp", "--to", NOTES],
+    );
+    assert_eq!(
+        source_of(&landed(&copied, "plan:app")),
+        "bare",
+        "{copied:#}"
+    );
+    assert_eq!(
+        filed_under(&sandbox, &landed(&copied, "plan:lamp")),
+        "team:ghost"
+    );
+    assert!(projects_in(&sandbox, TEAM).is_empty());
+    assert!(tree(&sandbox.project().join(NOTES)).is_empty());
+    let after = tree(&plan);
+    let goal = plan.join("projects").join("goal.md").display().to_string();
+    assert_eq!(
+        after[&goal], plan_before[&goal],
+        "the plan's project records no counterpart"
+    );
 }

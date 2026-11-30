@@ -6152,3 +6152,73 @@ fn copying_a_public_home_on_is_refused_when_its_private_member_cannot_say_what_i
         )]
     );
 }
+
+#[test]
+fn a_routed_task_copy_out_of_a_private_plan_makes_no_public_counterpart_of_its_project() {
+    // `site` routes `hiddenco` work, so a task copy to it files a task under a counterpart of
+    // its project it makes where none is — but never of a project of the private `plan`, whose
+    // id a public source is not told: the public task lands under no project, and nothing of
+    // the project is written or linked.
+    let store = routing_store(|_| json!({}));
+    store.record(
+        "plan",
+        "projects",
+        "goal",
+        "title: Goal\nstatus: todo",
+        PLAIN,
+    );
+    store.record(
+        "plan",
+        "tasks",
+        "open",
+        &format!("title: Open work\nstatus: todo\nproject: goal\nrepositories: [{OPEN}]"),
+        PLAIN,
+    );
+    let goal = store.folder("plan").join("projects").join("goal.md");
+    let before = std::fs::read(&goal).expect("the plan's project");
+    store.ok(&["task", "copy", "plan:open", "--to", "site"]);
+    let task = one_file(&store, "site", "tasks");
+    assert!(
+        !task.contains("project:") && !task.contains("goal"),
+        "the public task names the private project:\n{task}"
+    );
+    assert!(
+        files_under(&store, "site")
+            .iter()
+            .chain(&files_under(&store, "vault"))
+            .all(|path| !path.contains("projects")),
+        "a counterpart of the private project was made"
+    );
+    assert_eq!(
+        std::fs::read(&goal).expect("the plan's project"),
+        before,
+        "the private project records no counterpart"
+    );
+}
+
+#[test]
+fn a_routed_task_copy_whose_counterpart_its_policy_refuses_writes_nothing() {
+    // The task is clean and its public project is not: the counterpart the copy would make of
+    // it on `site` is put to the policy before it is written, refused, and nothing of the copy
+    // is written anywhere — the draft's links included.
+    let store = routing_store(|_| json!({}));
+    store.record(
+        "draft",
+        "projects",
+        "goal",
+        &format!("title: \"{A_TEXT}\"\nstatus: todo"),
+        PLAIN,
+    );
+    store.record(
+        "draft",
+        "tasks",
+        "open",
+        &format!("title: Open work\nstatus: todo\nproject: goal\nrepositories: [{OPEN}]"),
+        PLAIN,
+    );
+    let before = store.tree();
+    let (kind, said) = store.refused(&["task", "copy", "draft:open", "--to", "site"]);
+    assert_eq!(kind, "boundary-refused", "{said}");
+    assert!(said.contains("counterpart of draft:goal"), "{said}");
+    assert_eq!(store.tree(), before, "a refused copy wrote");
+}

@@ -234,7 +234,7 @@ impl Engine {
                 // A failed read may precede the first item's screening. Screen its source
                 // on this failure path only; no extra policy call is added to a passing sweep.
                 let exposure = Exposure::default().locate(LocatorKind::Source, source.as_str());
-                let answer = self.screen(&exposure).await;
+                let answer = self.screen_exposure(&exposure).await;
                 if matches!(answer.verdict, WriteVerdict::Unavailable { .. }) {
                     return Err(refusal(destination, "the source", &exposure, &answer));
                 }
@@ -271,7 +271,7 @@ impl Engine {
             Ok(Some(terms)) => terms,
             failure => {
                 let exposure = Exposure::default().locate(LocatorKind::Source, source.as_str());
-                let answer = self.screen(&exposure).await;
+                let answer = self.screen_exposure(&exposure).await;
                 let name = screened_locator(
                     &exposure,
                     &answer.locators,
@@ -402,7 +402,7 @@ impl Engine {
             None => {
                 // No item's call screened the source's name, so one call on the report's path.
                 let exposure = Exposure::default().locate(LocatorKind::Source, source.as_str());
-                let answer = self.screen(&exposure).await;
+                let answer = self.screen_exposure(&exposure).await;
                 if let WriteVerdict::Unavailable { .. } = answer.verdict {
                     return Err(refusal(destination, "", &exposure, &answer));
                 }
@@ -494,7 +494,7 @@ impl Engine {
         if let Some(message) = problem {
             let exposure =
                 Exposure::default().locate(LocatorKind::Source, destination.name().as_str());
-            let answer = self.screen(&exposure).await;
+            let answer = self.screen_exposure(&exposure).await;
             if matches!(answer.verdict, WriteVerdict::Unavailable { .. }) {
                 return Err(refusal(destination, "the source", &exposure, &answer));
             }
@@ -578,7 +578,7 @@ impl Engine {
     ) -> Result<(), EngineError> {
         let item = format!("{}:{id}", destination.name());
         let stored = StoredTask::read(destination, &item, &task, &comments).await?;
-        let answer: SanitizeVerdict = self.screen(&stored.exposure).await;
+        let answer: SanitizeVerdict = self.screen_exposure(&stored.exposure).await;
         if let WriteVerdict::Unavailable { .. } = answer.verdict {
             return Err(refusal(destination, &item, &stored.exposure, &answer));
         }

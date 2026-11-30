@@ -105,6 +105,10 @@ pub use comments_since::{
 pub use copy::MirrorTarget;
 pub(crate) use copy::spent_between;
 pub use copy::{
+    BoundaryRefusal, PlannedWrite, RefusedSurface, ScreenReport, ScreenRequest, ScreenVerdict,
+    ScreenedWrite,
+};
+pub use copy::{
     BudgetSpent, CommentCounts, CopyAction, CopyConditions, CopyItems, CopyLink, CopyLookup,
     CopyOutcome, CopyReport, CopyRequest, CopyScope, CopyVia, CopyWrites, CreatesIn, LocateLookup,
     LocateReport, LocateRequest, Located, LocatedCounterpart, MatchBy, NoCounterpart, NotATask,
@@ -498,6 +502,19 @@ pub enum EngineError {
         destination: String,
         /// What its configuration declares.
         declared: crate::config::SourceVisibility,
+    },
+
+    /// A screen was asked about a task whose source counts its requests: a screen reads no item
+    /// of a remote source, so it cannot judge one.
+    #[error(
+        "{item} is held by a source that counts its requests, and a screen reads no item of a \
+         remote source\n\
+         next: screen a task of a source read locally — a folder of Markdown — or copy it \
+         with `--dry-run`, which reads the source and reports the refusal its copy would meet."
+    )]
+    ScreenReadsRemote {
+        /// The task, by its qualified id.
+        item: String,
     },
 
     /// A narrow write to an item a source not declared private already holds, whose stored
