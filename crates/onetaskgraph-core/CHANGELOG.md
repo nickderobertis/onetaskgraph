@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.5](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.17.4...onetaskgraph-core-v0.17.5) - 2026-11-30
+
+### Added
+
+- *(copy)* file each routed task under its project where it lands, and screen planned writes without writing ([#4119](https://github.com/nickderobertis/onetaskgraph/pull/4119))
+
 ## [0.17.4](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.17.3...onetaskgraph-core-v0.17.4) - 2026-11-29
 
 ### Added
