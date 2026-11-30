@@ -163,9 +163,12 @@ fn a_connection_closed_before_its_answer_is_named_beneath_the_failed_send() {
     let sandbox = Sandbox::new();
     let board = board_answering(&sandbox, |_, _| loopback::After::Close);
     let said = unreached(&sandbox, &board);
+    // The cause beneath is the connection having closed. On Windows the client can also see that
+    // close as a reset, whatever the server does to end it, and then says the socket error.
+    let closed = said.contains("connection closed before message completed")
+        || (cfg!(windows) && said.contains("(os error 10054)"));
     assert!(
-        said.contains("GitHub GraphQL request failed: error sending request for url")
-            && said.contains("connection closed before message completed"),
+        said.contains("GitHub GraphQL request failed: error sending request for url") && closed,
         "the failure names the client's error and the cause beneath it: {said}"
     );
 }
