@@ -4034,6 +4034,9 @@ fn a_dry_run_of_a_routed_task_copy_makes_no_counterpart_and_writes_nothing() {
     );
 }
 
+// A folder's permissions are Unix's to refuse a write with; the sibling below proves the same
+// undo on every platform, through a Linear workspace that refuses the task's create.
+#[cfg(unix)]
 #[test]
 fn a_routed_task_copy_whose_task_cannot_land_takes_back_the_counterpart_it_made() {
     use std::os::unix::fs::PermissionsExt as _;
@@ -4056,6 +4059,45 @@ fn a_routed_task_copy_whose_task_cannot_land_takes_back_the_counterpart_it_made(
     );
     assert!(
         tree(&sandbox.project().join(TEAM)).is_empty(),
+        "the counterpart the copy made was taken back"
+    );
+    assert!(tree(&sandbox.project().join(NOTES)).is_empty());
+    assert_eq!(
+        tree(&plan),
+        plan_before,
+        "the plan's links are as they were"
+    );
+}
+
+#[test]
+fn a_routed_task_copy_whose_task_linear_refuses_takes_back_the_counterpart_it_made_there() {
+    let sandbox = Sandbox::new();
+    let plan = plan_spanning_two_sources(&sandbox);
+    // Linear takes the project's counterpart, and then refuses the task filed under it under
+    // every id the create tries.
+    let refusals = vec![
+        onetaskgraph_linear::graphql::ISSUE_CREATE;
+        usize::from(onetaskgraph_linear::CREATE_ID_GENERATIONS)
+    ];
+    let linear = crate::fixtures::linear_empty_workspace_failing(&sandbox, &refusals);
+    sandbox.secrets_file("LINEAR_API_KEY=fixture-key\n");
+    sandbox.project_document(&document(&json!({
+        PLAN: {"plugin": "local-md", "config": {"root": plan}},
+        NOTES: {
+            "plugin": "local-md",
+            "config": {"root": sandbox.subdirectory(NOTES)},
+            "routes": [{"repositories": ["github.com/widgetco/*"], "to": LINEAR}],
+        },
+        LINEAR: {"plugin": "linear", "config": linear},
+    })));
+    let plan_before = tree(&plan);
+    let refusal = refused(&sandbox, &["task", "copy", "plan:app", "--to", NOTES], 1);
+    assert!(
+        !refusal.contains("could not be undone"),
+        "the task's create failed and the copy was undone:\n{refusal}"
+    );
+    assert!(
+        listed(&sandbox, LINEAR).is_empty(),
         "the counterpart the copy made was taken back"
     );
     assert!(tree(&sandbox.project().join(NOTES)).is_empty());
