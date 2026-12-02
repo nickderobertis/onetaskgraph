@@ -181,6 +181,15 @@ pub enum TemplateCommand {
     /// Each variable takes the first of: --var, the answers file, a prompt (when
     /// interactive), its default. Every refusal of an answer exits 2.
     Render(TemplateRenderArgs),
+    /// Check answers against a template's declared variables, without rendering it.
+    ///
+    /// Each answer is held to its variable's type and `schema`, and every answer must name a
+    /// declared variable; every required variable with no default must be answered unless
+    /// --partial is given. Never prompts and never renders. Exits 0 when the answers conform,
+    /// 2 when they are refused — under --json with `{"valid": false, "refusal": {kind,
+    /// variable, pointer, message}}` on standard output — and 1 when the template cannot be
+    /// loaded.
+    Validate(TemplateValidateArgs),
 }
 
 /// `onetaskgraph template variables`.
@@ -247,6 +256,50 @@ pub struct TemplateRenderArgs {
         value_parser = var_assignment
     )]
     pub var: Vec<VarAssignment>,
+}
+// llmlint: ignore-end[invalid_states_unrepresentable]
+
+/// `onetaskgraph template validate`.
+// llmlint: ignore-block[invalid_states_unrepresentable] clap's derive has no one-field spelling for mutually exclusive options, so the template's sources are separate optional fields; the ArgGroup and `conflicts_with` on them refuse any two together where they are typed (exit 2), and `template::input` converts them to the one `TemplateInput` enum before anything else reads them.
+#[derive(Debug, Args)]
+#[command(group = clap::ArgGroup::new("template_source").required(true).args(["file", "template_loader"]))]
+pub struct TemplateValidateArgs {
+    /// The template to validate against, at a path, as `template render` reads it.
+    #[arg(value_name = "FILE")]
+    pub file: Option<std::path::PathBuf>,
+
+    /// Resolve `extends`, `include` and `import` names in this directory. Repeat for several,
+    /// searched in order; the working directory is never searched unless it is named.
+    #[arg(
+        long = "search-path",
+        value_name = "DIR",
+        conflicts_with = "template_loader"
+    )]
+    pub search_path: Vec<std::path::PathBuf>,
+
+    /// Read the template from a loader document in place of FILE; `-` reads standard input.
+    #[arg(long = "template-loader", value_name = "FILE")]
+    pub template_loader: Option<std::path::PathBuf>,
+
+    /// Read answers from this YAML file, a mapping from variable name to value; `-` reads
+    /// standard input.
+    #[arg(long, value_name = "FILE")]
+    pub answers: Option<std::path::PathBuf>,
+
+    /// Answer one variable, over the answers file, as `template render --var` does. Repeat
+    /// for several.
+    #[arg(
+        long = "var",
+        value_name = "NAME=VALUE",
+        allow_hyphen_values = true,
+        value_parser = var_assignment
+    )]
+    pub var: Vec<VarAssignment>,
+
+    /// Hold only the answers given: a required variable left unanswered is not refused, so
+    /// one answer can be checked against its schema without inventing the others.
+    #[arg(long)]
+    pub partial: bool,
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
@@ -2128,6 +2181,14 @@ pub struct ProjectListArgs {
     #[arg(long = "origin", value_name = "SOURCE:ID", value_parser = origin)]
     pub origin: Option<GlobalId>,
 
+    /// Keep projects holding this metadata value, `<KEY>[/<SEGMENT>…]=<VALUE>`, as `task list
+    /// --metadata` keeps tasks. Repeat for several; a project is kept when it holds every one.
+    ///
+    /// Applied by the engine over what each source answers, on every source kind. A copy's
+    /// original is found by its link, `--metadata onetaskgraph.copies/<destination>=<copy id>`.
+    #[arg(long = "metadata", value_name = "KEY[/SEGMENT...]=VALUE", value_parser = metadata_match)]
+    pub metadata: Vec<MetadataMatch>,
+
     #[command(flatten)]
     pub paging: PageArgs,
 }
@@ -2151,6 +2212,14 @@ pub struct DocumentListArgs {
     /// Keep only documents belonging to no project at all.
     #[arg(long = "no-project")]
     pub no_project: bool,
+
+    /// Keep documents holding this metadata value, `<KEY>[/<SEGMENT>…]=<VALUE>`, as `task list
+    /// --metadata` keeps tasks. Repeat for several; a document is kept when it holds every one:
+    /// `--metadata onetaskgraph.template/template=onepipeline:design-doc`.
+    ///
+    /// Applied by the engine over what each source answers, on every source kind.
+    #[arg(long = "metadata", value_name = "KEY[/SEGMENT...]=VALUE", value_parser = metadata_match)]
+    pub metadata: Vec<MetadataMatch>,
 
     #[command(flatten)]
     pub paging: PageArgs,

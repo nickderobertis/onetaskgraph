@@ -1172,6 +1172,84 @@ pub struct TemplateVariables {
     pub variables: Vec<TemplateVariable>,
 }
 
+/// What `onetaskgraph template validate` answers with: whether answers conform to a
+/// template's declared variables, and — when they do not — the refusal as data.
+///
+/// The fields are private and the two constructors are the only way to build one, so a
+/// passing validation never carries a refusal and a failing one always does.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct TemplateValidation {
+    /// Whether the answers conform: `true` exactly when `refusal` is absent.
+    valid: bool,
+    /// Why they do not, absent when they do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refusal: Option<AnswersRefused>,
+}
+
+/// One refusal of a template's answers, as `template validate` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AnswersRefused {
+    /// The refusal's kind: `template-answers-malformed`, `template-unknown-answer`,
+    /// `template-mistyped-answer`, `template-schema-violation` or
+    /// `template-missing-required`.
+    pub kind: String,
+    /// The variable the refusal names — the first, in the refusal's own order, of several an
+    /// unknown-answer or missing-required refusal names — or `null` where it names none.
+    pub variable: Option<String>,
+    /// The JSON pointer (RFC 6901) of the first value inside the answer its schema refuses,
+    /// `""` for the answer as a whole; `null` for every other kind.
+    pub pointer: Option<String>,
+    /// The refusal's own message, with its next action.
+    pub message: String,
+}
+
+impl TemplateValidation {
+    /// Answers that conform.
+    #[must_use]
+    pub fn passed() -> Self {
+        Self {
+            valid: true,
+            refusal: None,
+        }
+    }
+
+    /// Answers `error` refuses.
+    #[must_use]
+    pub fn refused(error: &TemplateError) -> Self {
+        let (variable, pointer) = match error {
+            TemplateError::MistypedAnswer { name, .. } => (Some(name.clone()), None),
+            TemplateError::SchemaViolation { name, pointer, .. } => {
+                (Some(name.clone()), Some(pointer.clone()))
+            }
+            TemplateError::UnknownAnswer { names } | TemplateError::MissingRequired { names } => {
+                (names.first().cloned(), None)
+            }
+            _ => (None, None),
+        };
+        Self {
+            valid: false,
+            refusal: Some(AnswersRefused {
+                kind: error.kind().to_owned(),
+                variable,
+                pointer,
+                message: error.to_string(),
+            }),
+        }
+    }
+
+    /// Whether the answers conform.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.valid
+    }
+
+    /// Why they do not, when they do not.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&AnswersRefused> {
+        self.refusal.as_ref()
+    }
+}
+
 /// A rendered template: what `onetaskgraph template render` answers with.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct RenderedTemplate {
