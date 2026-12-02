@@ -129,8 +129,8 @@ pub use subprocess::{
     serve, serve_plugin,
 };
 pub use template::{
-    Answers, AnswersRefused, ChainField, DECLARATION_KEYS, FRONT_MATTER_KEYS, ItemType,
-    LoaderDocument, RenderedTemplate, Sha256Digest, Template, TemplateError, TemplateInput,
-    TemplateLoader, TemplateProvenance, TemplateValidation, TemplateVariable, TemplateVariables,
-    VariableType,
+    Answers, AnswersRefusal, AnswersRefused, ChainField, DECLARATION_KEYS, FRONT_MATTER_KEYS,
+    ItemType, LoaderDocument, RenderedTemplate, Sha256Digest, Template, TemplateError,
+    TemplateInput, TemplateLoader, TemplateProvenance, TemplateValidation, TemplateVariable,
+    TemplateVariables, VariableType,
 };

@@ -1011,3 +1011,28 @@ fn template_validate_fails_for_a_template_that_cannot_load_and_refuses_one_stdin
         stderr(&usage)
     );
 }
+
+#[test]
+fn template_validate_refuses_an_answers_file_that_is_not_answers_or_cannot_be_read() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.inputs.join("unrenderable.md"), UNRENDERABLE).expect("the template");
+    std::fs::write(fixture.inputs.join("broken.yaml"), "title: [\n").expect("an answers file");
+    let broken = fixture.input("broken.yaml");
+
+    // Not YAML a mapping of answers can be read from: the refusal answered as data.
+    let answer = validate(&fixture, &["--answers", &broken, "--partial"], 2);
+    assert_refusal(&answer, "template-answers-malformed", None, None);
+
+    // A file that cannot be read is the invocation's mistake, named on standard error.
+    let absent = fixture.input("absent.yaml");
+    let template = fixture.input("unrenderable.md");
+    let output = fixture.exits(
+        &["template", "validate", &template, "--answers", &absent],
+        2,
+    );
+    assert!(
+        stderr(&output).contains("--answers") && stderr(&output).contains("could not read it"),
+        "{}",
+        stderr(&output)
+    );
+}

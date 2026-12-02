@@ -8522,7 +8522,7 @@ const SEVENTY_THIRD_BUNDLE_SHAPE: [(&str, u64); 176] = [
     ("TasksUpdated", 0x040885a6fcfbff64),
     ("TemplateAnswers", 0xbeb56ff5ed8f5ebc),
     ("TemplateProvenance", 0x297651a29bb44a49),
-    ("TemplateValidation", 0x7671332b20c2f658),
+    ("TemplateValidation", 0x7d20e683b5fd5022),
     ("TemplateVariable", 0xebeb05cbfede5a05),
     ("TemplateVariables", 0x01341256519d4304),
     ("TextFields", 0x7240bd05f9beff93),

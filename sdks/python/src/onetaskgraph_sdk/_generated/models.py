@@ -110,6 +110,7 @@ if TYPE_CHECKING:
     from .tasks_updated import TasksUpdated as TasksUpdated
     from .template_answers import TemplateAnswers as TemplateAnswers
     from .template_provenance import TemplateProvenance as TemplateProvenance
+    from .template_validation import TemplateValidation as TemplateValidation
     from .template_variable import TemplateVariable as TemplateVariable
     from .template_variables import TemplateVariables as TemplateVariables
     from .update_batch import UpdateBatch as UpdateBatch
@@ -226,6 +227,7 @@ __all__ = [
     "TasksUpdated",
     "TemplateAnswers",
     "TemplateProvenance",
+    "TemplateValidation",
     "TemplateVariable",
     "TemplateVariables",
     "UpdateBatch",
@@ -338,6 +340,7 @@ _MODULES: dict[str, tuple[str, str]] = {
     "TasksUpdated": ("tasks_updated", "TasksUpdated"),
     "TemplateAnswers": ("template_answers", "TemplateAnswers"),
     "TemplateProvenance": ("template_provenance", "TemplateProvenance"),
+    "TemplateValidation": ("template_validation", "TemplateValidation"),
     "TemplateVariable": ("template_variable", "TemplateVariable"),
     "TemplateVariables": ("template_variables", "TemplateVariables"),
     "UpdateBatch": ("update_batch", "UpdateBatch"),

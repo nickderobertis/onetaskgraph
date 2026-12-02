@@ -24,6 +24,8 @@ REPORTING_EXITS: dict[tuple[str, ...], frozenset[int]] = {
     ("sources", "migrate"): frozenset({1}),
     # A check answers its record on exit 3 when it is not valid — void or absent.
     **{(noun, "attestation", "check"): frozenset({3}) for noun in ("task", "project", "document")},
+    # A validation answers its refusal on exit 2, when the answers do not conform.
+    ("template", "validate"): frozenset({2}),
 }
 """The exits beyond 0 and 4 on which a command still answers its own document."""
 
@@ -173,6 +175,7 @@ NOT_PARTIAL_WRITE_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
         ("cache", "clear"),
         ("template", "variables"),
         ("template", "render"),
+        ("template", "validate"),
     }
 )
 

@@ -104,7 +104,7 @@ fn validate(args: &TemplateValidateArgs) -> Result<TemplateValidation, Refusal> 
     let file = match &args.answers {
         Some(path) => match Answers::from_yaml(&answers_text(path)?) {
             Ok(answers) => answers,
-            Err(error) => return Ok(TemplateValidation::refused(&error)),
+            Err(error) => return verdict(&error),
         },
         None => Answers::new(),
     };
@@ -114,9 +114,14 @@ fn validate(args: &TemplateValidateArgs) -> Result<TemplateValidation, Refusal> 
         // Every other refusal is decided before the missing one, so a partial run holds every
         // answer it was given exactly as a whole one does.
         Err(TemplateError::MissingRequired { .. }) if args.partial => TemplateValidation::passed(),
-        Err(error) if error.refuses_answers() => TemplateValidation::refused(&error),
-        Err(error) => return Err(Refusal::Failed(failure(&error))),
+        Err(error) => return verdict(&error),
     })
+}
+
+/// `error` as the validation's answer when it refuses the answers, and as the command failing
+/// when it refuses the template.
+fn verdict(error: &TemplateError) -> Result<TemplateValidation, Refusal> {
+    TemplateValidation::refused(error).ok_or_else(|| Refusal::Failed(failure(error)))
 }
 
 /// Report a refusal of the invocation on standard error, and answer [`EXIT_USAGE`].

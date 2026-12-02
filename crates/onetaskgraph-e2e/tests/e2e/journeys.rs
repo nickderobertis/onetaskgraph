@@ -2563,6 +2563,22 @@ fn project_list_keeps_exactly_the_projects_holding_every_metadata_value_alone_an
             listed_json(&ok(row, &sandbox, &arguments))
         };
 
+        // Every source kind leaves the match to the engine, and the plan says so.
+        let explained = ok(
+            row,
+            &sandbox,
+            &[
+                "project",
+                "list",
+                "--source",
+                SOURCE,
+                "--metadata",
+                "onepipeline.publication/mode=review",
+                "--explain",
+            ],
+        );
+        plan_says(row, &explained, "applied locally", "metadata");
+
         // The shared dataset's P-1 holds `{"mode": "review"}` at `onepipeline.publication`.
         assert_eq!(
             list(&["--metadata", "onepipeline.publication/mode=review"]).0,

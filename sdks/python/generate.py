@@ -102,6 +102,8 @@ RESPONSE_ROOTS = {
     "cache_clear": "CacheCleared",
     "template_variables": "TemplateVariables",
     "template_render": "RenderedTemplate",
+    # Whether answers conform to a template's declared variables, and why not as data.
+    "template_validate": "TemplateValidation",
     # A created task as `task show` answers with it, and a created document as `document show`.
     "task_create": "TaskDetail",
     "task_render": "Regenerated",
@@ -243,6 +245,8 @@ RETURN_TYPES = {"sources_list": "list[SourceListing]"}
 OPTION_TYPES = {
     "apply": "bool",
     "allow_partial": "bool",
+    # `template validate` holds only the answers given, leaving required ones unanswered.
+    "partial": "bool",
     "complete": "bool",
     "no_comments": "bool",
     "comments": "bool",
@@ -367,6 +371,7 @@ OPTION_TYPES = {
 OPTION_PLACEHOLDERS = {
     "apply": None,
     "allow_partial": None,
+    "partial": None,
     "complete": None,
     "no_comments": None,
     "comments": None,
@@ -498,6 +503,16 @@ COMMAND_OPTIONS: dict[tuple[str, ...], dict[str, OptionShape]] = {
         "if_version": OptionShape(
             type="VersionToken | list[str] | tuple[str, ...]", placeholder="[ID=]VERSION"
         ),
+    },
+    # `project list` and `document list` keep the items holding a metadata string exactly as
+    # `task list` does.
+    **{
+        (noun, "list"): {
+            "metadata": OptionShape(
+                type="list[str] | tuple[str, ...]", placeholder="KEY[/SEGMENT...]=VALUE"
+            )
+        }
+        for noun in ("project", "document")
     },
     # `task comments` keeps the tasks holding a metadata string exactly as `task list` does.
     ("task", "comments"): {
@@ -1026,7 +1041,7 @@ def operands(command: tuple[str, ...]) -> tuple[str, ...]:
             return ("id",)
         case ("project", "graph"):
             return ("id",)
-        case ("template", "variables" | "render"):
+        case ("template", "variables" | "render" | "validate"):
             return ("file",)
         case ("cache", "clear"):
             return ("source",)
@@ -1089,6 +1104,7 @@ BODY_COMMANDS = {
 # one document.
 ANSWERS_COMMANDS = {
     ("template", "render"),
+    ("template", "validate"),
     ("task", "create"),
     ("task", "render"),
     ("project", "create"),
@@ -1138,7 +1154,11 @@ STRING_OR_LIST_OPTIONS = {("task", "copy"): {"if_version"}}
 # The commands whose `file` operand names a template, which generated methods check before the
 # binary is started: see `_template_file` below. It is optional, because `--template-loader`
 # names the template in its place.
-TEMPLATE_FILE_COMMANDS = {("template", "variables"), ("template", "render")}
+TEMPLATE_FILE_COMMANDS = {
+    ("template", "variables"),
+    ("template", "render"),
+    ("template", "validate"),
+}
 
 # The commands whose one operand may be left out, which generated methods default to `None`:
 # a template's file, which `--template-loader` stands in for, and the source `cache clear`

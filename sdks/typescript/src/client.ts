@@ -66,6 +66,7 @@ import type {
   TasksUpdated,
   TaskUpdated,
   TemplateAnswers,
+  TemplateValidation,
   TemplateVariables,
   UpdateBatch,
 } from "./generated/models.ts";
@@ -226,6 +227,9 @@ export type TemplateRenderOptions = TemplateOptions & {
   // A loader document's path, naming the template in place of `file`.
   templateLoader?: string;
 };
+// What `templateValidate` takes beside `templateRender`'s: `partial` holds only the answers
+// given, leaving a required variable unanswered without refusing it.
+export type TemplateValidateOptions = TemplateRenderOptions & { partial?: boolean };
 // Which template a create or a render uses: a file (with its search path), or a loader
 // document's path — the JSON a caller states its own resolved template with.
 export type TemplateSourceOptions = TemplateOptions & {
@@ -423,6 +427,8 @@ export const commandResponseRoots: Readonly<Record<string, keyof typeof runtimeS
   search: "QueryResponseOfSearchHit",
   "template variables": "TemplateVariables",
   "template render": "RenderedTemplate",
+  // Whether answers conform to a template's declared variables, and why not as data.
+  "template validate": "TemplateValidation",
   // A created task as `task show` answers with it, and a created document as `document show`.
   "task create": "TaskDetail",
   "task render": "Regenerated",
@@ -1794,9 +1800,18 @@ export class OnetaskgraphClient {
         : ["--target-native", stringOption("taskLocate", "targetNative", options.targetNative)]),
     ]);
   }
-  projectList(options: FilterOptions = {}): Promise<QueryResponseOfQualifiedProject> {
+  projectList(
+    options: FilterOptions & {
+      // `<KEY>[/<SEGMENT>...]=<VALUE>`, as `taskList` takes it: keep projects holding that
+      // string at that metadata key and nested path. Every one must hold.
+      metadata?: string[];
+    } = {},
+  ): Promise<QueryResponseOfQualifiedProject> {
     const args: string[] = [];
     addFilters(args, options);
+    for (const match of stringList("projectList", "metadata", options.metadata)) {
+      args.push("--metadata", match);
+    }
     return this.run("project list", args);
   }
   // `pin` is a version of the project the caller holds, as `taskShow`'s is of a task.
@@ -1903,12 +1918,21 @@ export class OnetaskgraphClient {
     );
   }
   documentList(
-    options: DocumentFilterOptions & { project?: string; noProject?: boolean } = {},
+    options: DocumentFilterOptions & {
+      project?: string;
+      noProject?: boolean;
+      // `<KEY>[/<SEGMENT>...]=<VALUE>`, as `taskList` takes it: keep documents holding that
+      // string at that metadata key and nested path. Every one must hold.
+      metadata?: string[];
+    } = {},
   ): Promise<QueryResponseOfQualifiedDocument> {
     const args: string[] = [];
     addFilters(args, options);
     if (options.project !== undefined) args.push("--project", options.project);
     if (options.noProject) args.push("--no-project");
+    for (const match of stringList("documentList", "metadata", options.metadata)) {
+      args.push("--metadata", match);
+    }
     return this.run("document list", args);
   }
   // `pin` is a version of the document the caller holds, as `taskShow`'s is of a task.
@@ -2156,6 +2180,28 @@ export class OnetaskgraphClient {
     const document = answersDocument(options.answers);
     args.push("--answers", "-");
     return this.run("template render", args, document);
+  }
+  // Hold answers to a template's declared variables without rendering it. Answers the binary
+  // refuses resolve too, `valid: false` with the refusal's kind, variable and pointer; a
+  // template that cannot be loaded rejects.
+  async templateValidate(
+    file?: string,
+    options: TemplateValidateOptions = {},
+  ): Promise<TemplateValidation> {
+    const args = [
+      ...templateOperand("templateValidate", file, options),
+      ...searchPathFlags(options),
+      ...loaderFlags("templateValidate", options),
+      ...varFlags("templateValidate", options.vars),
+    ];
+    if (options.partial !== undefined && typeof options.partial !== "boolean") {
+      throw new TypeError("templateValidate: partial must be a boolean");
+    }
+    if (options.partial) args.push("--partial");
+    if (options.answers === undefined) return this.run("template validate", args);
+    const document = answersDocument(options.answers);
+    args.push("--answers", "-");
+    return this.run("template validate", args, document);
   }
 
   // Create a task from a template, a loader document, `bodyFile` or `body`; it answers as
@@ -2442,7 +2488,9 @@ export class OnetaskgraphClient {
         const reporting =
           ((command === "sources sanitize" && (code === 1 || code === 3)) ||
             (command === "sources migrate" && code === 1) ||
-            (command.endsWith(" attestation check") && code === 3)) &&
+            (command.endsWith(" attestation check") && code === 3) ||
+            // A validation answers its refusal on exit 2, when the answers do not conform.
+            (command === "template validate" && code === 2)) &&
           !("failure" in (safeParse(stdout) ?? { failure: true }));
         if (
           stdout.length === 0 ||

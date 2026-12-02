@@ -14,6 +14,7 @@ from onetaskgraph_sdk import (
     ItemType,
     OnetaskgraphError,
     RenderedTemplate,
+    TemplateValidation,
     TemplateVariables,
     VariableType,
 )
@@ -348,3 +349,79 @@ def test_a_list_declared_items_any_reads_back_as_any_and_renders_mixed_entries(
         )
     )
     assert rendered.body == "- Plans load\n- Gate green (checked by just check)\n"
+
+
+def test_template_validate_answers_whether_answers_conform_without_rendering(
+    binary: Path, tmp_path: Path
+) -> None:
+    """A pass, a refusal answered as data on exit 2, and `partial`, never prompting."""
+    task, library = template(tmp_path)
+    client = interactive_client(binary, tmp_path)
+
+    passed = run(
+        client.template_validate(
+            str(task), search_path=[str(library)], answers={"title": "t", "steps": ["a"]}
+        )
+    )
+    assert isinstance(passed, TemplateValidation)
+    assert passed.model_dump(mode="json", exclude_none=True) == {"valid": True}
+
+    refused = run(
+        client.template_validate(
+            str(task), search_path=[str(library)], answers={"steps": "not a list"}, partial=True
+        )
+    )
+    assert refused.valid is False
+    assert refused.refusal is not None
+    assert (refused.refusal.kind, refused.refusal.variable, refused.refusal.pointer) == (
+        "template-mistyped-answer",
+        "steps",
+        None,
+    )
+
+    missing = run(client.template_validate(str(task), search_path=[str(library)], var=["size=2"]))
+    assert missing.refusal is not None
+    assert missing.refusal.kind == "template-missing-required"
+    assert run(
+        client.template_validate(
+            str(task), search_path=[str(library)], var=["size=2"], partial=True
+        )
+    ).valid
+
+    with pytest.raises(OnetaskgraphError) as unloadable:
+        run(client.template_validate(str(tmp_path / "absent.md")))
+    assert unloadable.value.exit_code == 1
+
+
+def test_document_and_project_lists_keep_the_items_holding_every_metadata_value(
+    binary: Path, tmp_path: Path
+) -> None:
+    """Both lists take `metadata` as `task_list` does, over a folder of Markdown."""
+    root = tmp_path / "notes"
+    (root / "projects").mkdir(parents=True)
+    (root / "documents").mkdir()
+    for name, kind in [("P-1", "plan"), ("P-2", "other")]:
+        (root / "projects" / f"{name}.md").write_text(
+            f"---\ntitle: {name}\nstatus: todo\nmetadata:\n  caller.review:\n    kind: {kind}\n"
+            "---\nbody\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+        (root / "documents" / f"D-{name}.md").write_text(
+            f"---\ntitle: D-{name}\nproject: {name}\nmetadata:\n  caller.review:\n    "
+            f"kind: {kind}\n---\nbody\n",
+            encoding="utf-8",
+            newline="\n",
+        )
+    (tmp_path / "onetaskgraph.yaml").write_text(
+        f'{{"sources": {{"notes": {{"plugin": "local-md", "config": {{"root": "{root.as_posix()}", '
+        '"status_mapping": {"todo": "todo"}}}}}',
+        encoding="utf-8",
+    )
+    client = Client(binary, cwd=tmp_path)
+
+    projects = run(client.project_list(metadata=["caller.review/kind=plan"]))
+    assert [item.id.root for item in projects.items] == ["notes:P-1"]
+    documents = run(client.document_list(metadata=["caller.review/kind=plan"]))
+    assert [item.id.root for item in documents.items] == ["notes:D-P-1"]
+    assert run(client.document_list(metadata=["caller.review/kind=Plan"])).items == []

@@ -334,3 +334,77 @@ test("a list declared items: any reads back as any and renders mixed entries", a
   });
   expect(rendered.body).toBe("- Plans load\n- Gate green (checked by just check)\n");
 });
+
+test("templateValidate answers whether answers conform as data, without rendering or prompting", async () => {
+  const passed = await client.templateValidate(task, {
+    searchPath: [library],
+    answers: { title: "t", steps: ["a"] },
+  });
+  expect(passed).toEqual({ valid: true });
+
+  const refused = await client.templateValidate(task, {
+    searchPath: [library],
+    answers: { steps: "not a list" },
+    partial: true,
+  });
+  expect(refused.valid).toBe(false);
+  expect([refused.refusal?.kind, refused.refusal?.variable, refused.refusal?.pointer]).toEqual([
+    "template-mistyped-answer",
+    "steps",
+    null,
+  ]);
+
+  const missing = await client.templateValidate(task, {
+    searchPath: [library],
+    vars: { size: "2" },
+  });
+  expect(missing.refusal?.kind).toBe("template-missing-required");
+  expect(
+    (
+      await client.templateValidate(task, {
+        searchPath: [library],
+        vars: { size: "2" },
+        partial: true,
+      })
+    ).valid,
+  ).toBe(true);
+
+  await expect(client.templateValidate(resolve(root, "absent.md"))).rejects.toBeInstanceOf(
+    OnetaskgraphExecutionError,
+  );
+});
+
+test("documentList and projectList keep the items holding every metadata value", async () => {
+  const notes = resolve(root, "notes");
+  mkdirSync(resolve(notes, "projects"), { recursive: true });
+  mkdirSync(resolve(notes, "documents"), { recursive: true });
+  for (const [name, kind] of [
+    ["P-1", "plan"],
+    ["P-2", "other"],
+  ] as const) {
+    writeFileSync(
+      resolve(notes, "projects", `${name}.md`),
+      `---\ntitle: ${name}\nstatus: todo\nmetadata:\n  caller.review:\n    kind: ${kind}\n---\nbody\n`,
+    );
+    writeFileSync(
+      resolve(notes, "documents", `D-${name}.md`),
+      `---\ntitle: D-${name}\nproject: ${name}\nmetadata:\n  caller.review:\n    kind: ${kind}\n---\nbody\n`,
+    );
+  }
+  const listing = resolve(root, "listing");
+  mkdirSync(listing);
+  writeFileSync(
+    resolve(listing, "onetaskgraph.yaml"),
+    JSON.stringify({
+      sources: {
+        notes: { plugin: "local-md", config: { root: notes, status_mapping: { todo: "todo" } } },
+      },
+    }),
+  );
+  const lister = new OnetaskgraphClient({ binaryPath: binary, cwd: listing });
+  const projects = await lister.projectList({ metadata: ["caller.review/kind=plan"] });
+  expect(projects.items.map((item) => item.id)).toEqual(["notes:P-1"]);
+  const documents = await lister.documentList({ metadata: ["caller.review/kind=plan"] });
+  expect(documents.items.map((item) => item.id)).toEqual(["notes:D-P-1"]);
+  expect((await lister.documentList({ metadata: ["caller.review/kind=Plan"] })).items).toEqual([]);
+});

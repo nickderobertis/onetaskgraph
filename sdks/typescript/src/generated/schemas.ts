@@ -177,6 +177,7 @@ export type RuntimeSchemaRoot =
   | "TasksUpdated"
   | "TemplateAnswers"
   | "TemplateProvenance"
+  | "TemplateValidation"
   | "TemplateVariable"
   | "TemplateVariables"
   | "TextFields"
@@ -33674,6 +33675,96 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "`sha256:` and 64 lowercase hex digits.",
         "type": "string",
         "pattern": "^sha256:[0-9a-f]{64}$"
+      }
+    }
+  },
+  "TemplateValidation": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "TemplateValidation",
+    "description": "What `onetaskgraph template validate` answers with: whether answers conform to a\ntemplate's declared variables, and — when they do not — the refusal as data.",
+    "type": "object",
+    "properties": {
+      "valid": {
+        "description": "Whether the answers conform: `true` exactly when `refusal` is absent.",
+        "type": "boolean"
+      },
+      "refusal": {
+        "description": "Why they do not, absent when they do.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AnswersRefused"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "required": [
+      "valid"
+    ],
+    "$defs": {
+      "AnswersRefused": {
+        "description": "One refusal of a template's answers, as `template validate` reports it.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "description": "Which refusal it is: the kind a failure document names it by.",
+            "$ref": "#/$defs/AnswersRefusal"
+          },
+          "variable": {
+            "description": "The variable the refusal names — the first, in the refusal's own order, of several an\nunknown-answer or missing-required refusal names — or `null` where it names none.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "pointer": {
+            "description": "The JSON pointer (RFC 6901) of the first value inside the answer its schema refuses,\n`\"\"` for the answer as a whole; `null` for every other kind.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "description": "The refusal's own message, with its next action.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "message"
+        ]
+      },
+      "AnswersRefusal": {
+        "description": "The five ways answers are refused, spelled as [`TemplateError::kind`] spells them.",
+        "oneOf": [
+          {
+            "description": "The answers document is not a YAML mapping of answers.",
+            "type": "string",
+            "const": "template-answers-malformed"
+          },
+          {
+            "description": "An answer names no declared variable.",
+            "type": "string",
+            "const": "template-unknown-answer"
+          },
+          {
+            "description": "An answer is not a value of its variable's type.",
+            "type": "string",
+            "const": "template-mistyped-answer"
+          },
+          {
+            "description": "An answer of its variable's type that the variable's `schema` refuses.",
+            "type": "string",
+            "const": "template-schema-violation"
+          },
+          {
+            "description": "A required variable with no default is unanswered.",
+            "type": "string",
+            "const": "template-missing-required"
+          }
+        ]
       }
     }
   },

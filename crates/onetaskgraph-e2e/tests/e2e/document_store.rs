@@ -1093,6 +1093,26 @@ fn document_list_keeps_exactly_the_documents_holding_every_metadata_value_on_eve
                 .is_empty(),
             "{who}: a value is compared case-sensitively"
         );
+        // Every source kind leaves the match to the engine, and the plan says so.
+        let explained = ok(
+            &sandbox,
+            &[
+                "document",
+                "list",
+                "--source",
+                SOURCE,
+                "--metadata",
+                "caller.review/state=open",
+                "--explain",
+            ],
+        );
+        assert!(
+            explained
+                .lines()
+                .map(str::trim)
+                .any(|line| { line.starts_with("applied locally:") && line.contains("metadata") }),
+            "{who}: the plan names the metadata match applied locally:\n{explained}"
+        );
         assert!(
             list(&["--metadata", "caller.review=open"]).0.is_empty(),
             "{who}: an object is not the string a match names"
