@@ -293,7 +293,10 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 72
+    assert emitted_bundle["version"] == 73
+    # Version 73: what `template validate` answers.
+    assert "TemplateValidation" in bundle["roots"]
+    assert "template validate" in emitted_bundle["commands"]
     # `any` is appended, never inserted: both SDKs generate their enum from this order.
     item_types = [branch["const"] for branch in emitted_bundle["roots"]["ItemType"]["oneOf"]]
     assert item_types == ["string", "object", "any"]

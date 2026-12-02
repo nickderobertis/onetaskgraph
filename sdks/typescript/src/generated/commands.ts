@@ -69,5 +69,6 @@ export const binaryCommands = [
   "search",
   "cache clear",
   "template variables",
-  "template render"
+  "template render",
+  "template validate"
 ] as const;

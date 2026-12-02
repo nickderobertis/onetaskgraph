@@ -108,11 +108,21 @@ pub(crate) struct LocalProjects {
     /// The copy origin a listing by origin keeps, checked again over what the source
     /// answered.
     pub origin: Option<GlobalId>,
+    /// Metadata values every kept project holds. Always the engine's: no source filters a
+    /// project's metadata, and the plugin contract carries no field to ask one to.
+    pub metadata: Vec<MetadataMatch>,
 }
 
 impl LocalProjects {
     /// Whether `project` survives every predicate left to the engine.
     pub fn keeps(&self, project: &Project) -> bool {
+        if !self
+            .metadata
+            .iter()
+            .all(|wanted| wanted.holds(&project.metadata))
+        {
+            return false;
+        }
         if let Some(origin) = &self.origin
             && !(TaskQuery {
                 origin: Some(origin.to_string()),
@@ -149,11 +159,21 @@ pub(crate) struct LocalDocuments {
     pub text: Option<TextQuery>,
     /// The owning project, when the source does not filter by it.
     pub project: Option<ProjectFilter>,
+    /// Metadata values every kept document holds. Always the engine's, as
+    /// [`LocalProjects::metadata`] is.
+    pub metadata: Vec<MetadataMatch>,
 }
 
 impl LocalDocuments {
     /// Whether `document` survives every predicate left to the engine.
     pub fn keeps(&self, document: &Document) -> bool {
+        if !self
+            .metadata
+            .iter()
+            .all(|wanted| wanted.holds(&document.metadata))
+        {
+            return false;
+        }
         if let Some(filter) = &self.labels
             && !labels_match(&document.labels, filter)
         {

@@ -159,6 +159,8 @@ onetaskgraph task assets <SOURCE:ID> --output-dir DIR [--json]
 onetaskgraph project list / show / deps          # the same flags, minus the project filter
 onetaskgraph project list [--source S]... --origin SOURCE:ID [--json]
                                                  # the projects copied from that item
+onetaskgraph project list ... [--metadata KEY[/SEGMENT...]=VALUE]...
+                                                 # the projects holding every value
 onetaskgraph project graph <ID> [--format mermaid|json] [--direction auto|td|lr]
                            [--group-by KEY] [--complete]
                                                  # see "Drawing a project's dependency graph"
@@ -179,6 +181,8 @@ onetaskgraph project render <ID> ...             # the flags of `task render` bu
 onetaskgraph project answers <ID>
 
 onetaskgraph document list / show                # the same flags, minus --status
+onetaskgraph document list ... [--metadata KEY[/SEGMENT...]=VALUE]...
+                                                 # the documents holding every value
 onetaskgraph document copy <ID>... --to <SOURCE> [--match-by KEY] [--recreate] [--dry-run]
 onetaskgraph document metadata set <ID> <KEY> <VALUE> [--expect VERSION]
 onetaskgraph document create <SOURCE> --project P --title TITLE [--id DOC]
@@ -194,6 +198,9 @@ onetaskgraph search <TEXT> [--in ...] [--kind task|project|both]
 onetaskgraph template variables <FILE> [--search-path DIR]... | --template-loader FILE
 onetaskgraph template render <FILE> [--search-path DIR]... | --template-loader FILE
                              [--answers FILE] [--var NAME=VALUE]...
+onetaskgraph template validate <FILE> [--search-path DIR]... | --template-loader FILE
+                               [--answers FILE] [--var NAME=VALUE]... [--partial] [--json]
+                                                 # hold answers to it, rendering nothing
 
 onetaskgraph cache clear [SOURCE]                # empty one source's local cache, or all
 onetaskgraph config show                         # every setting and the layer it came from
@@ -311,6 +318,20 @@ that qualified id — every copy of one plan, zero, one or several, in the rows 
 question. A GitHub Projects board answers it with the same origin lookup `task list --origin`
 sends, so what it costs is the copies it finds and never a page of the board; a source with no
 narrower answer is listed whole and narrowed. `project list` without `--origin` is unchanged.
+
+`project list --metadata` and `document list --metadata` keep exactly the projects and the
+documents holding every value they name, in `task list --metadata`'s grammar and by its rule:
+`<KEY>[/<SEGMENT>…]=<VALUE>`, each `/` walking into a nested object, the value a JSON string
+equal to `VALUE`, case-sensitively. Repeat it for several; a malformed one is refused, exit
+`2`, naming the flag before any source is asked. Every source kind answers them alike, because
+the engine applies them over what each source answers rather than asking any source to filter
+metadata, so they combine with every other filter — `--origin` included — by AND, and a page
+token from another filter is refused. `document list --project authoring:p --metadata
+onetaskgraph.template/template=onepipeline:design-doc` answers a plan's design documents. A
+copy's original is found by the link it records, `onetaskgraph.copies: {<destination>: <copy
+id>}`, so `project list --metadata onetaskgraph.copies/plans=plans:I_kw…` and `task list
+--metadata onetaskgraph.copies/plans=plans:I_kw…` answer the item that copy was made from —
+on the original's side, even where the copy withholds `onetaskgraph.origin`.
 
 ![A terminal showing one task from `task show`: an aligned block of id, title, status, project, labels and a path location, then the task's body, then its one comment with that comment's id, author and created and updated times](docs/screenshots/task-show.svg)
 
@@ -1709,6 +1730,18 @@ interactive run with something left to ask whose standard input is not a termina
 waits for an answer nobody can type. Automation passes `--no-interactive`, which both SDKs
 always do.
 
+`template validate` holds answers to the template's declared variables the way `template
+render` holds them — an answer to no declared variable, one of the wrong type, one its
+variable's `schema` refuses, and a required variable left unanswered — and **renders
+nothing**, never prompts and writes nothing. `--partial` drops only the last refusal, so one
+answer can be checked against its schema without the others. It exits `0` when the answers
+conform, `2` when they are refused — `onetaskgraph: …` on standard error, as `render` reports
+it — and `1` when the template cannot be loaded. Under `--json` it prints `{"valid": true}`, or
+`{"valid": false, "refusal": {"kind", "variable", "pointer", "message"}}`: `kind` is the
+refusal's kind (`template-schema-violation`, `template-mistyped-answer`,
+`template-unknown-answer`, `template-missing-required`, `template-answers-malformed`), and
+`variable` and `pointer` are `null` where it names neither.
+
 ### Creating and regenerating from a template
 
 `task create`, `project create` and `document create` make an item in one source, its body
@@ -2306,7 +2339,7 @@ plugin is sent.
 | --- | --- |
 | `0` | Success — every source asked, every source answered. A dependency read (`task deps`, `project graph`) of an item outside a source declared private also asks that private source what it records of it; one that could not be asked is not a failure of the read, because the item lives elsewhere, and is reported in the answer's `unanswered` and on standard error as a notice. `--complete` makes it a failure. |
 | `1` | The command failed while running: an id that names nothing, a configuration it will not run on, a source name nothing configures. |
-| `2` | The invocation itself was wrong — an unknown flag, a value out of range, or answers a template refuses. |
+| `2` | The invocation itself was wrong — an unknown flag, a value out of range, a malformed `--metadata` match, or answers a template refuses (`template validate`'s refusal included). |
 | `3` | An `attestation check` ran and the record it checked is not valid — `void`, or `absent`; its answer on standard output says which. (`sources sanitize` uses it for a sweep whose coverage is incomplete.) |
 | `4` | The query ran and at least one source did not answer. The others' results still stand and the failure is named on standard error. A write — a copy, `task status set`, `task update` or `task status complete` — also exits `4` when it landed and a task it delivers could not be kept in step; its `delivered` list says which. `task status reconcile` and `task status complete` exit `4` when an item they list failed while the others were written, and name each such item and why on standard error beside the report. A copy's `--dry-run` exits `4` when it answers an item `oversize`, which the copy itself would refuse, writing nothing. |
 

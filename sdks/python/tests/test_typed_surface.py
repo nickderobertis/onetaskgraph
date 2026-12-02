@@ -127,6 +127,7 @@ from onetaskgraph_sdk import (
     TaskUpdated,
     TemplateAnswers,
     TemplateProvenance,
+    TemplateValidation,
     TemplateVariable,
     TemplateVariables,
     UpdateBatch,
@@ -443,6 +444,9 @@ from onetaskgraph_sdk._generated.models import (
     TemplateProvenance as ModelsTemplateProvenance,
 )
 from onetaskgraph_sdk._generated.models import (
+    TemplateValidation as ModelsTemplateValidation,
+)
+from onetaskgraph_sdk._generated.models import (
     TemplateVariable as ModelsTemplateVariable,
 )
 from onetaskgraph_sdk._generated.models import (
@@ -591,6 +595,7 @@ FROM_ROOT: dict[str, object] = {
     "TaskUpdated": TaskUpdated,
     "TemplateAnswers": TemplateAnswers,
     "TemplateProvenance": TemplateProvenance,
+    "TemplateValidation": TemplateValidation,
     "TemplateVariable": TemplateVariable,
     "TemplateVariables": TemplateVariables,
     "UpdatedField": UpdatedField,
@@ -705,6 +710,7 @@ FROM_MODELS: dict[str, object] = {
     "TaskUpdated": ModelsTaskUpdated,
     "TemplateAnswers": ModelsTemplateAnswers,
     "TemplateProvenance": ModelsTemplateProvenance,
+    "TemplateValidation": ModelsTemplateValidation,
     "TemplateVariable": ModelsTemplateVariable,
     "TemplateVariables": ModelsTemplateVariables,
     "UpdatedField": ModelsUpdatedField,
@@ -874,6 +880,7 @@ MODEL_CLASSES: dict[str, type[BaseModel]] = {
     "TaskUpdated": TaskUpdated,
     "TemplateAnswers": TemplateAnswers,
     "TemplateProvenance": TemplateProvenance,
+    "TemplateValidation": TemplateValidation,
     "TemplateVariable": TemplateVariable,
     "TemplateVariables": TemplateVariables,
     "WritePolicyConfig": WritePolicyConfig,
@@ -970,6 +977,7 @@ MODELS_MODEL_CLASSES: dict[str, type[BaseModel]] = {
     "TaskUpdated": ModelsTaskUpdated,
     "TemplateAnswers": ModelsTemplateAnswers,
     "TemplateProvenance": ModelsTemplateProvenance,
+    "TemplateValidation": ModelsTemplateValidation,
     "TemplateVariable": ModelsTemplateVariable,
     "TemplateVariables": ModelsTemplateVariables,
     "WritePolicyConfig": ModelsWritePolicyConfig,

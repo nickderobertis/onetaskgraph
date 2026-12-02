@@ -1,6 +1,7 @@
 //! A template variable of type `object` or `list` holding its answers to the JSON Schema it
 //! declares, through every verb that renders: `task create` and `task render`, `project create`
 //! and `project render`, `document create` and `document render`, and `template render` —
+//! and held without rendering by `template validate` —
 //! each driven through the binary against a folder of Markdown.
 //!
 //! A conforming answer renders. A violating one is refused, exit `2`, naming the variable and
@@ -796,6 +797,241 @@ fn a_list_of_any_items_with_no_schema_accepts_entries_of_every_json_type() {
     );
     assert!(
         stderr(&output).contains("expected a list"),
+        "{}",
+        stderr(&output)
+    );
+}
+
+/// A template that loads and declares three required variables — a scalar, an integer and a
+/// schemed object — and whose body fails whenever it is rendered, because it calls a function
+/// no environment defines. So any validation that renders, even into memory, fails here.
+const UNRENDERABLE: &str = "---\n\
+onetaskgraph_template: 1\n\
+variables:\n  \
+  title:\n    \
+    description: The title\n    \
+    type: string\n  \
+  count:\n    \
+    description: How many\n    \
+    type: integer\n  \
+  plan:\n    \
+    description: The plan record\n    \
+    type: object\n    \
+    schema:\n      \
+      type: object\n      \
+      required: [goal]\n      \
+      properties:\n        \
+        goal: {type: string, minLength: 1}\n\
+---\n\
+{{ no_such_function(title) }}\n";
+
+/// `template validate`, run over [`UNRENDERABLE`]: its exit, and its `--json` answer.
+fn validate(fixture: &Fixture, extra: &[&str], code: i32) -> Value {
+    let template = fixture.input("unrenderable.md");
+    let mut arguments = vec!["template", "validate", template.as_str()];
+    arguments.extend_from_slice(extra);
+    arguments.push("--json");
+    let before = fixture.project_tree();
+    let output = fixture.exits(&arguments, code);
+    assert_eq!(
+        fixture.project_tree(),
+        before,
+        "`template validate` writes no file"
+    );
+    serde_json::from_str(&stdout(&output)).expect("one JSON document on stdout")
+}
+
+impl Fixture {
+    /// Every file under the project tree, by path, with its bytes.
+    fn project_tree(&self) -> BTreeMap<PathBuf, Vec<u8>> {
+        let mut found = BTreeMap::new();
+        walk(&self.sandbox.project(), &mut found);
+        found
+    }
+}
+
+/// A refusal's `--json` answer, held field by field.
+fn assert_refusal(answer: &Value, kind: &str, variable: Option<&str>, pointer: Option<&str>) {
+    assert_eq!(answer["valid"], false, "a refusal is not valid: {answer}");
+    let refusal = &answer["refusal"];
+    assert_eq!(refusal["kind"], kind, "the refusal's kind: {answer}");
+    assert_eq!(
+        refusal["variable"],
+        variable.map_or(Value::Null, Value::from),
+        "the refusal's variable: {answer}"
+    );
+    assert_eq!(
+        refusal["pointer"],
+        pointer.map_or(Value::Null, Value::from),
+        "the refusal's pointer: {answer}"
+    );
+    assert!(
+        refusal["message"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty()),
+        "the refusal carries its message: {answer}"
+    );
+}
+
+#[test]
+fn template_validate_holds_answers_to_the_declared_variables_without_rendering() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.inputs.join("unrenderable.md"), UNRENDERABLE).expect("the template");
+    std::fs::write(
+        fixture.inputs.join("whole.yaml"),
+        "title: Ship it\ncount: 3\nplan: {goal: Ship}\n",
+    )
+    .expect("an answers file");
+    let whole = fixture.input("whole.yaml");
+
+    // The fixture really cannot render: the same answers `template render` takes fail it.
+    let template = fixture.input("unrenderable.md");
+    let rendered = fixture.exits(
+        &[
+            "template",
+            "render",
+            &template,
+            "--answers",
+            &whole,
+            "--no-interactive",
+        ],
+        1,
+    );
+    assert!(
+        stderr(&rendered).contains("no_such_function"),
+        "the fixture's body fails when rendered: {}",
+        stderr(&rendered)
+    );
+
+    // Every required answer, each conforming: valid, though the body cannot render.
+    assert_eq!(
+        validate(&fixture, &["--answers", &whole], 0),
+        json!({"valid": true})
+    );
+    // The same through --var alone, and without --json, which says so in a word.
+    let plain = fixture.exits(
+        &[
+            "template",
+            "validate",
+            &template,
+            "--var",
+            "title=Ship it",
+            "--var",
+            "count=3",
+            "--var",
+            "plan={goal: Ship}",
+        ],
+        0,
+    );
+    assert_eq!(stdout(&plain).trim_end(), "valid");
+
+    // Without --partial a required answer left out is refused — and asked for by nobody,
+    // even with prompting asked for.
+    let missing = validate(
+        &fixture,
+        &["--var", "plan={goal: Ship}", "--interactive"],
+        2,
+    );
+    assert_refusal(&missing, "template-missing-required", Some("title"), None);
+
+    // Under --partial, the other required answers omitted: a valid supplied answer passes,
+    // and each kind of invalid supplied answer is refused field by field.
+    assert_eq!(
+        validate(&fixture, &["--var", "plan={goal: Ship}", "--partial"], 0),
+        json!({"valid": true})
+    );
+    assert_eq!(
+        validate(&fixture, &["--partial"], 0),
+        json!({"valid": true}),
+        "no answer at all is nothing to refuse under --partial"
+    );
+    let violating = validate(&fixture, &["--var", "plan={goal: \"\"}", "--partial"], 2);
+    assert_refusal(
+        &violating,
+        "template-schema-violation",
+        Some("plan"),
+        Some("/goal"),
+    );
+    let mistyped = validate(&fixture, &["--var", "count=many", "--partial"], 2);
+    assert_refusal(&mistyped, "template-mistyped-answer", Some("count"), None);
+    let unknown = validate(&fixture, &["--var", "colour=red", "--partial"], 2);
+    assert_refusal(&unknown, "template-unknown-answer", Some("colour"), None);
+
+    // Without --json a refusal is `onetaskgraph: …` on standard error, as render's is.
+    let plain = fixture.exits(
+        &[
+            "template",
+            "validate",
+            &template,
+            "--var",
+            "count=many",
+            "--partial",
+        ],
+        2,
+    );
+    assert!(
+        stdout(&plain).is_empty(),
+        "a refusal answers nothing on stdout"
+    );
+    assert!(
+        stderr(&plain).starts_with("onetaskgraph: the answer to \"count\" is not an integer"),
+        "{}",
+        stderr(&plain)
+    );
+}
+
+#[test]
+fn template_validate_fails_for_a_template_that_cannot_load_and_refuses_one_stdin_twice() {
+    let fixture = Fixture::new();
+    let absent = fixture.input("absent.md");
+    let before = fixture.project_tree();
+    let output = fixture.exits(&["template", "validate", &absent, "--json"], 1);
+    let failure: Value = serde_json::from_str(&stdout(&output)).expect("the failure document");
+    assert_eq!(failure["failure"]["kind"], "template-not-found");
+    assert_eq!(
+        fixture.project_tree(),
+        before,
+        "a failed validation writes nothing"
+    );
+
+    let usage = fixture.exits(
+        &[
+            "template",
+            "validate",
+            "--template-loader",
+            "-",
+            "--answers",
+            "-",
+        ],
+        2,
+    );
+    assert!(
+        stderr(&usage).contains("both read standard input"),
+        "{}",
+        stderr(&usage)
+    );
+}
+
+#[test]
+fn template_validate_refuses_an_answers_file_that_is_not_answers_or_cannot_be_read() {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.inputs.join("unrenderable.md"), UNRENDERABLE).expect("the template");
+    std::fs::write(fixture.inputs.join("broken.yaml"), "title: [\n").expect("an answers file");
+    let broken = fixture.input("broken.yaml");
+
+    // Not YAML a mapping of answers can be read from: the refusal answered as data.
+    let answer = validate(&fixture, &["--answers", &broken, "--partial"], 2);
+    assert_refusal(&answer, "template-answers-malformed", None, None);
+
+    // A file that cannot be read is the invocation's mistake, named on standard error.
+    let absent = fixture.input("absent.yaml");
+    let template = fixture.input("unrenderable.md");
+    let output = fixture.exits(
+        &["template", "validate", &template, "--answers", &absent],
+        2,
+    );
+    assert!(
+        stderr(&output).contains("--answers") && stderr(&output).contains("could not read it"),
         "{}",
         stderr(&output)
     );

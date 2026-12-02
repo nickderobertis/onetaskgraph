@@ -2762,7 +2762,7 @@ impl Engine {
         &self,
         request: &ProjectRequest,
     ) -> Result<QueryResponse<Qualified<Project>>, EngineError> {
-        self.projects_copied_from(request, None).await
+        self.projects_copied_from(request, None, &[]).await
     }
 
     /// One page of the projects copied from `origin` — those whose recorded copy origin is
@@ -2782,24 +2782,56 @@ impl Engine {
         request: &ProjectRequest,
         origin: &GlobalId,
     ) -> Result<QueryResponse<Qualified<Project>>, EngineError> {
-        self.projects_copied_from(request, Some(origin)).await
+        self.projects_copied_from(request, Some(origin), &[]).await
     }
 
-    /// [`projects`](Self::projects), narrowed to one copy origin when `origin` names one.
+    /// One page of the projects holding every one of `metadata`, in the shape
+    /// [`projects`](Self::projects) answers, narrowed to one copy origin as
+    /// [`projects_by_origin`](Self::projects_by_origin) narrows when `origin` names one, and
+    /// with every other filter of `request` applied as it applies them.
+    ///
+    /// The matches are the engine's to apply, over what each source answers, by
+    /// [`MetadataMatch::holds`] — the rule `task list --metadata` keeps a task by — so no
+    /// source is asked to filter a project's metadata and every source kind answers alike.
+    /// That is how a copy's original is found on the private side of a copy whose
+    /// destination withholds its origin: a match on its `onetaskgraph.copies/<destination>`
+    /// link. An empty `metadata` keeps every project the other filters keep.
+    ///
+    /// # Errors
+    ///
+    /// As [`tasks`](Self::tasks).
+    pub async fn projects_holding(
+        &self,
+        request: &ProjectRequest,
+        origin: Option<&GlobalId>,
+        metadata: &[MetadataMatch],
+    ) -> Result<QueryResponse<Qualified<Project>>, EngineError> {
+        self.projects_copied_from(request, origin, metadata).await
+    }
+
+    /// [`projects`](Self::projects), narrowed to one copy origin when `origin` names one and
+    /// to the projects holding every one of `metadata`.
     async fn projects_copied_from(
         &self,
         request: &ProjectRequest,
         origin: Option<&GlobalId>,
+        metadata: &[MetadataMatch],
     ) -> Result<QueryResponse<Qualified<Project>>, EngineError> {
         let names = self.resolve_selection(&request.sources)?;
-        // An origin is part of what a page token resumes, so a token one origin's listing
-        // handed out is refused by another's, as a token of other filters is.
-        let query = match origin {
-            None => shape("project-list", &names, &request.filters),
-            Some(origin) => shape(
+        // An origin and the metadata matches are part of what a page token resumes, so a
+        // token one filter's listing handed out is refused by another's, as a token of other
+        // filters is. A listing naming neither keys as it always has.
+        let query = match (origin, metadata.is_empty()) {
+            (None, true) => shape("project-list", &names, &request.filters),
+            (Some(origin), true) => shape(
                 "project-list",
                 &names,
                 &(&request.filters, origin.to_string()),
+            ),
+            (origin, false) => shape(
+                "project-list",
+                &names,
+                &(&request.filters, origin.map(ToString::to_string), metadata),
             ),
         };
         let states = resumption(
@@ -2828,7 +2860,14 @@ impl Engine {
 
         let shapes: Vec<ProjectShape> = ready
             .iter()
-            .map(|source| shape_projects(&source.source().capabilities(), &request.filters, origin))
+            .map(|source| {
+                shape_projects(
+                    &source.source().capabilities(),
+                    &request.filters,
+                    origin,
+                    metadata,
+                )
+            })
             .collect();
         let counters: Vec<AtomicU32> = ready.iter().map(|_| AtomicU32::new(0)).collect();
         let outcomes: Vec<Outcomes> = shapes.iter().map(|shape| shape.outcomes.clone()).collect();
@@ -2875,6 +2914,27 @@ impl Engine {
         &self,
         request: &DocumentRequest,
     ) -> Result<QueryResponse<Qualified<Document>>, EngineError> {
+        self.documents_holding(request, &[]).await
+    }
+
+    /// One page of the documents holding every one of `metadata`, in the shape
+    /// [`documents`](Self::documents) answers, with every other filter of `request` applied
+    /// as it applies them.
+    ///
+    /// The matches are the engine's to apply, over what each source answers, by
+    /// [`MetadataMatch::holds`] — the rule `task list --metadata` keeps a task by — so no
+    /// source is asked to filter a document's metadata and every source kind answers alike:
+    /// the keys a caller narrows by, `onetaskgraph.template` among them, are ones this store
+    /// writes itself. An empty `metadata` keeps every document the other filters keep.
+    ///
+    /// # Errors
+    ///
+    /// As [`tasks`](Self::tasks).
+    pub async fn documents_holding(
+        &self,
+        request: &DocumentRequest,
+        metadata: &[MetadataMatch],
+    ) -> Result<QueryResponse<Qualified<Document>>, EngineError> {
         let mut names = self.resolve_selection(&request.sources)?;
         // A qualified project id names one project of one source, exactly as it does for
         // tasks, so no other source can hold a document in it.
@@ -2882,11 +2942,21 @@ impl Engine {
             self.known(&id.source)?;
             names.retain(|name| name == &id.source);
         }
-        let query = shape(
-            "document-list",
-            &names,
-            &(&request.filters, &request.project),
-        );
+        // A listing naming no metadata keys as it always has, and one naming some carries
+        // them, so a token of one filter is refused by another's.
+        let query = if metadata.is_empty() {
+            shape(
+                "document-list",
+                &names,
+                &(&request.filters, &request.project),
+            )
+        } else {
+            shape(
+                "document-list",
+                &names,
+                &(&request.filters, &request.project, metadata),
+            )
+        };
         let states = resumption(
             self,
             request.paging.token.as_ref(),
@@ -2913,6 +2983,7 @@ impl Engine {
                     &source.source().capabilities(),
                     &request.filters,
                     &project_filter(&request.project),
+                    metadata,
                 )
             })
             .collect();
@@ -4111,6 +4182,25 @@ fn shape_projects(
     capabilities: &Capabilities,
     filters: &Filters,
     origin: Option<&GlobalId>,
+    metadata: &[MetadataMatch],
+) -> ProjectShape {
+    let mut shaped = shape_projects_by(capabilities, filters, origin);
+    // No source filters a project's metadata, and the contract has no field to ask one to,
+    // so every match is applied here over what the source answered.
+    if !metadata.is_empty() {
+        shaped.local.metadata = metadata.to_vec();
+        shaped
+            .outcomes
+            .record(Predicate::Metadata, Outcome::AppliedLocally);
+    }
+    shaped
+}
+
+/// [`shape_projects`] before its metadata matches.
+fn shape_projects_by(
+    capabilities: &Capabilities,
+    filters: &Filters,
+    origin: Option<&GlobalId>,
 ) -> ProjectShape {
     if let Some(origin) = origin {
         let mut local = LocalProjects::default();
@@ -4190,10 +4280,18 @@ fn shape_documents(
     capabilities: &Capabilities,
     filters: &DocumentFilters,
     project: &ProjectFilter,
+    metadata: &[MetadataMatch],
 ) -> DocumentShape {
     let mut pushed = DocumentQuery::default();
     let mut local = LocalDocuments::default();
     let mut outcomes = Outcomes::default();
+
+    // Never pushed down: `DocumentQuery` has no metadata field, and the keys a caller narrows
+    // by are this store's own, which no board's API filters on.
+    if !metadata.is_empty() {
+        local.metadata = metadata.to_vec();
+        outcomes.record(Predicate::Metadata, Outcome::AppliedLocally);
+    }
 
     if !filters.labels.is_empty() {
         if capabilities.filter_by_label.is_native() {

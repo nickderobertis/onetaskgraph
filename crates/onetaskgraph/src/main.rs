@@ -1184,11 +1184,10 @@ async fn run_inner(
                 paging: paging(loaded, &args.paging)?,
             };
             let engine = engine(loaded);
-            let response = match &args.origin {
-                Some(origin) => engine.projects_by_origin(&request, origin).await,
-                None => engine.projects(&request).await,
-            }
-            .map_err(|error| Failure::from(&error))?;
+            let response = engine
+                .projects_holding(&request, args.origin.as_ref(), &args.metadata)
+                .await
+                .map_err(|error| Failure::from(&error))?;
             respond(
                 out,
                 loaded,
@@ -1288,7 +1287,7 @@ async fn run_inner(
                 paging: paging(loaded, &args.paging)?,
             };
             let response = engine
-                .documents(&request)
+                .documents_holding(&request, &args.metadata)
                 .await
                 .map_err(|error| Failure::from(&error))?;
             respond(
@@ -3183,7 +3182,8 @@ mod tests {
                 "search",
                 "cache clear",
                 "template variables",
-                "template render"
+                "template render",
+                "template validate"
             ])
         );
     }

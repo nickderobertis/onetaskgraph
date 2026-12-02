@@ -12,10 +12,10 @@ use dialoguer::Input;
 use dialoguer::console::Term;
 use onetaskgraph_core::{
     Answers, Failure, Loaded, LoaderDocument, OutputFormat, Template, TemplateError, TemplateInput,
-    TemplateVariable,
+    TemplateValidation, TemplateVariable,
 };
 
-use crate::cli::{TemplateCommand, TemplateRenderArgs, VarAssignment};
+use crate::cli::{TemplateCommand, TemplateRenderArgs, TemplateValidateArgs, VarAssignment};
 use crate::{EXIT_OK, EXIT_USAGE, emit, json, render};
 
 /// The line that ends a multi-line answer at a prompt.
@@ -65,7 +65,63 @@ pub(crate) fn run(
             Err(Refusal::Failed(failure)) => Err(failure),
             Ok(()) => Ok(EXIT_OK),
         },
+        TemplateCommand::Validate(args) => match validate(args) {
+            Err(Refusal::Answers(message)) => Ok(refused(&message)),
+            Err(Refusal::Failed(failure)) => Err(failure),
+            Ok(validation) => {
+                let rendered = match loaded.config.output() {
+                    OutputFormat::Json => Some(json(&validation, "the validation")?),
+                    // A refusal is written to standard error alone, as `template render`'s is.
+                    OutputFormat::Text => validation.valid().then(|| "valid".to_owned()),
+                };
+                if let Some(rendered) = rendered {
+                    emit(out, &rendered, "the validation")?;
+                }
+                Ok(validation
+                    .refusal()
+                    .map_or(EXIT_OK, |refusal| refused(&refusal.message)))
+            }
+        },
     }
+}
+
+/// `template validate`: hold the answers given to the template's declared variables with
+/// [`Template::resolve`] — which renders nothing — and answer whether they conform.
+///
+/// A refusal of the answers is the validation's answer, not a failure of the command; a
+/// template that cannot be loaded or expanded is, and so is a usage mistake, which is
+/// reported as the invocation's.
+fn validate(args: &TemplateValidateArgs) -> Result<TemplateValidation, Refusal> {
+    let template = input(
+        args.file.as_deref(),
+        &args.search_path,
+        args.template_loader.as_deref(),
+        args.answers.as_deref(),
+    )
+    .and_then(named)?
+    .load()
+    .map_err(|error| Refusal::Failed(failure(&error)))?;
+    let file = match &args.answers {
+        Some(path) => match Answers::from_yaml(&answers_text(path)?) {
+            Ok(answers) => answers,
+            Err(error) => return verdict(&error),
+        },
+        None => Answers::new(),
+    };
+    let answers = file.overlay(&var_answers(&args.var));
+    Ok(match template.resolve(&answers) {
+        Ok(_) => TemplateValidation::passed(),
+        // Every other refusal is decided before the missing one, so a partial run holds every
+        // answer it was given exactly as a whole one does.
+        Err(TemplateError::MissingRequired { .. }) if args.partial => TemplateValidation::passed(),
+        Err(error) => return verdict(&error),
+    })
+}
+
+/// `error` as the validation's answer when it refuses the answers, and as the command failing
+/// when it refuses the template.
+fn verdict(error: &TemplateError) -> Result<TemplateValidation, Refusal> {
+    TemplateValidation::refused(error).ok_or_else(|| Refusal::Failed(failure(error)))
 }
 
 /// Report a refusal of the invocation on standard error, and answer [`EXIT_USAGE`].
@@ -316,7 +372,13 @@ fn var_answers(assignments: &[VarAssignment]) -> Answers {
 
 /// The answers document at `path`, or on standard input for `-`.
 fn answers_file(path: &Path) -> Result<Answers, Refusal> {
-    let text = if path.as_os_str() == "-" {
+    Answers::from_yaml(&answers_text(path)?)
+        .map_err(|error| Refusal::Answers(format!("--answers {}: {error}", path.display())))
+}
+
+/// The text of the answers document at `path`, or on standard input for `-`.
+fn answers_text(path: &Path) -> Result<String, Refusal> {
+    Ok(if path.as_os_str() == "-" {
         let mut text = String::new();
         io::stdin().read_to_string(&mut text).map_err(|error| {
             Refusal::Answers(format!(
@@ -333,9 +395,7 @@ fn answers_file(path: &Path) -> Result<Answers, Refusal> {
                 path.display()
             ))
         })?
-    };
-    Answers::from_yaml(&text)
-        .map_err(|error| Refusal::Answers(format!("--answers {}: {error}", path.display())))
+    })
 }
 
 /// Ask for each of `unanswered`, one at a time and in declaration order, on the terminal.

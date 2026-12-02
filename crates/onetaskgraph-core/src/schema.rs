@@ -58,7 +58,7 @@ use crate::{
 /// that it moves whenever [`schema_bundle`] below emits a different document. The golden
 /// that holds it to that is `PUBLISHED_BUNDLES` in `tests/engine.rs`, which records every
 /// root's schema by digest from this version on.
-pub const SCHEMA_BUNDLE_VERSION: u32 = 72;
+pub const SCHEMA_BUNDLE_VERSION: u32 = 73;
 
 /// The same typed envelope the command line serializes, keeping the payload's root name.
 pub(crate) fn write_answer_schema<T: schemars::JsonSchema>() -> Schema {
@@ -321,6 +321,8 @@ pub fn schema_bundle() -> Value {
     roots.insert("VariableType", schema_for!(VariableType));
     roots.insert("ItemType", schema_for!(ItemType));
     roots.insert("RenderedTemplate", schema_for!(RenderedTemplate));
+    // What `template validate` answers with: whether answers conform, and why not as data.
+    roots.insert("TemplateValidation", schema_for!(crate::TemplateValidation));
     // One member of a project template's plan graph, as its front matter declares it, and
     // what `project create --dry-run` answers with: the project and every member it would
     // create.

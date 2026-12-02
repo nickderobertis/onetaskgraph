@@ -1000,3 +1000,176 @@ fn the_peer_refuses_a_store_holding_something_that_is_not_a_document() {
         "the refusal names which entry of the store and what is wrong with it: {message}"
     );
 }
+
+/// The qualified ids a `<verb> list --json` answered, in its order, with the token it handed
+/// out for the next page.
+fn listed_ids(rendered: &str) -> (Vec<String>, Option<String>) {
+    let response: Value = serde_json::from_str(rendered).expect("a list emits JSON");
+    let ids = response["items"]
+        .as_array()
+        .expect("a list answers items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("a qualified id").to_owned())
+        .collect();
+    (ids, response["next"].as_str().map(str::to_owned))
+}
+
+/// The rows whose documents outlive the invocation that wrote them: a folder of Markdown, and
+/// the Linear and GitHub Projects doubles the shared e2e process serves.
+fn persistent_document_rows() -> impl Iterator<Item = &'static Row> {
+    ROWS.iter()
+        .filter(|row| matches!(row.plugin, "local-md" | "linear" | "github-projects"))
+}
+
+#[test]
+fn document_list_keeps_exactly_the_documents_holding_every_metadata_value_on_every_kind() {
+    let mut kinds = Vec::new();
+    for row in persistent_document_rows() {
+        kinds.push(row.plugin);
+        let sandbox = Sandbox::new();
+        sandbox.project_document(&row.document(&sandbox));
+        let who = row.name;
+        let list = |extra: &[&str]| {
+            let mut arguments = vec!["document", "list", "--source", SOURCE, "--json"];
+            arguments.extend_from_slice(extra);
+            listed_ids(&ok(&sandbox, &arguments))
+        };
+
+        // Every document of the shared dataset, and none holds a string the match names: D-1
+        // holds the number 12 at `onepipeline.turn_budget`, which a string match never keeps.
+        assert_eq!(
+            list(&[]).0,
+            [
+                qualified(SOURCE, "D-1"),
+                qualified(SOURCE, "D-2"),
+                qualified(SOURCE, "D-3")
+            ],
+            "{who}: every document, before any match"
+        );
+        assert!(
+            list(&["--metadata", "onepipeline.turn_budget=12"])
+                .0
+                .is_empty(),
+            "{who}: a number is not the string a match names"
+        );
+
+        // Give the two documents holding no metadata a nested record, one a second value.
+        for (id, value) in [
+            ("D-2", r#"{"state": "open", "kind": "design"}"#),
+            ("D-3", r#"{"state": "open"}"#),
+        ] {
+            ok(
+                &sandbox,
+                &[
+                    "document",
+                    "metadata",
+                    "set",
+                    &qualified(SOURCE, id),
+                    "caller.review",
+                    value,
+                ],
+            );
+        }
+
+        assert_eq!(
+            list(&["--metadata", "caller.review/state=open"]).0,
+            [qualified(SOURCE, "D-2"), qualified(SOURCE, "D-3")],
+            "{who}: the documents holding the value at that nested path"
+        );
+        assert_eq!(
+            list(&[
+                "--metadata",
+                "caller.review/state=open",
+                "--metadata",
+                "caller.review/kind=design",
+            ])
+            .0,
+            [qualified(SOURCE, "D-2")],
+            "{who}: a document is kept only when it holds every match"
+        );
+        assert!(
+            list(&["--metadata", "caller.review/state=Open"])
+                .0
+                .is_empty(),
+            "{who}: a value is compared case-sensitively"
+        );
+        // Every source kind leaves the match to the engine, and the plan says so.
+        let explained = ok(
+            &sandbox,
+            &[
+                "document",
+                "list",
+                "--source",
+                SOURCE,
+                "--metadata",
+                "caller.review/state=open",
+                "--explain",
+            ],
+        );
+        assert!(
+            explained
+                .lines()
+                .map(str::trim)
+                .any(|line| { line.starts_with("applied locally:") && line.contains("metadata") }),
+            "{who}: the plan names the metadata match applied locally:\n{explained}"
+        );
+        assert!(
+            list(&["--metadata", "caller.review=open"]).0.is_empty(),
+            "{who}: an object is not the string a match names"
+        );
+
+        // A page of one, resumed by the same filter, walks to the second; a token from that
+        // filter is refused by another.
+        let (first, next) = list(&["--metadata", "caller.review/state=open", "--limit", "1"]);
+        assert_eq!(first, [qualified(SOURCE, "D-2")], "{who}: the first page");
+        let token = next.unwrap_or_else(|| panic!("{who}: a page of one hands out a token"));
+        assert_eq!(
+            list(&[
+                "--metadata",
+                "caller.review/state=open",
+                "--limit",
+                "1",
+                "--page",
+                &token,
+            ])
+            .0,
+            [qualified(SOURCE, "D-3")],
+            "{who}: the same filter resumes its walk"
+        );
+        for other in [vec!["--metadata", "caller.review/kind=design"], vec![]] {
+            let mut arguments = vec!["document", "list", "--source", SOURCE, "--limit", "1"];
+            arguments.extend_from_slice(&other);
+            arguments.extend(["--page", token.as_str()]);
+            let complaint = refused(&sandbox, &arguments, 1);
+            assert!(
+                complaint.contains("written by a different query"),
+                "{who}: a token from another filter is refused: {complaint}"
+            );
+        }
+
+        // A malformed match is the invocation's mistake, refused naming the flag.
+        for malformed in ["caller.review", "=open", "caller.review//state=open"] {
+            let complaint = refused(
+                &sandbox,
+                &[
+                    "document",
+                    "list",
+                    "--source",
+                    SOURCE,
+                    "--metadata",
+                    malformed,
+                ],
+                2,
+            );
+            assert!(
+                complaint.contains("--metadata"),
+                "{who}: the refusal of {malformed:?} names the flag: {complaint}"
+            );
+        }
+    }
+    assert_eq!(
+        kinds,
+        ["local-md", "linear", "github-projects"],
+        "every persistent source kind is driven"
+    );
+}

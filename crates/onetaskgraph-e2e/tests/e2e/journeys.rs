@@ -2501,3 +2501,373 @@ fn writing_an_items_identifier_where_its_title_belongs_is_caught_by_every_row() 
         }
     }
 }
+
+/// The qualified ids a `<verb> list --json` answered, in its order, and the token it handed
+/// out for the next page.
+fn listed_json(rendered: &str) -> (Vec<String>, Option<String>) {
+    let response: serde_json::Value = serde_json::from_str(rendered).expect("a list emits JSON");
+    let ids = response["items"]
+        .as_array()
+        .expect("a list answers items")
+        .iter()
+        .map(|item| item["id"].as_str().expect("a qualified id").to_owned())
+        .collect();
+    (ids, response["next"].as_str().map(str::to_owned))
+}
+
+/// A run that had to exit `code`, its standard error.
+fn exits_with(who: &str, sandbox: &Sandbox, arguments: &[&str], code: i32) -> String {
+    let output = run(sandbox, arguments);
+    assert_eq!(
+        output.status.code(),
+        Some(code),
+        "{who}: `onetaskgraph {}` was expected to exit {code}\nstdout:\n{}\nstderr:\n{}",
+        arguments.join(" "),
+        stdout(&output),
+        stderr(&output)
+    );
+    stderr(&output)
+}
+
+/// The project a `from` folder holds, which every row's source takes a copy of: it holds the
+/// shared dataset's P-1 value at `onepipeline.publication/mode` and a value of its own.
+const COPIED_PROJECT: &str = "---\ntitle: Copied plan\nstatus: todo\nmetadata:\n  \
+    onepipeline.publication:\n    mode: review\n  caller.kind: plan\n---\nthe copied plan\n";
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one journey per row: the listing before the copy, the copy, and every filter over \
+              what it left read the state the step before left"
+)]
+fn project_list_keeps_exactly_the_projects_holding_every_metadata_value_alone_and_beside_origin() {
+    let mut kinds = Vec::new();
+    for row in ROWS
+        .iter()
+        .filter(|row| matches!(row.plugin, "local-md" | "linear" | "github-projects"))
+    {
+        kinds.push(row.plugin);
+        let who = row.name;
+        let sandbox = Sandbox::new();
+        let from = sandbox.subdirectory("from");
+        std::fs::create_dir_all(from.join("projects")).expect("the projects folder");
+        std::fs::write(from.join("projects/C-1.md"), COPIED_PROJECT).expect("the project");
+        sandbox.project_document(&document(&json!({
+            SOURCE: {"plugin": row.plugin, "config": (row.fixture.block)(&sandbox)},
+            "from": {"plugin": "local-md",
+                     "config": {"root": from, "status_mapping": {"todo": "todo"}}},
+        })));
+        let list = |extra: &[&str]| {
+            let mut arguments = vec!["project", "list", "--source", SOURCE, "--json"];
+            arguments.extend_from_slice(extra);
+            listed_json(&ok(row, &sandbox, &arguments))
+        };
+
+        // Every source kind leaves the match to the engine, and the plan says so.
+        let explained = ok(
+            row,
+            &sandbox,
+            &[
+                "project",
+                "list",
+                "--source",
+                SOURCE,
+                "--metadata",
+                "onepipeline.publication/mode=review",
+                "--explain",
+            ],
+        );
+        plan_says(row, &explained, "applied locally", "metadata");
+
+        // The shared dataset's P-1 holds `{"mode": "review"}` at `onepipeline.publication`.
+        assert_eq!(
+            list(&["--metadata", "onepipeline.publication/mode=review"]).0,
+            ours(&["P-1"]),
+            "{who}: the project holding the value at that nested path"
+        );
+        for (matches, why) in [
+            (
+                vec!["--metadata", "onepipeline.publication/mode=Review"],
+                "a value is compared case-sensitively",
+            ),
+            (
+                vec!["--metadata", "onepipeline.publication=review"],
+                "an object is not the string a match names",
+            ),
+            (
+                vec![
+                    "--metadata",
+                    "onepipeline.publication/mode=review",
+                    "--metadata",
+                    "caller.kind=plan",
+                ],
+                "a project is kept only when it holds every match",
+            ),
+        ] {
+            assert!(list(&matches).0.is_empty(), "{who}: {why}");
+        }
+
+        // A copy of `from:C-1` lands in the row's source carrying its origin and its keys.
+        let copied = ok(
+            row,
+            &sandbox,
+            &[
+                "project",
+                "copy",
+                "from:C-1",
+                "--to",
+                SOURCE,
+                "--no-tasks",
+                "--json",
+            ],
+        );
+        let report: serde_json::Value = serde_json::from_str(&copied).expect("a copy report");
+        let copy = report["items"][0]["destination"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{who}: the copy landed: {copied}"))
+            .to_owned();
+
+        // Both projects hold the shared value, in the source's own order, so the matches keep
+        // both; the copy's own key keeps it alone.
+        let (both, _) = list(&["--metadata", "onepipeline.publication/mode=review"]);
+        let mut sorted = both.clone();
+        sorted.sort();
+        let mut expected = vec![qualified(SOURCE, "P-1"), copy.clone()];
+        expected.sort();
+        assert_eq!(sorted, expected, "{who}: both projects holding the value");
+        assert_eq!(
+            list(&[
+                "--metadata",
+                "onepipeline.publication/mode=review",
+                "--metadata",
+                "caller.kind=plan",
+            ])
+            .0,
+            std::slice::from_ref(&copy),
+            "{who}: the one project holding both values"
+        );
+
+        // Beside `--origin`, by AND: the copy holds both; a value it does not hold keeps none.
+        assert_eq!(
+            list(&["--origin", "from:C-1", "--metadata", "caller.kind=plan"]).0,
+            std::slice::from_ref(&copy),
+            "{who}: the copy of that origin holding the value"
+        );
+        assert!(
+            list(&["--origin", "from:C-1", "--metadata", "caller.kind=task"])
+                .0
+                .is_empty(),
+            "{who}: a copy of that origin not holding the value is not kept"
+        );
+        assert!(
+            list(&["--origin", "from:C-2", "--metadata", "caller.kind=plan"])
+                .0
+                .is_empty(),
+            "{who}: a project holding the value but copied from elsewhere is not kept"
+        );
+
+        // A page of one under one filter resumes under it, and is refused by another filter —
+        // another set of matches, or the same matches beside an origin.
+        let shared = ["--metadata", "onepipeline.publication/mode=review"];
+        let (first, next) = list(&[&shared[..], &["--limit", "1"]].concat());
+        let token = next.unwrap_or_else(|| panic!("{who}: a page of one hands out a token"));
+        let (second, _) =
+            list(&[&shared[..], &["--limit", "1", "--page", token.as_str()]].concat());
+        assert_eq!(
+            [first, second].concat(),
+            both,
+            "{who}: the walk resumed under its own filter answers the rest"
+        );
+        for other in [
+            vec!["--metadata", "caller.kind=plan"],
+            vec![],
+            vec![
+                "--metadata",
+                "onepipeline.publication/mode=review",
+                "--origin",
+                "from:C-1",
+            ],
+        ] {
+            let mut arguments = vec!["project", "list", "--source", SOURCE, "--limit", "1"];
+            arguments.extend_from_slice(&other);
+            arguments.extend(["--page", token.as_str()]);
+            let complaint = exits_with(who, &sandbox, &arguments, 1);
+            assert!(
+                complaint.contains("written by a different query"),
+                "{who}: a token from another filter is refused: {complaint}"
+            );
+        }
+    }
+    assert_eq!(
+        kinds,
+        ["local-md", "linear", "github-projects"],
+        "every persistent source kind is driven"
+    );
+}
+
+#[test]
+fn a_malformed_project_list_metadata_match_is_refused_naming_the_flag_before_any_source_is_asked() {
+    // The one source configured cannot be started at all, so a refusal that asked it first
+    // would exit with that failure rather than 2.
+    let sandbox = Sandbox::new();
+    sandbox.project_document(&document(&json!({
+        SOURCE: {"plugin": "subprocess",
+                 "config": {"command": sandbox.project().join("no-such-plugin")}},
+    })));
+    for malformed in [
+        "onepipeline.publication",
+        "=review",
+        "onepipeline.publication//mode=review",
+        "onepipeline.publication/=review",
+    ] {
+        let complaint = exits_with(
+            "a malformed match",
+            &sandbox,
+            &["project", "list", "--metadata", malformed],
+            2,
+        );
+        assert!(
+            complaint.contains("--metadata") && complaint.contains("<KEY>[/<SEGMENT>...]=<VALUE>"),
+            "the refusal of {malformed:?} names the flag and its grammar: {complaint}"
+        );
+    }
+    // The same source, asked, fails otherwise: the refusal above is not that failure.
+    let asked = run(&sandbox, &["project", "list"]);
+    assert_ne!(asked.status.code(), Some(0), "the source cannot answer");
+    assert_ne!(
+        asked.status.code(),
+        Some(2),
+        "asking it is not a usage refusal"
+    );
+}
+
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one journey: the copy, then every lookup of its original over what it left"
+)]
+fn a_copy_s_original_is_found_by_its_copies_link_where_the_copy_withholds_its_origin() {
+    let sandbox = Sandbox::new();
+    let authoring = sandbox.subdirectory("authoring");
+    let board = sandbox.subdirectory("board");
+    std::fs::create_dir_all(authoring.join("projects")).expect("the projects folder");
+    std::fs::create_dir_all(authoring.join("tasks")).expect("the tasks folder");
+    std::fs::write(
+        authoring.join("projects/plan-1.md"),
+        "---\ntitle: The plan\nstatus: todo\n---\nthe plan\n",
+    )
+    .expect("the project");
+    std::fs::write(
+        authoring.join("projects/plan-2.md"),
+        "---\ntitle: Another plan\nstatus: todo\n---\nanother plan\n",
+    )
+    .expect("a second project");
+    std::fs::write(
+        authoring.join("tasks/build.md"),
+        "---\ntitle: Build\nstatus: todo\nproject: plan-1\n---\nbuild it\n",
+    )
+    .expect("the task");
+    std::fs::write(
+        authoring.join("tasks/other.md"),
+        "---\ntitle: Other\nstatus: todo\nproject: plan-2\n---\nsomething else\n",
+    )
+    .expect("a second task");
+    let pass = |answer: &str| {
+        json!([
+            crate::document_store::interpreter(),
+            "-c",
+            format!("import sys; sys.stdin.read(); print('{answer}')"),
+        ])
+    };
+    let mut configured: serde_json::Value = serde_json::from_str(&document(&json!({
+        "authoring": {"plugin": "local-md", "visibility": "private",
+                      "config": {"root": authoring, "status_mapping": {"todo": "todo"}}},
+        "board": {"plugin": "local-md", "visibility": "public",
+                  "config": {"root": board, "status_mapping": {"todo": "todo"}}},
+    })))
+    .expect("a document");
+    configured["write_policy"] = json!({
+        "check_command": pass(r#"{"verdict": "pass"}"#),
+        "visibility_command": pass(r#"{"visibility": "public"}"#),
+    });
+    sandbox.project_document(&serde_json::to_string_pretty(&configured).expect("a document"));
+    let who = "authoring → board";
+
+    let copied = ok_as(
+        who,
+        &sandbox,
+        &[
+            "project",
+            "copy",
+            "authoring:plan-1",
+            "--to",
+            "board",
+            "--json",
+        ],
+    );
+    let report: serde_json::Value = serde_json::from_str(&copied).expect("a copy report");
+    let destination = |source: &str| {
+        report["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["source"] == json!(source))
+            .and_then(|item| item["destination"].as_str())
+            .unwrap_or_else(|| panic!("{source} landed: {copied}"))
+            .to_owned()
+    };
+    let (board_project, board_task) = (
+        destination("authoring:plan-1"),
+        destination("authoring:build"),
+    );
+
+    // The board withholds every origin naming the private plan, so `--origin` cannot find it.
+    for (verb, id) in [("project", &board_project), ("task", &board_task)] {
+        let shown: serde_json::Value =
+            serde_json::from_str(&ok_as(who, &sandbox, &[verb, "show", id, "--json"]))
+                .expect("show emits JSON");
+        assert!(
+            shown["items"][0]["item"]["metadata"]
+                .get("onetaskgraph.origin")
+                .is_none(),
+            "the board's {verb} records no origin: {shown}"
+        );
+    }
+
+    // On the original's side, its link to the copy names it, for a project and a task alike.
+    let lookup = |verb: &str, key: &str, id: &str| {
+        listed_json(&ok_as(
+            who,
+            &sandbox,
+            &[
+                verb,
+                "list",
+                "--source",
+                "authoring",
+                "--metadata",
+                &format!("onetaskgraph.copies/{key}={id}"),
+                "--json",
+            ],
+        ))
+        .0
+    };
+    assert_eq!(
+        lookup("project", "board", &board_project),
+        ["authoring:plan-1"],
+        "the project that copy was made from, and no other"
+    );
+    assert_eq!(
+        lookup("task", "board", &board_task),
+        ["authoring:build"],
+        "the task that copy was made from, and no other"
+    );
+    // The copy id under another destination's key names nothing.
+    for (verb, id) in [("project", &board_project), ("task", &board_task)] {
+        for key in ["authoring", "elsewhere"] {
+            assert!(
+                lookup(verb, key, id).is_empty(),
+                "a {verb} copy id under `{key}` matches nothing"
+            );
+        }
+    }
+}

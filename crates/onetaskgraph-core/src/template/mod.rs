@@ -1172,6 +1172,113 @@ pub struct TemplateVariables {
     pub variables: Vec<TemplateVariable>,
 }
 
+/// What `onetaskgraph template validate` answers with: whether answers conform to a
+/// template's declared variables, and — when they do not — the refusal as data.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct TemplateValidation {
+    /// Whether the answers conform: `true` exactly when `refusal` is absent.
+    // llmlint: ignore[invalid_states_unrepresentable] `{"valid": …}` beside an optional `refusal` is the wire shape the consuming host reads its answer from, agreed before this landed; both fields are private, and `passed` and `refused` are the only constructors, so a pass never carries a refusal and a refusal is never valid.
+    valid: bool,
+    /// Why they do not, absent when they do.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    refusal: Option<AnswersRefused>,
+}
+
+/// One refusal of a template's answers, as `template validate` reports it.
+#[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
+pub struct AnswersRefused {
+    /// Which refusal it is: the kind a failure document names it by.
+    pub kind: AnswersRefusal,
+    /// The variable the refusal names — the first, in the refusal's own order, of several an
+    /// unknown-answer or missing-required refusal names — or `null` where it names none.
+    pub variable: Option<String>,
+    /// The JSON pointer (RFC 6901) of the first value inside the answer its schema refuses,
+    /// `""` for the answer as a whole; `null` for every other kind.
+    pub pointer: Option<String>,
+    /// The refusal's own message, with its next action.
+    pub message: String,
+}
+
+/// The five ways answers are refused, spelled as [`TemplateError::kind`] spells them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AnswersRefusal {
+    /// The answers document is not a YAML mapping of answers.
+    TemplateAnswersMalformed,
+    /// An answer names no declared variable.
+    TemplateUnknownAnswer,
+    /// An answer is not a value of its variable's type.
+    TemplateMistypedAnswer,
+    /// An answer of its variable's type that the variable's `schema` refuses.
+    TemplateSchemaViolation,
+    /// A required variable with no default is unanswered.
+    TemplateMissingRequired,
+}
+
+impl TemplateValidation {
+    /// Answers that conform.
+    #[must_use]
+    pub fn passed() -> Self {
+        Self {
+            valid: true,
+            refusal: None,
+        }
+    }
+
+    /// Answers `error` refuses, or `None` when `error` refuses the template rather than its
+    /// answers — the ones [`TemplateError::refuses_answers`] does not name.
+    #[must_use]
+    pub fn refused(error: &TemplateError) -> Option<Self> {
+        let (kind, variable, pointer) = match error {
+            TemplateError::MalformedAnswers { .. } => {
+                (AnswersRefusal::TemplateAnswersMalformed, None, None)
+            }
+            TemplateError::UnknownAnswer { names } => (
+                AnswersRefusal::TemplateUnknownAnswer,
+                names.first().cloned(),
+                None,
+            ),
+            TemplateError::MistypedAnswer { name, .. } => (
+                AnswersRefusal::TemplateMistypedAnswer,
+                Some(name.clone()),
+                None,
+            ),
+            TemplateError::SchemaViolation { name, pointer, .. } => (
+                AnswersRefusal::TemplateSchemaViolation,
+                Some(name.clone()),
+                Some(pointer.clone()),
+            ),
+            TemplateError::MissingRequired { names } => (
+                AnswersRefusal::TemplateMissingRequired,
+                names.first().cloned(),
+                None,
+            ),
+            _ => return None,
+        };
+        Some(Self {
+            valid: false,
+            refusal: Some(AnswersRefused {
+                kind,
+                variable,
+                pointer,
+                message: error.to_string(),
+            }),
+        })
+    }
+
+    /// Whether the answers conform.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.valid
+    }
+
+    /// Why they do not, when they do not.
+    #[must_use]
+    pub fn refusal(&self) -> Option<&AnswersRefused> {
+        self.refusal.as_ref()
+    }
+}
+
 /// A rendered template: what `onetaskgraph template render` answers with.
 #[derive(Debug, Clone, PartialEq, Serialize, JsonSchema)]
 pub struct RenderedTemplate {
