@@ -106,7 +106,28 @@ const SURFACE: &[(&[&str], &[&str])] = &[
     (
         &["help", "project", "list"],
         &[
-            "--source", "--label", "--status", "--search", "--in", "--limit",
+            "--source",
+            "--label",
+            "--status",
+            "--search",
+            "--in",
+            "--limit",
+            "--origin",
+            "--metadata",
+        ],
+    ),
+    (
+        &["help", "document", "list"],
+        &[
+            "--source",
+            "--label",
+            "--not-label",
+            "--search",
+            "--in",
+            "--project",
+            "--no-project",
+            "--metadata",
+            "--limit",
         ],
     ),
     (&["help", "project", "show"], &["<ID>"]),
@@ -128,7 +149,19 @@ const SURFACE: &[(&[&str], &[&str])] = &[
     ),
     (&["help", "label", "list"], &["--source"]),
     (&["help", "search"], &["--in", "--kind", "<TEXT>"]),
-    (&["help", "template"], &["variables", "render"]),
+    (&["help", "template"], &["variables", "render", "validate"]),
+    (
+        &["help", "template", "validate"],
+        &[
+            "<FILE>",
+            "--search-path",
+            "--template-loader",
+            "--answers",
+            "--var",
+            "--partial",
+            "--json",
+        ],
+    ),
     (
         &["help", "template", "variables"],
         &["<FILE>", "--search-path", "--template-loader", "--json"],
@@ -302,7 +335,14 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 72);
+    assert_eq!(bundle["version"], 73);
+    // Version 73: what `template validate` answers with, a refusal's variable and pointer
+    // present as `null` where it names neither.
+    let validation = &bundle["roots"]["TemplateValidation"];
+    assert!(
+        validation["properties"]["valid"].is_object(),
+        "{validation}"
+    );
     // `any` is appended, never inserted: both SDKs generate their enum from this order.
     let item_types: Vec<&str> = bundle["roots"]["ItemType"]["oneOf"]
         .as_array()
@@ -561,7 +601,8 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
             "search",
             "cache clear",
             "template variables",
-            "template render"
+            "template render",
+            "template validate"
         ])
     );
 
@@ -1095,6 +1136,7 @@ fn each_template_verb_s_readme_entry_names_the_flags_that_verb_takes() {
         "document answers",
         "template variables",
         "template render",
+        "template validate",
     ] {
         let own = synopsis(&readme, command)
             .unwrap_or_else(|| panic!("the README has no synopsis entry for `{command}`"));
@@ -1422,6 +1464,7 @@ const README_COMMAND_LINES: &[(&[&str], Option<&str>)] = &[
     (&["task", "content", "set"], None),
     (&["template", "variables"], None),
     (&["template", "render"], None),
+    (&["template", "validate"], None),
 ];
 
 #[test]

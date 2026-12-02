@@ -123,7 +123,7 @@ fn planted(sandbox: &Sandbox, boundary: SourceBoundary) -> String {
                     // this journey is about.
                     {"id": "P-1", "title": SENTINELS[3], "content": SENTINELS[1],
                      "status": {"category": "todo", "name": SENTINELS[4]},
-                     "labels": []},
+                     "labels": [], "metadata": {"myapp.kind": SENTINELS[2]}},
                     {"id": "P-2", "title": "second project", "content": SENTINELS[1],
                      "status": {"category": "todo", "name": "Todo"}, "labels": []}
                 ],
@@ -131,7 +131,8 @@ fn planted(sandbox: &Sandbox, boundary: SourceBoundary) -> String {
                     {"id": "D-1", "title": SENTINELS[0], "content": SENTINELS[1],
                      "project": "P-1",
                      "labels": [{"id": "L-1", "name": SENTINELS[2]}],
-                     "location": {"path": SENTINELS[1]}},
+                     "location": {"path": SENTINELS[1]},
+                     "metadata": {"myapp.kind": SENTINELS[2]}},
                     {"id": "D-2", "title": "second document", "content": SENTINELS[1],
                      "project": null, "labels": []}
                 ],
@@ -233,6 +234,12 @@ fn every_verb() -> Vec<Vec<String>> {
             "depended-on-by".to_owned(),
         ],
         owned(&["project", "list"]),
+        vec![
+            "project".to_owned(),
+            "list".to_owned(),
+            "--metadata".to_owned(),
+            format!("myapp.kind={}", SENTINELS[2]),
+        ],
         owned(&["project", "show", &project]),
         owned(&["project", "deps", &project]),
         // The document verbs read a user's work exactly as the task verbs do, so they are
@@ -251,6 +258,12 @@ fn every_verb() -> Vec<Vec<String>> {
             "title",
         ]),
         owned(&["document", "list", "--no-project"]),
+        vec![
+            "document".to_owned(),
+            "list".to_owned(),
+            "--metadata".to_owned(),
+            format!("myapp.kind={}", SENTINELS[2]),
+        ],
         owned(&["document", "list", "--limit", "1"]),
         owned(&["document", "show", &held_document]),
         owned(&["label", "list"]),
@@ -270,6 +283,15 @@ fn every_verb() -> Vec<Vec<String>> {
             "--var",
             &format!("title={}", SENTINELS[0]),
             "--no-interactive",
+        ]),
+        // Validating answers renders nothing and writes them nowhere at all.
+        owned(&[
+            "template",
+            "validate",
+            TEMPLATE,
+            "--var",
+            &format!("title={}", SENTINELS[0]),
+            "--json",
         ]),
         // llmlint: ignore-end[expensive_tests_stay_behind_their_own_edge]
         // A task and a document created from that template, regenerated, and their answers

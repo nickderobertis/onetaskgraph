@@ -3182,7 +3182,8 @@ mod tests {
                 "search",
                 "cache clear",
                 "template variables",
-                "template render"
+                "template render",
+                "template validate"
             ])
         );
     }
