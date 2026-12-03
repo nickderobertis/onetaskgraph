@@ -924,7 +924,7 @@ async fn a_sweep_refuses_missing_extra_and_misidentified_batch_details() {
             vec![name("batch")],
         )
         .with_write_policy(std::sync::Arc::new(ListingPolicy));
-        let result = engine.sanitize_tasks(&name("batch"), false, true).await;
+        let result = engine.sanitize_source(&name("batch"), false, true).await;
         if healthy {
             assert!(result.expect("complete sweep").coverage.complete);
         } else {

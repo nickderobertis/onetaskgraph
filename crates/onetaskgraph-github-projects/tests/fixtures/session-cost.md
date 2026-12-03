@@ -366,3 +366,13 @@ issue search. The session's reconciliation of every document's node count and po
 covers that read too, priced as the board's closed-item read is — the same selection under the
 other filter — so the record moved by that one reconciliation call, to 243 requests and a node
 count 10,150 higher. The journey's own listings name no status, so no other request moved.
+
+## A text search read once for every kind, 2026-12-03
+
+A source now reads the page of its issue search for one set of terms once per command, whatever
+kind of record it is listing: a project or document listing narrowed to the same text as a task
+listing before it reads the page that listing already fetched rather than sending the search
+again. The journey's fixture wait lists its tasks and then its projects by the run's title
+prefix, so that second search is no longer sent, and the record moved by that one search, to 242
+requests and a node count 4,080 lower. `sources sanitize` sweeping projects and documents beside
+tasks is what this is for: their searches cost a sweep nothing beyond the task search's pages.

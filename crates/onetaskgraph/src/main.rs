@@ -380,7 +380,7 @@ async fn run_inner(
             };
             let engine = engine(loaded);
             let report = match engine
-                .sanitize_tasks(&source, args.dry_run, args.complete)
+                .sanitize_source(&source, args.dry_run, args.complete)
                 .await
             {
                 Ok(report) => report,

@@ -5,7 +5,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
+import { SCHEMA_BUNDLE_VERSION, type SweepReport } from "../src/generated/models.ts";
 import { OnetaskgraphClient, OnetaskgraphExecutionError } from "../src/index.ts";
+
+type SweepKindCoverage = SweepReport["coverage"]["kinds"][number];
 
 // `sources sanitize` through the SDK: its report comes back on exits 1 and 3, not as an error,
 // and a sweep that could not run is still the error it is. The binary is the real one; the
@@ -204,16 +207,30 @@ test("a search sweep answers its report on exit 3", async () => {
     },
   });
   const report = await client.sourcesSanitize("tracker");
+  // The peer holds no projects or documents, which leaves nothing more uncovered.
   expect(report.coverage).toEqual({
     complete: false,
     uncovered: ["metadata", "comments", "normalized-spellings"],
+    kinds: [
+      { kind: "task", reach: "searched" },
+      { kind: "project", reach: "unsupported" },
+      { kind: "document", reach: "unsupported" },
+    ],
   });
   expect(report.items.map((item) => [item.id, item.outcome])).toEqual([
     ["tracker:t1", "rewritten"],
   ]);
   // `complete` reads the source whole, covering every class a search cannot.
   const whole = await client.sourcesSanitize("tracker", { complete: true, dryRun: true });
-  expect(whole.coverage).toEqual({ complete: true, uncovered: [] });
+  expect(whole.coverage).toEqual({
+    complete: true,
+    uncovered: [],
+    kinds: [
+      { kind: "task", reach: "read" },
+      { kind: "project", reach: "unsupported" },
+      { kind: "document", reach: "unsupported" },
+    ],
+  });
   expect(whole.dry_run).toBe(true);
   const after = JSON.parse(readFileSync(held, "utf8")).tasks;
   expect(after.find((entry: { id: string }) => entry.id === "t1").content).toBe("As ember-x does.");
@@ -233,6 +250,41 @@ test("a sweep leaving an identifier unfixable answers its report on exit 1", asy
   expect(report.items).toHaveLength(1);
   expect(report.items[0]?.outcome).toBe("unfixable");
   expect(report.items[0]?.id).toEqual({ redacted: true, kind: "item", ordinal: 1 });
+});
+
+test("a complete sweep reports projects and documents by their own kind", async () => {
+  // The generated types carry every record kind and every reach, at bundle version 74.
+  expect(SCHEMA_BUNDLE_VERSION).toBe(74);
+  const kinds: SweepKindCoverage["kind"][] = ["task", "project", "document"];
+  const read: SweepKindCoverage = { kind: "task", reach: "read" };
+  const [client, root] = store({
+    site: { plugin: "local-md", config: { root: "site" }, visibility: "public" },
+  });
+  mkdirSync(resolve(root, "site", "projects"), { recursive: true });
+  mkdirSync(resolve(root, "site", "documents"), { recursive: true });
+  const project = resolve(root, "site", "projects", "plan.md");
+  const document = resolve(root, "site", "documents", "design.md");
+  writeFileSync(project, `---\ntitle: Plan for ${TERM}\nstatus: todo\n---\nThe ${TERM} rollout.\n`);
+  writeFileSync(document, `---\ntitle: Design\nproject: plan\n---\nMirror ${TERM} here.\n`);
+  const report = await client.sourcesSanitize("site", { complete: true });
+  expect(report.coverage).toEqual({
+    complete: true,
+    uncovered: [],
+    kinds: kinds.map((kind) => ({ ...read, kind })),
+  });
+  expect(
+    report.items
+      .map((item) => [item.id, item.kind, item.outcome])
+      .sort((left, right) => String(left[0]).localeCompare(String(right[0]))),
+  ).toEqual([
+    ["site:design", "document", "rewritten"],
+    ["site:plan", "project", "rewritten"],
+  ]);
+  for (const file of [project, document]) {
+    const held = readFileSync(file, "utf8");
+    expect(held).not.toContain(TERM);
+    expect(held).toContain("ember-x");
+  }
 });
 
 test("a sweep that cannot run still rejects", async () => {

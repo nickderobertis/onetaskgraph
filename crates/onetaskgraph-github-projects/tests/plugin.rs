@@ -11709,7 +11709,7 @@ async fn the_change_kind_leg_asks_again_while_a_token_is_withheld() {
 /// The board is held one item behind what it really holds, which is what GitHub's
 /// eventually-consistent item connection and its issue search both do to a run reading the
 /// fixture it has just written. **It then catches up on its own, as it answers the first
-/// attempt's second read, rather than when the wait does anything** — which is what
+/// attempt's search, rather than when the wait does anything** — which is what
 /// makes this evidence about the wait rather than about the fixture. By the time the second
 /// attempt runs the item is there and readable, so a wait that kept its first source would
 /// be reading a board read taken while that item was still hidden, and would never see it
@@ -11744,9 +11744,10 @@ async fn the_fixture_wait_reads_through_a_source_built_after_the_board_caught_up
         Item::issue("T_orphan", &titles[4]).status("Todo"),
     ]);
     fixture.read_behind(1);
-    // Inside the request that answers the first attempt's second search, not on a thread of
-    // its own, which a loaded host can schedule after the second attempt was answered.
-    fixture.catches_up_after_searches(2);
+    // Inside the request that answers the first attempt's search, not on a thread of its own,
+    // which a loaded host can schedule after the second attempt was answered. An attempt sends
+    // one search: its project read reuses the page its task read searched for the same terms.
+    fixture.catches_up_after_searches(1);
 
     let built = std::cell::Cell::new(0_usize);
     let rebuild = || {
@@ -11781,11 +11782,11 @@ async fn the_fixture_wait_reads_through_a_source_built_after_the_board_caught_up
         "the task the board was holding back was not reported once it caught up"
     );
     assert_eq!(settled.projects, vec![titles[0].clone(), titles[1].clone()]);
-    // Two attempts, each two searches and no board read: the task listing narrowed to the
-    // run's prefix and the board-scoped search that lists projects. The second pair is the
-    // request the rebuild buys, and it is the whole cost of being able to wait at all.
+    // Two attempts, each one search and no board read: the task listing narrowed to the run's
+    // prefix, whose page the project listing for the same terms then reads again. The second
+    // search is the request the rebuild buys, and it is the whole cost of being able to wait.
     assert_eq!(fixture.requests("board"), 0);
-    assert_eq!(fixture.requests("search"), 4);
+    assert_eq!(fixture.requests("search"), 2);
 }
 
 /// A fixture wait that gives up ends within its deadline plus the time its reads by id are
