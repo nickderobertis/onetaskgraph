@@ -348,3 +348,42 @@ fn a_projected_listing_walks_its_pages_and_its_token_names_the_match_it_was_give
     assert_ne!(output.status.code(), Some(0), "{}", stdout(&output));
     assert!(stderr(&output).contains("token"), "{}", stderr(&output));
 }
+
+#[test]
+fn a_source_hosted_over_the_stdio_protocol_is_narrowed_by_its_stored_metadata() {
+    // The same folder, read through a plugin a process away: it declares no projection, so the
+    // engine holds the match to each task's stored metadata, as it does in process.
+    let sandbox = Sandbox::new();
+    let root = folder(&sandbox);
+    sandbox.project_document(&document(&json!({
+        "hosted": {
+            "plugin": "subprocess",
+            "config": {
+                "command": onetaskgraph_e2e_support::source_binary(),
+                "settings": {"kind": "local-md", "config": {"root": root}},
+            },
+        },
+    })));
+    let listed = run(
+        &sandbox,
+        &[
+            "task",
+            "list",
+            "--source",
+            "hosted",
+            "--projected",
+            NARROWING,
+        ],
+    );
+    let mut kept = ids(&listed["items"], "id");
+    kept.sort();
+    assert_eq!(kept, ["hosted:A", "hosted:D"], "{listed:#}");
+    for item in listed["items"].as_array().expect("items") {
+        assert_eq!(item["projected"], json!([]), "{item:#}");
+    }
+    assert_eq!(
+        listed["plan"]["per_source"][0]["applied_locally"],
+        json!(["projected"]),
+        "{listed:#}"
+    );
+}

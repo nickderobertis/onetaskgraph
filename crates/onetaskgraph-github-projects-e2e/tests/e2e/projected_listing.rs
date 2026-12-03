@@ -36,6 +36,11 @@ const TICKETS: [&str; 5] = ["F-1", "F-2", "F-3", "F-4", "F-5"];
 /// The tickets a narrowing to this host keeps.
 const KEPT: [&str; 3] = ["F-1", "F-4", "F-5"];
 
+/// The copy origin `F-1`, `F-2` and `F-4` record, so a listing by origin reads those three.
+const ORIGIN: &str = "plan:follow-ups";
+/// The tickets recording [`ORIGIN`].
+const ORIGINATED: [&str; 3] = ["F-1", "F-2", "F-4"];
+
 /// How many runs `F-1` records as owning it: more than its `Owning runs` field holds whole.
 const RUNS: usize = 120;
 
@@ -45,7 +50,8 @@ fn ticket(id: &str, closed: bool) -> Value {
         "state":if closed { "CLOSED" } else { "OPEN" },
         "reason":if closed { json!("COMPLETED") } else { Value::Null },
         "parent":null,"repo":"nickderobertis/onetaskgraph",
-        "status":if closed { "Done" } else { "Todo" },"origin":"","labels":[]})
+        "status":if closed { "Done" } else { "Todo" },
+        "origin":if ORIGINATED.contains(&id) { ORIGIN } else { "" },"labels":[]})
 }
 
 struct Board {
@@ -545,4 +551,50 @@ fn two_projected_fields_must_both_hold_and_an_object_projection_is_refused() {
         said.contains("orchestrator.follow-up") && said.contains("owning_runs"),
         "the refusal names the location: {said}"
     );
+}
+
+#[test]
+fn a_projected_match_narrows_a_listing_by_project_and_one_by_origin() {
+    let board = Board::new();
+    // The same three tickets filed under one project: `F-1` and `F-4` hold this host in the
+    // field, `F-2` was edited away from it.
+    let (created, _) = board.run(&[
+        "project",
+        "create",
+        "board",
+        "--id",
+        "P-9",
+        "--title",
+        "Follow-ups",
+        "--json",
+    ]);
+    let project = created["items"][0]["id"]
+        .as_str()
+        .or_else(|| created["id"].as_str())
+        .unwrap_or_else(|| panic!("the project was created: {created:#}"))
+        .to_owned();
+    let native = project
+        .strip_prefix("board:")
+        .expect("a board id")
+        .to_owned();
+    for id in ORIGINATED {
+        board.board.file_under(id, Some(&native));
+    }
+    for selector in [
+        vec!["--project", project.as_str()],
+        vec!["--origin", ORIGIN],
+    ] {
+        let mut arguments = vec!["task", "list", "--source", "board"];
+        arguments.extend(&selector);
+        arguments.extend(["--projected", NARROWING, "--json"]);
+        let (listed, _) = board.run(&arguments);
+        let items = listed["items"].as_array().expect("items");
+        let mut kept = ids(items, "id");
+        kept.sort();
+        assert_eq!(kept, ["F-1", "F-4"], "{selector:?}: {listed:#}");
+        for item in items {
+            let id = item["id"].as_str().unwrap().strip_prefix("board:").unwrap();
+            assert_eq!(item["projected"], board.projected(id), "{item:#}");
+        }
+    }
 }
