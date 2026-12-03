@@ -8158,7 +8158,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -15701,7 +15701,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "const": "origin"
       },
       {
-        "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+        "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
         "type": "string",
         "const": "projected"
       },
@@ -18448,7 +18448,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -18896,7 +18896,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -19378,7 +19378,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -19879,7 +19879,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -20607,7 +20607,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -21524,7 +21524,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -22486,7 +22486,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -25435,7 +25435,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -29344,7 +29344,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
@@ -30590,7 +30590,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
-            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nReported only for a source projecting that location, which applies it; a location a\nsource projects nothing for is matched against stored metadata, and reported as\n[`Metadata`](Self::Metadata).",
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
             "type": "string",
             "const": "projected"
           },
