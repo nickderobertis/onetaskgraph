@@ -478,6 +478,48 @@ fn a_projected_match_on_a_list_location_is_refused_and_one_a_filter_cannot_spell
 }
 
 #[test]
+fn a_hand_edited_slot_holding_a_mixed_array_or_object_at_a_projected_location_is_refused() {
+    let board = Board::new();
+    // A person edits each slot on GitHub so `owning_runs` holds a value no projection could have
+    // written — an array with a number in it on `F-2`, an object with one on `F-3` — while each
+    // board field still reads the single run the binary projected there.
+    for (id, runs) in [
+        ("F-2", json!(["run-F-2", 7])),
+        ("F-3", json!({"nightly": 7})),
+    ] {
+        board.board.set_metadata(
+            id,
+            "orchestrator.follow-up",
+            json!({"host": HOST, "owning_runs": runs}),
+        );
+        let narrowing = format!("orchestrator.follow-up/owning_runs=run-{id}");
+        let since = board.board.now();
+        board.board.pass_time(1);
+        board
+            .board
+            .add_comment(id, &format!("A person's question on {id}."));
+        for arguments in [
+            vec!["task", "list", "--source", "board"],
+            vec!["task", "comments", "board", "--since", since.as_str()],
+        ] {
+            let mut arguments = arguments;
+            arguments.extend(["--projected", narrowing.as_str(), "--json"]);
+            let (code, said) = board.refused(&arguments);
+            assert_ne!(
+                code,
+                Some(0),
+                "{id}: `{}` answered\n{said}",
+                arguments.join(" ")
+            );
+            assert!(
+                said.contains("orchestrator.follow-up") && said.contains("owning_runs"),
+                "{id}: the refusal names the location: {said}"
+            );
+        }
+    }
+}
+
+#[test]
 fn two_projected_fields_must_both_hold_and_an_object_projection_is_refused() {
     let board = Board::new();
     // Every ticket's `owning_runs` a single string, but that of `F-5` — on the other host, so no

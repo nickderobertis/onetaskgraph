@@ -8806,9 +8806,16 @@ impl GitHubProjectsSource {
                 }
                 continue;
             };
-            if let Ok(Some(ProjectedValue::List(_) | ProjectedValue::Map(_))) =
-                ProjectedValue::read(&item.slot, &projection.key, &projection.path)
-            {
+            // Decided on the stored value's own shape, not on whether it reads as a projection:
+            // an array or object holding a value other than a string — which only a hand edit
+            // of the slot can leave — is several lines all the same, and refused alike.
+            let stored = projection
+                .path
+                .iter()
+                .fold(item.slot.get(&*projection.key), |held, step| {
+                    held.and_then(|held| held.get(step.as_str()))
+                });
+            if stored.is_some_and(|held| held.is_array() || held.is_object()) {
                 return Err(SourceError::Refused {
                     message: format!(
                         "source {} projects metadata key {:?} at path {} onto its board text \
