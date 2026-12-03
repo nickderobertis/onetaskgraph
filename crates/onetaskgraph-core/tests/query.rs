@@ -139,6 +139,7 @@ fn tasks(filters: Filters, project: ProjectSelector, paging: Paging) -> TaskRequ
         origin: None,
         include_members: false,
         paging,
+        projected: Vec::new(),
     }
 }
 
@@ -430,6 +431,7 @@ async fn a_request_naming_a_source_nothing_configures_is_refused_with_the_names_
             origin: None,
             include_members: false,
             paging: page(10),
+            projected: Vec::new(),
         })
         .await
     else {

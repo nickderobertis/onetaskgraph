@@ -1,0 +1,322 @@
+//! A listing narrowed by a projected board field, through the binary against the loopback
+//! board: `task list --projected` and `task comments --since --projected` keep the tickets whose
+//! `Host` field names this host *now* — a person's hand edit of the field included, the stored
+//! metadata notwithstanding — and answer each one's projected field values from the reads the
+//! listing already made.
+//!
+//! The board answers its own field filter as spike `spike-field-filtered-listing` measured
+//! GitHub answering it: the whole value compared ignoring case, the field named lowercased and
+//! hyphenated, and a `no:<field>` bucket that holds an item the field index left out.
+
+use onetaskgraph_github_projects::graphql;
+use serde_json::{Value, json};
+
+use crate::common::{Sandbox, stderr, stdout};
+use crate::fixtures::{GitHubBoardFields, github_projects_with_items};
+
+/// This host, as its follow-up tickets' `Host` field names it.
+const HOST: &str = "lima-hp";
+/// Another host sharing the board.
+const OTHER: &str = "shulgin";
+/// The narrowing every case asks for.
+const NARROWING: &str = "orchestrator.follow-up/host=lima-hp";
+
+/// The five tickets, by board id:
+///
+/// - `F-1` — its `Host` field hand-edited to this host while its metadata names another;
+/// - `F-2` — its field edited away from this host while its metadata still names it;
+/// - `F-3` — the upper-case spelling of this host, which GitHub's filter matches and an exact
+///   comparison does not;
+/// - `F-4` — this host, left out of the field index and answered under `no:host`;
+/// - `F-5` — this host, on a closed issue.
+const TICKETS: [&str; 5] = ["F-1", "F-2", "F-3", "F-4", "F-5"];
+
+/// The tickets a narrowing to this host keeps.
+const KEPT: [&str; 3] = ["F-1", "F-4", "F-5"];
+
+/// How many runs `F-1` records as owning it: more than its `Owning runs` field holds whole.
+const RUNS: usize = 120;
+
+fn ticket(id: &str, closed: bool) -> Value {
+    json!({"item":format!("ITEM-{id}"),"id":id,"type":"Issue",
+        "title":format!("Follow-up {id}"),"body":format!("The follow-up {id}."),
+        "state":if closed { "CLOSED" } else { "OPEN" },
+        "reason":if closed { json!("COMPLETED") } else { Value::Null },
+        "parent":null,"repo":"nickderobertis/onetaskgraph",
+        "status":if closed { "Done" } else { "Todo" },"origin":"","labels":[]})
+}
+
+struct Board {
+    sandbox: Sandbox,
+    board: GitHubBoardFields,
+}
+
+impl Board {
+    /// The board holding the five tickets, each ticket's metadata written through the binary —
+    /// which projects `host` onto `Host` and `owning_runs` onto `Owning runs` — and then each
+    /// field a person edited set by hand.
+    fn new() -> Self {
+        let sandbox = Sandbox::new();
+        let items = TICKETS.iter().map(|id| ticket(id, *id == "F-5")).collect();
+        let (mut config, board) = github_projects_with_items(&sandbox, items);
+        board.with_text_field("Host");
+        board.with_text_field("Owning runs");
+        config["metadata_fields"] = json!([
+            {"field": "Host", "key": "orchestrator.follow-up", "path": ["host"]},
+            {"field": "Owning runs", "key": "orchestrator.follow-up", "path": ["owning_runs"]},
+        ]);
+        sandbox.project_document(
+            &serde_json::to_string_pretty(&json!({
+                "sources": {"board": {"plugin": "github-projects", "config": config}},
+            }))
+            .expect("a document"),
+        );
+        let this = Self { sandbox, board };
+        let runs: Vec<String> = (0..RUNS)
+            .map(|n| format!("run-{n:04}-of-the-nightly-follow-up-pass"))
+            .collect();
+        for (id, host) in [
+            ("F-1", OTHER),
+            ("F-2", HOST),
+            ("F-3", "LIMA-HP"),
+            ("F-4", HOST),
+            ("F-5", HOST),
+        ] {
+            let mut value = json!({"host": host, "owning_runs": [format!("run-{id}")]});
+            if id == "F-1" {
+                value["owning_runs"] = json!(runs);
+            }
+            this.run(&[
+                "task",
+                "metadata",
+                "set",
+                &format!("board:{id}"),
+                "orchestrator.follow-up",
+                &value.to_string(),
+                "--json",
+            ]);
+        }
+        // A person reassigns F-1 to this host and F-2 away from it, on the board alone.
+        this.board.set_text_of("F-1", "Host", Some(HOST));
+        this.board.set_text_of("F-2", "Host", Some(OTHER));
+        this.board.omit_from_field_index("F-4", "Host");
+        this
+    }
+
+    /// Run one command to success, answering what it printed as JSON and every request the
+    /// board was sent for it.
+    fn run(&self, arguments: &[&str]) -> (Value, Vec<(String, Value)>) {
+        let before = self.board.served_count();
+        let output = self
+            .sandbox
+            .command()
+            .args(arguments)
+            .assert()
+            .get_output()
+            .clone();
+        assert_eq!(
+            output.status.code(),
+            Some(0),
+            "`onetaskgraph {}` failed\n{}",
+            arguments.join(" "),
+            stderr(&output)
+        );
+        (
+            serde_json::from_str(&stdout(&output)).expect("a JSON answer"),
+            self.board.served_since(before),
+        )
+    }
+
+    /// What `item`'s `projected` answer should be: each field's text on the board now.
+    fn projected(&self, id: &str) -> Value {
+        let runs = self.board.text_of(id, "Owning runs");
+        let shortened = runs
+            .as_deref()
+            .is_some_and(|text| text.contains("more lines in this item's metadata"));
+        json!([
+            {"key": "orchestrator.follow-up", "path": ["host"],
+             "text": self.board.text_of(id, "Host"), "shortened": false},
+            {"key": "orchestrator.follow-up", "path": ["owning_runs"],
+             "text": runs, "shortened": shortened},
+        ])
+    }
+}
+
+/// The board ids an answer's `items[].id` or `tasks[].item` name, in order.
+fn ids(listed: &[Value], at: &str) -> Vec<String> {
+    listed
+        .iter()
+        .map(|entry| {
+            entry[at]
+                .as_str()
+                .and_then(|id| id.strip_prefix("board:"))
+                .expect("a board id")
+                .to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn a_task_list_narrowed_by_a_projected_field_keeps_what_the_field_holds_now() {
+    let board = Board::new();
+    // The field `F-1` holds is the projection of its long run list, shortened past the limit.
+    let runs = board
+        .board
+        .text_of("F-1", "Owning runs")
+        .expect("F-1's runs");
+    assert!(
+        runs.ends_with("more lines in this item's metadata"),
+        "{runs}"
+    );
+
+    let (listed, served) = board.run(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        NARROWING,
+        "--json",
+    ]);
+    let items = listed["items"].as_array().expect("items");
+    let mut kept = ids(items, "id");
+    kept.sort();
+    assert_eq!(kept, KEPT, "{listed:#}");
+    for item in items {
+        let id = item["id"].as_str().unwrap().strip_prefix("board:").unwrap();
+        assert_eq!(item["projected"], board.projected(id), "{item:#}");
+    }
+    let f1 = items.iter().find(|item| item["id"] == "board:F-1").unwrap();
+    assert_eq!(f1["projected"][1]["shortened"], true, "{f1:#}");
+    // The stored metadata still names the other host: the field is what was matched.
+    assert_eq!(
+        f1["item"]["metadata"]["orchestrator.follow-up"]["host"], OTHER,
+        "{f1:#}"
+    );
+
+    // The board's own field filter and its `no:` bucket, and nothing after them.
+    let filters: Vec<&str> = served
+        .iter()
+        .map(|(query, variables)| {
+            assert_eq!(query, graphql::FIELD_ITEMS, "only the field-filtered reads");
+            variables["filter"].as_str().expect("a filter")
+        })
+        .collect();
+    assert_eq!(filters, ["host:\"lima-hp\"", "no:host"], "{served:#?}");
+}
+
+#[test]
+fn comments_since_narrowed_by_a_projected_field_answers_the_tickets_the_field_names_now() {
+    let board = Board::new();
+    let since = board.board.now();
+    board.board.pass_time(1);
+    for id in TICKETS {
+        board
+            .board
+            .add_comment(id, &format!("A person's question on {id}."));
+    }
+    board.board.pass_time(1);
+    board.board.add_comment("F-1", "And a second one.");
+
+    let (answer, served) = board.run(&[
+        "task",
+        "comments",
+        "board",
+        "--since",
+        &since,
+        "--projected",
+        NARROWING,
+        "--json",
+    ]);
+    assert_eq!(answer["schema_version"], 2, "{answer:#}");
+    let comments = answer["comments"].as_array().expect("comments");
+    let mut commented = ids(comments, "item");
+    commented.dedup();
+    let mut distinct = commented.clone();
+    distinct.sort();
+    distinct.dedup();
+    assert_eq!(distinct, KEPT, "{answer:#}");
+    assert_eq!(comments.len(), 4, "{answer:#}");
+    // Every commented ticket once, in first-comment order, as the listing read it.
+    let tasks = answer["tasks"].as_array().expect("tasks");
+    let mut first_order: Vec<String> = Vec::new();
+    for id in ids(comments, "item") {
+        if !first_order.contains(&id) {
+            first_order.push(id);
+        }
+    }
+    assert_eq!(ids(tasks, "item"), first_order, "{answer:#}");
+    for task in tasks {
+        let id = task["item"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("board:")
+            .unwrap();
+        assert_eq!(task["projected"], board.projected(id), "{task:#}");
+        assert_eq!(task["task"]["id"], id, "{task:#}");
+        assert!(task["task"]["version"].is_string(), "{task:#}");
+    }
+
+    // Candidates come from the issue search over every state, never the board's own
+    // `updated:` filter, and no item is read again after the listing's own reads.
+    for (query, variables) in &served {
+        assert_ne!(query, graphql::FIELD_ITEMS, "{variables:#}");
+        assert!(
+            !variables["filter"]
+                .as_str()
+                .is_some_and(|filter| filter.contains("updated:")),
+            "{variables:#}"
+        );
+    }
+    // After its search the listing confirms its candidates' comments in one batched read of the
+    // kept tickets alone, and that read is the answer: no ticket is read a second time.
+    let last_search = served
+        .iter()
+        .rposition(|(query, _)| query.contains("search(query:$"))
+        .expect("the comment-activity search");
+    let after = &served[last_search + 1..];
+    assert_eq!(after.len(), 1, "one confirmation read: {after:#?}");
+    let (query, variables) = &after[0];
+    assert!(query.contains("comments(first:$first)"), "{query}");
+    let mut confirmed: Vec<&str> = variables
+        .as_object()
+        .expect("variables")
+        .iter()
+        .filter(|(name, _)| name.starts_with("id"))
+        .filter_map(|(_, id)| id.as_str())
+        .collect();
+    confirmed.sort();
+    confirmed.dedup();
+    assert_eq!(confirmed, KEPT, "{variables:#}");
+    let detail_reads = served
+        .iter()
+        .filter(|(query, _)| query.contains("comments(first:$first)"))
+        .count();
+    assert_eq!(detail_reads, 1, "{served:#?}");
+
+    // A comment whose last change equals the instant exactly is answered, with its ticket.
+    let exactly = comments
+        .iter()
+        .find(|comment| comment["body"].as_str().unwrap().trim_end() == "And a second one.")
+        .and_then(|comment| comment["updated_at"].as_str())
+        .expect("the second comment's last change")
+        .to_owned();
+    let (answer, _) = board.run(&[
+        "task",
+        "comments",
+        "board",
+        "--since",
+        &exactly,
+        "--projected",
+        NARROWING,
+        "--json",
+    ]);
+    let bodies: Vec<&str> = answer["comments"]
+        .as_array()
+        .expect("comments")
+        .iter()
+        .map(|comment| comment["body"].as_str().expect("a body").trim_end())
+        .collect();
+    assert_eq!(bodies, ["And a second one."], "{answer:#}");
+    assert_eq!(ids(answer["tasks"].as_array().unwrap(), "item"), ["F-1"]);
+}

@@ -128,6 +128,7 @@ async fn a_plan_lands_the_project_then_each_member_with_its_edges() {
                 limit: std::num::NonZeroU32::new(50).expect("nonzero"),
                 token: None,
             },
+            projected: Vec::new(),
         })
         .await
         .expect("a listing");

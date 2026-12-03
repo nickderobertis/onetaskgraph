@@ -1582,6 +1582,7 @@ fn a_rust_callers_listing_pins_the_reads_that_follow_it_in_the_same_engine() {
             limit: std::num::NonZeroU32::new(50).unwrap(),
             token: None,
         },
+        projected: Vec::new(),
     };
     runtime
         .block_on(engine.tasks(&request))

@@ -174,6 +174,12 @@ pub enum Predicate {
     Metadata,
     /// Filter by copy origin: the qualified id an item was copied from.
     Origin,
+    /// Filter by what the field a source projects a metadata location onto holds now.
+    ///
+    /// Reported only for a source projecting that location, which applies it; a location a
+    /// source projects nothing for is matched against stored metadata, and reported as
+    /// [`Metadata`](Self::Metadata).
+    Projected,
     /// Search titles.
     SearchTitle,
     /// Search bodies.

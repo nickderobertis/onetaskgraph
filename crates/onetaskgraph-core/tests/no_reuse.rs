@@ -228,6 +228,7 @@ async fn the_same_query_asked_twice_reaches_the_source_twice() {
         origin: None,
         include_members: false,
         paging: one_page(),
+        projected: Vec::new(),
     };
     let projects = ProjectRequest {
         sources: Vec::new(),
@@ -337,6 +338,7 @@ async fn paging_re_asks_rather_than_serving_a_page_it_kept() {
             limit: NonZeroU32::new(1).expect("1 is not zero"),
             token: None,
         },
+        projected: Vec::new(),
     };
 
     let first = engine.tasks(&request).await.expect("the query runs");

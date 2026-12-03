@@ -22,7 +22,7 @@ use crate::fixtures::{
 };
 
 /// Every member the contract gives an answer, and every member it gives a comment.
-const ANSWER_MEMBERS: [&str; 3] = ["comments", "schema_version", "watermark"];
+const ANSWER_MEMBERS: [&str; 4] = ["comments", "schema_version", "tasks", "watermark"];
 const COMMENT_MEMBERS: [&str; 9] = [
     "author",
     "author_kind",
@@ -63,7 +63,7 @@ fn since(sandbox: &Sandbox, source: &str, since: &str, narrowing: &[&str]) -> Va
         .map(String::as_str)
         .collect();
     assert_eq!(members, ANSWER_MEMBERS.into_iter().collect(), "{answer:#}");
-    assert_eq!(answer["schema_version"], 1);
+    assert_eq!(answer["schema_version"], 2);
     assert!(
         chrono::DateTime::parse_from_rfc3339(answer["watermark"].as_str().expect("a watermark"))
             .is_ok()

@@ -654,6 +654,7 @@ pub(crate) fn qualified_task(id: GlobalId, task: Task) -> Qualified<Task> {
             delivered_by,
             ..task
         },
+        projected: None,
     }
 }
 

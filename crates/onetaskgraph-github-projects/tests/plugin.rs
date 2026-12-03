@@ -5487,6 +5487,7 @@ async fn every_predicate_a_task_query_carries_is_applied() {
             commented_since: None,
             metadata: Vec::new(),
             origin: None,
+            projected: Vec::new(),
         };
     let none = LabelFilter::default();
 
@@ -5579,6 +5580,7 @@ async fn every_predicate_a_task_query_carries_is_applied() {
                 commented_since: None,
                 metadata: Vec::new(),
                 origin: None,
+                projected: Vec::new(),
             },
         ),
     ] {

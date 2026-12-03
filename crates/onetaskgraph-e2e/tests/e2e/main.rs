@@ -233,6 +233,7 @@ mod project_render;
 // the engine at any depth; the GitHub board's and the Linear workspace's halves are proven behind
 // their own plugins' edges, in their e2e suites.
 mod project_status;
+mod projected_listing;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] Not expensive, and there is no
 // narrower edge for it: every journey here drives the binary against folders of Markdown, an
 // in-memory source and the loopback GitHub board, with no credential and no network, in a few

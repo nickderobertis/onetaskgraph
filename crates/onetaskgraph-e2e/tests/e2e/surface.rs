@@ -335,7 +335,10 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 73);
+    assert_eq!(bundle["version"], 74);
+    // Version 74: a task listing's projected matches and values, and each commented task.
+    assert!(bundle["roots"]["TaskQuery"]["properties"]["projected"].is_object());
+    assert!(bundle["roots"]["CommentsSince"]["properties"]["tasks"].is_object());
     // Version 73: what `template validate` answers with, a refusal's variable and pointer
     // present as `null` where it names neither.
     let validation = &bundle["roots"]["TemplateValidation"];

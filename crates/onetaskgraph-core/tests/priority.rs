@@ -68,6 +68,7 @@ fn request(priorities: Vec<Priority>) -> TaskRequest {
             limit: std::num::NonZeroU32::new(50).expect("not zero"),
             token: None,
         },
+        projected: Vec::new(),
     }
 }
 

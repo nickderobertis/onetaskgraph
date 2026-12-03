@@ -85,6 +85,7 @@ onetaskgraph task list [--source S]... [--label L]... [--not-label L]...
                        [--priority none|urgent|high|medium|low]...
                        [--project P [--members] | --no-project] [--commented-since RFC3339]
                        [--metadata KEY[/SEGMENT...]=VALUE]... [--origin SOURCE:ID]
+                       [--projected KEY[/SEGMENT...]=VALUE]...
                        [--search TEXT] [--in title|content|both]
                        [--limit N] [--page TOKEN] [--all] [--explain] [--allow-partial] [--json]
                        # --all: every page at once; a repeated cursor is refused as repeated-page
@@ -105,7 +106,7 @@ onetaskgraph task comment add    <ID> [--body-file PATH] [--author NAME] [--expe
                                       [--if-version VERSION]
 onetaskgraph task comment list   <ID> [--pin VERSION]
 onetaskgraph task comments <SOURCE> --since RFC3339 [--metadata KEY[/SEGMENT...]=VALUE]...
-                           [--status S]... [--item ID]...
+                           [--projected KEY[/SEGMENT...]=VALUE]... [--status S]... [--item ID]...
                            # every comment made or edited since then, and the next watermark
 onetaskgraph task comment add-many <SOURCE> --input FILE|-
                            # many comments in one call, each answered on its own
@@ -303,6 +304,23 @@ long as the board's own item list is behind on it, which can be minutes. A board
 not an issue and is never returned by any of the three. Labels, status, priority and project
 are confirmed over the candidates, and a query carrying none of the three reads the board as
 before.
+
+`task list --projected <KEY>[/<SEGMENT>…]=<VALUE>` is `--metadata`'s grammar and meaning held
+to what a person sees: a source that projects that metadata location onto a field a person can
+edit — a GitHub board's `metadata_fields` text field — keeps the tasks whose field holds exactly
+`VALUE` now, whatever the stored metadata says, so a ticket a person reassigned by editing the
+field is found and one they reassigned away is not. A match is exact text equality, and is
+defined for a single value: a location holding an array or an object is refused, naming it. A
+source projecting nothing matches each task's stored metadata instead, exactly as `--metadata`
+does. A listing naming `--projected`, and every listing of a source that projects a field,
+answers each task with `projected`: one `{key, path, text, shortened}` per projection, in
+configuration order, as the listing's own read found the field — `text` `null` for an empty
+field, `shortened` when the field holds a value cut short with the board's "… N more lines"
+line — and `[]` from a source projecting nothing. A GitHub board answers it from the board's
+own field filter, `<field>:"<value>"` with the field named lowercased and each space written
+`-`, together with its `no:<field>` bucket, which holds an item the field index left out;
+every item is confirmed against its own field text, so GitHub's case-insensitive filter never
+widens the answer. Neither read is a page of the whole board.
 
 `project list --search`, and `document list --search` without `--project P` — `--no-project`
 included — are the same board-scoped search, each candidate confirmed by its kind and by the
@@ -1419,16 +1437,24 @@ Which guarantee a write gets is its source's:
      `crates/onetaskgraph-e2e/tests/e2e/comments_since.rs` hold every answer to exactly these
      members on every source kind. -->
 `task comments <SOURCE> --since <RFC3339>` lists every comment made or edited at or after the
-instant on that source's tasks — narrowed, as `task list` narrows, by `--metadata`, `--status` and
-`--item` — across every page of the tasks and of each one's comments, oldest first by when each
-last changed:
+instant on that source's tasks — narrowed, as `task list` narrows, by `--metadata`, `--projected`,
+`--status` and `--item` — across every page of the tasks and of each one's comments, oldest first
+by when each last changed, and every commented task once, in the order of its first comment there,
+as the listing read it — with its `projected` field values — so no task is fetched again:
 
 ```json
-{"schema_version": 1, "watermark": "<RFC3339>", "comments": [{"item": "<source>:<native id>",
+{"schema_version": 2, "watermark": "<RFC3339>", "comments": [{"item": "<source>:<native id>",
  "id": "<comment id>", "url": "<url or null>", "author": "<login or name or null>",
  "author_kind": "person", "created_at": "<RFC3339>", "updated_at": "<RFC3339>",
- "version": "<opaque>", "body": "<markdown>"}]}
+ "version": "<opaque>", "body": "<markdown>"}],
+ "tasks": [{"item": "<source>:<native id>", "task": {"id": "<native id>", "…": "…"},
+            "projected": [{"key": "<key>", "path": ["<segment>"], "text": "<text or null>",
+                           "shortened": false}]}]}
 ```
+
+A GitHub board still finds the candidates by its board-scoped issue search for `updated:>=` over
+every state, never by the board's own `updated:` filter or its field index, and decides a
+`--projected` match over each candidate's field values in process.
 
 `author_kind` is `person`, `bot` or `unknown`, the source's own call: a GitHub board reads a
 `Bot` author and spells it `<login>[bot]`; Linear names no user for an integration's or a bot's

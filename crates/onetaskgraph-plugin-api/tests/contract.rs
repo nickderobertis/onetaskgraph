@@ -1118,6 +1118,14 @@ fn a_query_round_trips_with_every_filter_populated() {
             .expect("a metadata location"),
         ],
         origin: Some("work:ENG-1".to_owned()),
+        projected: vec![
+            MetadataMatch::new(
+                "orchestrator.follow-up".to_owned(),
+                vec!["host".to_owned()],
+                "lima-hp".to_owned(),
+            )
+            .expect("a metadata location"),
+        ],
     };
     let encoded = serde_json::to_string(&query).expect("encodes");
     assert_eq!(
@@ -2288,6 +2296,7 @@ fn a_query_without_comment_activity_is_the_byte_for_byte_query_an_older_plugin_r
         commented_since: None,
         metadata: Vec::new(),
         origin: None,
+        projected: Vec::new(),
     };
     assert_eq!(
         serde_json::to_string(&query).expect("encodes"),

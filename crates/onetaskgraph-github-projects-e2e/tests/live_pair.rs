@@ -484,8 +484,9 @@ fn run_pair(scenario: &str) {
         // Every read document of `graphql::DOCUMENTS` is reconciled, the closed-items read of
         // `task status reconcile`, the open-items read of a listing naming every open category,
         // the read by issue reference of `task status complete` and the aliased search of `task
-        // find`, the two relation reads and the people an assignee write names among them.
-        assert!(said.contains("33 documents agreed"), "{said}");
+        // find`, the two relation reads, the people an assignee write names and the read of a
+        // listing narrowed by a projected field among them.
+        assert!(said.contains("34 documents agreed"), "{said}");
         assert!(!outputs[1].status.success());
         assert!(
             String::from_utf8_lossy(&outputs[1].stderr)
@@ -519,8 +520,9 @@ fn run_pair(scenario: &str) {
         // One probe per document reconciled — `ISSUES_BY_CREATION`, a retried copy's listing by
         // create key, `SEARCH_BATCH`, `task find`'s aliased search, and the two relation reads,
         // `ISSUE_RELATIONS` and `RELATES_TO_READS`, `USER_IDS`, the people an assignee write
-        // names, and `OPEN_ITEMS`, the board's open items, among them.
-        assert_eq!(probes.len(), 36);
+        // names, `OPEN_ITEMS`, the board's open items, and `FIELD_ITEMS`, its items under a
+        // projected field's filter, among them.
+        assert_eq!(probes.len(), 37);
         assert_eq!(
             probes[1].outcome,
             if scenario == "aliases" {

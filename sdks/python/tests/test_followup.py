@@ -341,7 +341,7 @@ def test_comments_since_all_pages_and_a_show_with_dependencies(client: Client) -
     added = run(client.task_comment_add("plan:a", body="Since.\n", author="ci-helper[bot]"))
     listed = run(client.task_comments("plan", "2020-01-01T00:00:00Z"))
     assert isinstance(listed, CommentsSince)
-    assert listed.schema_version == 1
+    assert listed.schema_version == 2
     [listed_activity] = listed.comments
     activity = CommentActivity.model_validate(listed_activity.model_dump(mode="json"))
     assert activity.model_dump(mode="json")["id"] == added.model_dump(mode="json")["id"]

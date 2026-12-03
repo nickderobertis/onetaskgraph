@@ -1,5 +1,5 @@
-requests 243
-node count 330587
+requests 244
+node count 340737
 
 requests per call
     1       0  DELETE /repos/{owner}/{repo}/labels/{name}
@@ -55,6 +55,7 @@ requests per call
     1   10150  node-count and point-cost reconciliation while reading the board's closed items
     1      50  node-count and point-cost reconciliation while reading the board's fields
     1      50  node-count and point-cost reconciliation while reading the board's fields and the destination repository
+    1   10150  node-count and point-cost reconciliation while reading the board's items by a projected field
     1   10150  node-count and point-cost reconciliation while reading the board's open items
     1       0  node-count and point-cost reconciliation while reading the destination repository
     1     103  node-count and point-cost reconciliation while reading what an item depends on

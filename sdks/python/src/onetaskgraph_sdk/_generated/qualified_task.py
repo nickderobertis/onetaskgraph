@@ -103,6 +103,33 @@ class Classification(StrEnum):
     ClassificationPrivate = "private"
 
 
+class ProjectedField(BaseModel):
+    key: Annotated[
+        str,
+        Field(
+            description="The top-level metadata key the field projects, e.g. `orchestrator.follow-up`."
+        ),
+    ]
+    path: Annotated[
+        list[str],
+        Field(
+            description="The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value."
+        ),
+    ]
+    text: Annotated[
+        str | None,
+        Field(
+            description="The field's text now, a person's edit of it included, or `None` when it holds nothing."
+        ),
+    ] = None
+    shortened: Annotated[
+        bool,
+        Field(
+            description="Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds."
+        ),
+    ]
+
+
 class Status(BaseModel):
     category: Annotated[
         StatusCategory,
@@ -208,3 +235,9 @@ class Qualified(BaseModel):
         Field(description="`<source>:<native>`, the form a user types back at the command line."),
     ]
     item: Annotated[Task, Field(description="The item as its source reported it, unchanged.")]
+    projected: Annotated[
+        list[ProjectedField] | None,
+        Field(
+            description="What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item."
+        ),
+    ] = None

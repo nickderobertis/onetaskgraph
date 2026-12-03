@@ -1,0 +1,175 @@
+//! A listing narrowed by a projected field, through the binary on a folder of Markdown — a
+//! source projecting no metadata onto any field, whose stored metadata is therefore what a
+//! `--projected` match is held to, exactly as `--metadata` holds it.
+//!
+//! `task list --projected` keeps the tasks whose metadata holds the value at the location and
+//! drops one holding another value and one holding none, each kept task carrying the `projected`
+//! member — empty, since the folder projects nothing — that a listing asked for no projected
+//! field leaves out. `task comments --since --projected` answers the comments on those tasks
+//! alone, and each commented task once under `tasks`, as the listing read it.
+
+use std::path::PathBuf;
+
+use serde_json::{Value, json};
+
+use crate::common::{Sandbox, stderr, stdout};
+use crate::fixtures::document;
+
+/// The narrowing every case asks for.
+const NARROWING: &str = "orchestrator.follow-up/host=lima-hp";
+
+fn run(sandbox: &Sandbox, arguments: &[&str]) -> Value {
+    let mut full = vec!["--json"];
+    full.extend(arguments);
+    let output = sandbox.command().args(&full).assert().get_output().clone();
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "`onetaskgraph {}`\nstdout:\n{}\nstderr:\n{}",
+        full.join(" "),
+        stdout(&output),
+        stderr(&output)
+    );
+    serde_json::from_str(&stdout(&output)).expect("the run answers JSON")
+}
+
+/// A folder of Markdown holding four tasks: `A` and `D` recording this host, `B` another host,
+/// and `C` no follow-up metadata at all.
+fn folder(sandbox: &Sandbox) -> PathBuf {
+    let root = sandbox.subdirectory("folder");
+    std::fs::create_dir_all(root.join("tasks")).expect("the task folder");
+    for (id, metadata) in [
+        (
+            "A",
+            "metadata:\n  orchestrator.follow-up:\n    host: lima-hp\n",
+        ),
+        (
+            "B",
+            "metadata:\n  orchestrator.follow-up:\n    host: shulgin\n",
+        ),
+        ("C", ""),
+        (
+            "D",
+            "metadata:\n  orchestrator.follow-up:\n    host: lima-hp\n",
+        ),
+    ] {
+        std::fs::write(
+            root.join("tasks").join(format!("{id}.md")),
+            format!("---\ntitle: Task {id}\nstatus: todo\n{metadata}---\nBody.\n"),
+        )
+        .expect("a task");
+    }
+    root
+}
+
+fn sandbox() -> Sandbox {
+    let sandbox = Sandbox::new();
+    let root = folder(&sandbox);
+    sandbox.project_document(&document(&json!({
+        "folder": {"plugin": "local-md", "config": {"root": root}},
+    })));
+    sandbox
+}
+
+fn comment(sandbox: &Sandbox, task: &str, text: &str) {
+    let path = sandbox
+        .project()
+        .join(format!("{}.md", task.replace(':', "-")));
+    std::fs::write(&path, text).expect("a body");
+    run(
+        sandbox,
+        &[
+            "task",
+            "comment",
+            "add",
+            task,
+            "--body-file",
+            path.to_str().expect("a path"),
+        ],
+    );
+}
+
+/// The ids an answer's entries name under `at`, in order.
+fn ids(entries: &Value, at: &str) -> Vec<String> {
+    entries
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|entry| entry[at].as_str().expect("an id").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_task_list_narrowed_by_a_projected_location_keeps_the_tasks_whose_metadata_holds_it() {
+    let sandbox = sandbox();
+    let listed = run(
+        &sandbox,
+        &[
+            "task",
+            "list",
+            "--source",
+            "folder",
+            "--projected",
+            NARROWING,
+        ],
+    );
+    let mut kept = ids(&listed["items"], "id");
+    kept.sort();
+    assert_eq!(kept, ["folder:A", "folder:D"], "{listed:#}");
+    for item in listed["items"].as_array().expect("items") {
+        assert_eq!(item["projected"], json!([]), "{item:#}");
+    }
+
+    // A listing that named no projected field answers as it did before projections.
+    let whole = run(&sandbox, &["task", "list", "--source", "folder"]);
+    assert_eq!(whole["items"].as_array().expect("items").len(), 4);
+    for item in whole["items"].as_array().expect("items") {
+        assert!(item.get("projected").is_none(), "{item:#}");
+    }
+}
+
+#[test]
+fn comments_since_narrowed_by_a_projected_location_answers_each_commented_task_once() {
+    let sandbox = sandbox();
+    let since = "2000-01-01T00:00:00Z";
+    comment(&sandbox, "folder:A", "A first question.\n");
+    comment(&sandbox, "folder:B", "A question for the other host.\n");
+    comment(&sandbox, "folder:C", "A question on an unrecorded task.\n");
+    comment(&sandbox, "folder:A", "A second question.\n");
+
+    let answer = run(
+        &sandbox,
+        &[
+            "task",
+            "comments",
+            "folder",
+            "--since",
+            since,
+            "--projected",
+            NARROWING,
+        ],
+    );
+    assert_eq!(answer["schema_version"], 2, "{answer:#}");
+    assert_eq!(
+        ids(&answer["comments"], "item"),
+        ["folder:A", "folder:A"],
+        "{answer:#}"
+    );
+    // `A` once, though two of its comments are answered; `D`, never commented on, not at all.
+    let tasks = answer["tasks"].as_array().expect("tasks");
+    assert_eq!(ids(&answer["tasks"], "item"), ["folder:A"], "{answer:#}");
+    assert_eq!(tasks[0]["task"]["id"], "A", "{answer:#}");
+    assert_eq!(
+        tasks[0]["task"]["metadata"]["orchestrator.follow-up"]["host"],
+        "lima-hp"
+    );
+    assert_eq!(tasks[0]["projected"], json!([]), "{answer:#}");
+
+    // Unnarrowed, every commented task is answered once, in first-comment order.
+    let every = run(&sandbox, &["task", "comments", "folder", "--since", since]);
+    assert_eq!(
+        ids(&every["tasks"], "item"),
+        ["folder:A", "folder:B", "folder:C"],
+        "{every:#}"
+    );
+}

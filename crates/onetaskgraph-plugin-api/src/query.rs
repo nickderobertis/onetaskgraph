@@ -71,6 +71,21 @@ pub struct TaskQuery {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // llmlint: ignore[boundary_inputs_validated, invalid_states_unrepresentable] The contract's owner ruled this an opaque string (planner reply c-9fa2fba58e652a06127c709c738311f9): a plugin never constructs or interprets a qualified id, which is why `GlobalId` is absent from this crate (AGENTS.md, "The plugin contract"), so this crate cannot check the syntax without interpreting it. Every source compares it byte for byte with the string it holds, so a value naming no qualified id matches nothing rather than something wrong, and the one boundary a person types it at — `task list --origin` — parses it as a `GlobalId` and refuses a malformed one before any source is asked.
     pub origin: Option<String>,
+    /// Projected field values to keep: a task matches when, for **every** one of these, the
+    /// field this source projects that match's metadata location onto holds its value now —
+    /// the field's text equal to it exactly, a person's edit of the field included. Empty means
+    /// unfiltered.
+    ///
+    /// Handed only to a source whose
+    /// [`TaskSource::projected_locations`](crate::TaskSource::projected_locations) names every
+    /// location here, which applies it natively: the engine matches a location a source
+    /// projects nothing for against the task's stored metadata instead, as
+    /// [`metadata`](Self::metadata), so no other source is ever handed one. Defaulted when
+    /// absent and left out of the wire when empty, so a plugin written before there were
+    /// projected matches reads exactly the query it read before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(!skip_serializing_if)]
+    pub projected: Vec<MetadataMatch>,
 }
 
 impl TaskQuery {
@@ -102,6 +117,24 @@ impl TaskQuery {
                 .get(Self::ORIGIN_KEY)
                 .and_then(Value::as_str)
                 .is_some_and(|held| held == origin)
+        })
+    }
+
+    /// Whether `fields` — what one task's projected fields hold now, as
+    /// [`TaskSource::projected_fields`](crate::TaskSource::projected_fields) reports them —
+    /// satisfy every [`projected`](Self::projected) match: always when the query carries none,
+    /// and otherwise exactly when, for each match, the field at its location holds text equal
+    /// to its value. A location no field of `fields` reports never matches.
+    ///
+    /// The one statement of the predicate's meaning on a source that projects the location.
+    #[must_use]
+    pub fn projected_matches(&self, fields: &[crate::ProjectedField]) -> bool {
+        self.projected.iter().all(|wanted| {
+            fields.iter().any(|field| {
+                field.key == wanted.key()
+                    && field.path == wanted.path()
+                    && field.text.as_deref() == Some(wanted.value())
+            })
         })
     }
 

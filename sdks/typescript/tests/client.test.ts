@@ -2966,8 +2966,11 @@ test("a held copy, a repositories update and a comments listing drive the real b
     const listed = await client.taskComments("work", "2020-01-01T00:00:00Z", {
       items: ["work:T-1"],
     });
-    expect(listed.schema_version).toBe(1);
+    expect(listed.schema_version).toBe(2);
     expect(listed.comments.map((comment) => comment.author_kind)).toEqual(["bot"]);
+    // The task each comment is on, once, as the listing read it.
+    expect(listed.tasks.map((task) => task.item)).toEqual(["work:T-1"]);
+    expect(listed.tasks[0]?.projected).toEqual([]);
     expect(listed.comments[0]?.item).toBe("work:T-1");
     expect(typeof listed.watermark).toBe("string");
     const none = await client.taskComments("work", "2020-01-01T00:00:00Z", { statuses: ["done"] });
@@ -2998,6 +3001,7 @@ test("taskComments sends exactly the flags the binary's task comments reports, n
   const sent = new Set(
     taskCommentsFlags("2026-01-01T00:00:00Z", {
       metadata: ["myapp.a=1"],
+      projected: ["myapp.a=1"],
       statuses: ["done"],
       items: ["work:T-1"],
     }).filter((argument) => argument.startsWith("--")),

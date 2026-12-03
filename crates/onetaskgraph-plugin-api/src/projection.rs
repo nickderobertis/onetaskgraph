@@ -9,6 +9,8 @@
 
 use std::collections::BTreeMap;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::MetadataKey;
@@ -123,6 +125,27 @@ impl ProjectedValue {
                 )
             })
     }
+}
+
+/// What the field a source projects one metadata location onto holds now, as that source's
+/// own read of the item found it.
+///
+/// A source that projects a location onto a field a person can edit — a board text field —
+/// reports the field's text rather than the metadata it was written from, so a reader sees a
+/// person's edit of the field and never only what was last written to it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectedField {
+    /// The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.
+    // llmlint: ignore[invalid_states_unrepresentable] A key a source's own validated configuration entry names, reported back as the plain string `docs/metadata.md` spells a metadata key with; a newtype would give a read-only report a validation rule that belongs to the configuration it was copied from.
+    pub key: String,
+    /// The object keys walked inside that key's value, outermost first, e.g. `["host"]`; empty
+    /// for the key's own value.
+    pub path: Vec<String>,
+    /// The field's text now, a person's edit of it included, or `None` when it holds nothing.
+    pub text: Option<String>,
+    /// Whether that text ends in the projection's "… N more lines in this item's metadata"
+    /// line, because the value was longer than the field holds.
+    pub shortened: bool,
 }
 
 /// A JSON value's type, with its article, as a refusal names it.

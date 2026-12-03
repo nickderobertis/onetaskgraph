@@ -1023,6 +1023,14 @@ impl TaskSource for CachedSource {
         self.inner.served_at()
     }
 
+    fn projected_locations(&self) -> Vec<(String, Vec<String>)> {
+        self.inner.projected_locations()
+    }
+
+    fn projected_fields(&self, task: &NativeId) -> Vec<onetaskgraph_plugin_api::ProjectedField> {
+        self.inner.projected_fields(task)
+    }
+
     fn version_coverage(&self) -> VersionCoverage {
         self.inner.version_coverage()
     }

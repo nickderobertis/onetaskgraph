@@ -15,13 +15,17 @@
 //! [`TaskSource::comment_consistency_window`]: onetaskgraph_plugin_api::TaskSource::comment_consistency_window
 //! [`TaskSource::served_at`]: onetaskgraph_plugin_api::TaskSource::served_at
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU32;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+/// What one projected field holds now, as a [`CommentedTask`] and a task listing report it:
+/// declared in the plugin contract, because a source reports it, and exported here beside the
+/// answers that carry it.
+pub use onetaskgraph_plugin_api::ProjectedField;
 use onetaskgraph_plugin_api::{
-    AuthorKind, MetadataMatch, NativeId, PageRequest, SourceName, StatusCategory, TaskDetailRead,
-    TaskSource,
+    AuthorKind, MetadataMatch, NativeId, PageRequest, SourceName, StatusCategory, Task,
+    TaskDetailRead, TaskSource,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -29,13 +33,14 @@ use serde::{Deserialize, Serialize};
 use super::{Engine, EngineError, Filters, Paging, ProjectSelector, TaskRequest};
 use crate::GlobalId;
 
-/// The version of the [`CommentsSince`] document's shape, written into every answer.
-pub const COMMENTS_SINCE_SCHEMA_VERSION: u32 = 1;
+/// The version of the [`CommentsSince`] document's shape, written into every answer. Version 2
+/// adds [`CommentsSince::tasks`].
+pub const COMMENTS_SINCE_SCHEMA_VERSION: u32 = 2;
 
 /// What `task comments <SOURCE> --since` answers with.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct CommentsSince {
-    /// The version of this document's shape: `1`.
+    /// The version of this document's shape: `2`.
     pub schema_version: u32,
     /// The instant a later read may start from: the earlier of the source's own time and this
     /// host's at the read's start, set back by the source's consistency window. A later read
@@ -44,6 +49,21 @@ pub struct CommentsSince {
     /// Every comment made or edited at or after the instant on a matching task, oldest first by
     /// when it last changed.
     pub comments: Vec<CommentActivity>,
+    /// Every task a comment of `comments` is on, exactly once, in the order its first comment
+    /// appears in `comments`: the task as this listing read it.
+    pub tasks: Vec<CommentedTask>,
+}
+
+/// One task of a [`CommentsSince`] answer: a task a comment of it is on.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct CommentedTask {
+    /// The task, qualified, equal to its comments' `item`.
+    pub item: GlobalId,
+    /// The task exactly as the listing read it, `metadata` and `version` included.
+    pub task: Task,
+    /// The current board value of each metadata location the source projects, one per
+    /// configured projection, in configuration order; empty for a source projecting nothing.
+    pub projected: Vec<ProjectedField>,
 }
 
 /// One comment of a [`CommentsSince`] answer.
@@ -85,6 +105,10 @@ pub struct CommentsSinceRequest {
     pub statuses: Vec<StatusCategory>,
     /// Keep only these tasks, each of `source`. Empty keeps every task.
     pub items: Vec<GlobalId>,
+    /// Keep the tasks whose board field projecting each match's metadata location holds its
+    /// value now; on a source projecting no field for that location, the task's stored
+    /// metadata is matched instead, with the same meaning.
+    pub projected: Vec<MetadataMatch>,
     /// How many tasks each page of the listing asks for; every page is read whatever it is.
     pub page_size: NonZeroU32,
 }
@@ -127,6 +151,7 @@ impl Engine {
             commented_since: Some(request.since),
             metadata: request.metadata.clone(),
             origin: None,
+            projected: request.projected.clone(),
             include_members: false,
             paging: Paging {
                 limit: request.page_size,
@@ -141,11 +166,24 @@ impl Engine {
             });
         }
         let wanted: BTreeSet<String> = request.items.iter().map(ToString::to_string).collect();
+        // Each matched task as the listing read it, with what its projected fields held then:
+        // what the answer's `tasks` carries, so no task is read again to fill it.
+        let mut read: BTreeMap<String, CommentedTask> = BTreeMap::new();
         let matched: Vec<GlobalId> = tasks
             .items
             .into_iter()
             .filter(|task| wanted.is_empty() || wanted.contains(&task.id.to_string()))
-            .map(|task| task.id)
+            .map(|task| {
+                read.insert(
+                    task.id.to_string(),
+                    CommentedTask {
+                        item: task.id.clone(),
+                        task: task.item,
+                        projected: task.projected.unwrap_or_default(),
+                    },
+                );
+                task.id
+            })
             .collect();
         // Every matched task's first page of comments in the source's one batched detail read —
         // a source that reads many items together answers them in few requests — and only a
@@ -214,10 +252,18 @@ impl Engine {
                 &b.id,
             ))
         });
+        // Every task a comment is on, once, in the order its first comment is answered.
+        let mut answered = Vec::new();
+        for comment in &comments {
+            if let Some(task) = read.remove(&comment.item.to_string()) {
+                answered.push(task);
+            }
+        }
         Ok(CommentsSince {
             schema_version: COMMENTS_SINCE_SCHEMA_VERSION,
             watermark: watermark(source.source(), started),
             comments,
+            tasks: answered,
         })
     }
 }

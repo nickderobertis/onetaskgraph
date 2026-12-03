@@ -225,6 +225,7 @@ async fn every_held_write_lands_at_the_version_and_is_refused_as_moved_at_anothe
                 limit: NonZeroU32::new(1).expect("a page"),
                 token: None,
             },
+            projected: Vec::new(),
         })
         .await
         .expect("listed")
@@ -407,10 +408,11 @@ async fn the_guard_the_repositories_the_comments_every_page_and_the_edges() {
             statuses: Vec::new(),
             items: Vec::new(),
             page_size: NonZeroU32::new(1).expect("a page"),
+            projected: Vec::new(),
         })
         .await
         .expect("listed");
-    assert_eq!(listed.schema_version, 1);
+    assert_eq!(listed.schema_version, 2);
     assert_eq!(listed.comments.len(), 1);
     assert_eq!(listed.comments[0].author_kind, AuthorKind::Bot);
     assert_eq!(listed.comments[0].item, a);
@@ -429,6 +431,7 @@ async fn the_guard_the_repositories_the_comments_every_page_and_the_edges() {
                 limit: NonZeroU32::new(1).expect("a page"),
                 token: None,
             },
+            projected: Vec::new(),
         })
         .await
         .expect("listed");
@@ -581,6 +584,7 @@ async fn every_page_of_a_listing_refuses_a_page_token_it_has_already_followed() 
                 limit: NonZeroU32::new(1).expect("a page"),
                 token: None,
             },
+            projected: Vec::new(),
         })
         .await
         .expect_err("a repeated cursor is refused");

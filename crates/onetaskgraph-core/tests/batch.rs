@@ -1035,6 +1035,7 @@ async fn comments_since_over_a_source_miscounting_its_details_reads_each_task_on
                 metadata: Vec::new(),
                 statuses: Vec::new(),
                 items: Vec::new(),
+                projected: Vec::new(),
                 page_size: NonZeroU32::new(10).expect("a page"),
             })
             .await
@@ -1293,4 +1294,540 @@ fn a_find_document_written_before_limits_reads_as_unlimited_and_a_limit_of_zero_
     ]}))
     .expect("an answer written before `limited`");
     assert!(!answered.answers[0].limited);
+}
+
+/// A real folder of Markdown that also projects `myapp.colour` onto a field a person can edit,
+/// as a GitHub board projects one onto a text field, and records every call the engine makes of
+/// it.
+///
+/// The field's text is the board's, not the stored metadata's: a person may have edited it. It
+/// is read with each task a listing or a detail read returns, and edited again straight after
+/// every listing, so an answer carrying the later text was read after the listing.
+struct Projecting {
+    inner: Box<dyn onetaskgraph_plugin_api::TaskSource>,
+    /// What the field holds now, by task.
+    board: std::sync::Mutex<BTreeMap<String, String>>,
+    /// What the field held when this source last read each task.
+    seen: std::sync::Mutex<BTreeMap<String, String>>,
+    calls: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+impl Projecting {
+    fn record(&self, call: String) {
+        self.calls.lock().unwrap().push(call);
+    }
+
+    /// Note what the field holds for each of `ids` as this read found it.
+    fn read(&self, ids: impl IntoIterator<Item = String>) {
+        let board = self.board.lock().unwrap();
+        let mut seen = self.seen.lock().unwrap();
+        for id in ids {
+            if let Some(text) = board.get(&id) {
+                seen.insert(id, text.clone());
+            }
+        }
+    }
+}
+
+#[async_trait::async_trait]
+impl onetaskgraph_plugin_api::TaskSource for Projecting {
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+    fn capabilities(&self) -> onetaskgraph_plugin_api::Capabilities {
+        self.inner.capabilities()
+    }
+    fn writes(&self) -> onetaskgraph_plugin_api::WriteSupport {
+        self.inner.writes()
+    }
+    fn projected_locations(&self) -> Vec<(String, Vec<String>)> {
+        vec![("myapp.colour".to_owned(), Vec::new())]
+    }
+    fn projected_fields(
+        &self,
+        task: &onetaskgraph_plugin_api::NativeId,
+    ) -> Vec<onetaskgraph_plugin_api::ProjectedField> {
+        vec![onetaskgraph_plugin_api::ProjectedField {
+            key: "myapp.colour".to_owned(),
+            path: Vec::new(),
+            text: self.seen.lock().unwrap().get(task.as_str()).cloned(),
+            shortened: false,
+        }]
+    }
+    async fn health(
+        &self,
+    ) -> Result<onetaskgraph_plugin_api::Health, onetaskgraph_plugin_api::SourceError> {
+        self.inner.health().await
+    }
+    async fn get_task(
+        &self,
+        id: &onetaskgraph_plugin_api::NativeId,
+    ) -> Result<Option<Task>, onetaskgraph_plugin_api::SourceError> {
+        self.record(format!("get_task {id}"));
+        self.read([id.to_string()]);
+        self.inner.get_task(id).await
+    }
+    async fn get_project(
+        &self,
+        id: &onetaskgraph_plugin_api::NativeId,
+    ) -> Result<Option<onetaskgraph_plugin_api::Project>, onetaskgraph_plugin_api::SourceError>
+    {
+        self.record(format!("get_project {id}"));
+        self.inner.get_project(id).await
+    }
+    async fn query_tasks(
+        &self,
+        query: &onetaskgraph_plugin_api::TaskQuery,
+        page: &onetaskgraph_plugin_api::PageRequest,
+    ) -> Result<onetaskgraph_plugin_api::Page<Task>, onetaskgraph_plugin_api::SourceError> {
+        let projected: Vec<String> = query
+            .projected
+            .iter()
+            .map(|wanted| format!("{}={}", wanted.key(), wanted.value()))
+            .collect();
+        self.record(format!("query_tasks projected={projected:?}"));
+        let wider = onetaskgraph_plugin_api::TaskQuery {
+            projected: Vec::new(),
+            ..query.clone()
+        };
+        let mut page = self.inner.query_tasks(&wider, page).await?;
+        self.read(page.items.iter().map(|task| task.id.to_string()));
+        page.items
+            .retain(|task| query.projected_matches(&self.projected_fields(&task.id)));
+        // A person edits every field straight after the listing read it.
+        for text in self.board.lock().unwrap().values_mut() {
+            text.push_str(" (edited later)");
+        }
+        Ok(page)
+    }
+    async fn query_projects(
+        &self,
+        query: &onetaskgraph_plugin_api::ProjectQuery,
+        page: &onetaskgraph_plugin_api::PageRequest,
+    ) -> Result<
+        onetaskgraph_plugin_api::Page<onetaskgraph_plugin_api::Project>,
+        onetaskgraph_plugin_api::SourceError,
+    > {
+        self.record("query_projects".to_owned());
+        self.inner.query_projects(query, page).await
+    }
+    async fn labels(
+        &self,
+        page: &onetaskgraph_plugin_api::PageRequest,
+    ) -> Result<
+        onetaskgraph_plugin_api::Page<onetaskgraph_plugin_api::Label>,
+        onetaskgraph_plugin_api::SourceError,
+    > {
+        self.inner.labels(page).await
+    }
+    async fn task_dependencies(
+        &self,
+        id: &onetaskgraph_plugin_api::NativeId,
+        direction: onetaskgraph_plugin_api::Direction,
+        page: &onetaskgraph_plugin_api::PageRequest,
+    ) -> Result<
+        onetaskgraph_plugin_api::Page<onetaskgraph_plugin_api::DependencyEdge>,
+        onetaskgraph_plugin_api::SourceError,
+    > {
+        self.record(format!("task_dependencies {id}"));
+        self.inner.task_dependencies(id, direction, page).await
+    }
+    async fn project_dependencies(
+        &self,
+        id: &onetaskgraph_plugin_api::NativeId,
+        direction: onetaskgraph_plugin_api::Direction,
+        page: &onetaskgraph_plugin_api::PageRequest,
+    ) -> Result<
+        onetaskgraph_plugin_api::Page<onetaskgraph_plugin_api::DependencyEdge>,
+        onetaskgraph_plugin_api::SourceError,
+    > {
+        self.inner.project_dependencies(id, direction, page).await
+    }
+    async fn task_comments(
+        &self,
+        task: &onetaskgraph_plugin_api::NativeId,
+        page: &onetaskgraph_plugin_api::PageRequest,
+    ) -> Result<
+        Option<onetaskgraph_plugin_api::Page<onetaskgraph_plugin_api::Comment>>,
+        onetaskgraph_plugin_api::SourceError,
+    > {
+        self.record(format!("task_comments {task}"));
+        self.inner.task_comments(task, page).await
+    }
+    async fn get_task_details(
+        &self,
+        ids: &[onetaskgraph_plugin_api::NativeId],
+        comments: Option<&onetaskgraph_plugin_api::PageRequest>,
+    ) -> Vec<
+        Result<
+            Option<onetaskgraph_plugin_api::TaskDetailRead>,
+            onetaskgraph_plugin_api::SourceError,
+        >,
+    > {
+        let named: Vec<String> = ids.iter().map(ToString::to_string).collect();
+        self.record(format!("get_task_details {}", named.join(",")));
+        self.read(named);
+        self.inner.get_task_details(ids, comments).await
+    }
+    async fn task_assets(
+        &self,
+        id: &onetaskgraph_plugin_api::NativeId,
+    ) -> Result<Vec<onetaskgraph_plugin_api::Asset>, onetaskgraph_plugin_api::SourceError> {
+        self.inner.task_assets(id).await
+    }
+}
+
+/// What the projected field holds, by task, before anything reads it: `c`'s field was edited to
+/// `red` though its stored `myapp.colour` is `blue`, and `a`'s away from `red` though its
+/// stored value is `red`.
+const BOARD: [(&str, &str); 6] = [
+    ("a", "purple"),
+    ("b", "red"),
+    ("c", "red"),
+    ("d", "red"),
+    ("e", "green"),
+    ("f", "red"),
+];
+
+/// The `plan` folder of [`folders`] behind a [`Projecting`] source, with comments on `a` (two),
+/// `c` and `e` — and its cache under `cache` when given — and the calls the engine makes of it.
+async fn projecting(
+    root: &Path,
+    cache: Option<&Path>,
+) -> (Engine, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use onetaskgraph_plugin_api::SourcePlugin as _;
+    drop(folders(root));
+    let writer = engine_over(json!({"sources": {"plan": {
+        "plugin": "local-md", "config": {"root": root.join("plan")}}}}));
+    for (task, body) in [
+        ("plan:c", "On c."),
+        ("plan:a", "On a."),
+        ("plan:e", "On e."),
+        ("plan:a", "Again on a."),
+    ] {
+        writer
+            .add_comment(
+                &id(task),
+                &onetaskgraph_plugin_api::NewComment {
+                    body: onetaskgraph_plugin_api::CommentBody::new(body.to_owned())
+                        .expect("a body"),
+                    author: None,
+                },
+            )
+            .await
+            .expect("a comment");
+    }
+    let plan = name("plan");
+    let inner = onetaskgraph_local_md::Plugin
+        .build(&plan, &json!({"root": root.join("plan")}), &NoSecrets)
+        .expect("the local-md plugin builds");
+    let calls = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let source = onetaskgraph_core::ResolvedSource::adopt(
+        plan.clone(),
+        Box::new(Projecting {
+            inner,
+            board: std::sync::Mutex::new(
+                BOARD
+                    .iter()
+                    .map(|(task, text)| ((*task).to_owned(), (*text).to_owned()))
+                    .collect(),
+            ),
+            seen: std::sync::Mutex::new(BTreeMap::new()),
+            calls: calls.clone(),
+        }),
+    );
+    let sources = vec![onetaskgraph_core::ConfiguredSource::Ready(source)];
+    let engine = match cache {
+        None => Engine::new(sources, vec![plan]),
+        Some(dir) => Engine::new_cached(
+            sources,
+            vec![plan.clone()],
+            vec![(
+                plan,
+                onetaskgraph_core::cache::CacheLocation {
+                    dir: dir.to_path_buf(),
+                    remote: "projecting".to_owned(),
+                },
+            )],
+        ),
+    };
+    (engine, calls)
+}
+
+fn since_request(
+    at: &str,
+    metadata: Vec<onetaskgraph_plugin_api::MetadataMatch>,
+    projected: Vec<onetaskgraph_plugin_api::MetadataMatch>,
+) -> onetaskgraph_core::CommentsSinceRequest {
+    onetaskgraph_core::CommentsSinceRequest {
+        source: name("plan"),
+        since: at.parse().expect("an instant"),
+        metadata,
+        statuses: Vec::new(),
+        items: Vec::new(),
+        projected,
+        page_size: NonZeroU32::new(10).expect("a page"),
+    }
+}
+
+fn colour(value: &str) -> onetaskgraph_plugin_api::MetadataMatch {
+    onetaskgraph_plugin_api::MetadataMatch::new("myapp.colour", Vec::new(), value).expect("a match")
+}
+
+/// Every distinct `comments[].item` of `since`, in first-comment order.
+fn commented(since: &onetaskgraph_core::CommentsSince) -> Vec<String> {
+    let mut items: Vec<String> = Vec::new();
+    for comment in &since.comments {
+        let item = comment.item.to_string();
+        if !items.contains(&item) {
+            items.push(item);
+        }
+    }
+    items
+}
+
+/// `since.tasks` is exactly one entry per distinct commented item, in first-comment order, each
+/// carrying the title, content, metadata and version `reader` reads it holding.
+async fn assert_tasks_are_the_commented_ones(
+    since: &onetaskgraph_core::CommentsSince,
+    reader: &Engine,
+) {
+    let answered: Vec<String> = since
+        .tasks
+        .iter()
+        .map(|task| task.item.to_string())
+        .collect();
+    assert_eq!(answered, commented(since), "{since:#?}");
+    for answered in &since.tasks {
+        let held = task(reader, &answered.item.to_string()).await;
+        assert_eq!(answered.task.id, held.id);
+        assert_eq!(answered.task.title, held.title);
+        assert_eq!(answered.task.content, held.content);
+        assert_eq!(answered.task.metadata, held.metadata);
+        assert_eq!(answered.task.version, held.version);
+        assert!(answered.task.version.is_some(), "{answered:?}");
+    }
+}
+
+#[tokio::test]
+async fn comments_since_answers_every_commented_task_once_as_its_listing_read_it() {
+    for cached in [false, true] {
+        let root = tempfile::tempdir().expect("a folder");
+        let cache = cached.then(|| root.path().join("cache"));
+        let (engine, calls) = projecting(root.path(), cache.as_deref()).await;
+        let since = engine
+            .comments_since(&since_request(
+                "2000-01-01T00:00:00Z",
+                Vec::new(),
+                Vec::new(),
+            ))
+            .await
+            .expect("answered");
+        assert_eq!(since.schema_version, 2);
+        let mut items = commented(&since);
+        items.sort();
+        assert_eq!(items, ["plan:a", "plan:c", "plan:e"], "cached {cached}");
+        assert_eq!(since.comments.len(), 4, "{since:#?}");
+        let reader = engine_over(json!({"sources": {"plan": {
+            "plugin": "local-md", "config": {"root": root.path().join("plan")}}}}));
+        assert_tasks_are_the_commented_ones(&since, &reader).await;
+        // Each task's field as the listing read it: never a later read's text.
+        for answered in &since.tasks {
+            let native = answered.item.native.to_string();
+            let held = BOARD
+                .iter()
+                .find(|(task, _)| *task == native)
+                .map(|(_, text)| (*text).to_owned());
+            assert_eq!(
+                answered.projected,
+                [onetaskgraph_plugin_api::ProjectedField {
+                    key: "myapp.colour".to_owned(),
+                    path: Vec::new(),
+                    text: held,
+                    shortened: false,
+                }],
+                "cached {cached}"
+            );
+        }
+        // The calls this listing has always made: one listing page and the comment reads.
+        let calls = calls.lock().unwrap().clone();
+        let expected: Vec<String> = if cached {
+            let mut expected = vec!["query_tasks projected=[]".to_owned()];
+            expected.extend(
+                ["a", "b", "c", "d", "e", "f"]
+                    .iter()
+                    .filter(|task| ["a", "c", "e"].contains(task))
+                    .map(|task| format!("get_task_details {task}")),
+            );
+            expected
+        } else {
+            vec![
+                "query_tasks projected=[]".to_owned(),
+                "get_task_details a,c,e".to_owned(),
+            ]
+        };
+        assert_eq!(calls, expected, "cached {cached}");
+    }
+}
+
+#[tokio::test]
+async fn comments_since_narrowed_by_a_projected_field_reads_the_narrowed_listing_and_nothing_more()
+{
+    for cached in [false, true] {
+        let root = tempfile::tempdir().expect("a folder");
+        let cache = cached.then(|| root.path().join("cache"));
+        let (engine, calls) = projecting(root.path(), cache.as_deref()).await;
+        let since = engine
+            .comments_since(&since_request(
+                "2000-01-01T00:00:00Z",
+                Vec::new(),
+                vec![colour("red")],
+            ))
+            .await
+            .expect("answered");
+        // `c`'s field reads `red` though it stores `blue`; `a`'s reads `purple` though it stores
+        // `red`; `b`, `d` and `f` read `red` and hold no comment.
+        assert_eq!(commented(&since), ["plan:c"], "cached {cached}: {since:#?}");
+        let reader = engine_over(json!({"sources": {"plan": {
+            "plugin": "local-md", "config": {"root": root.path().join("plan")}}}}));
+        assert_tasks_are_the_commented_ones(&since, &reader).await;
+        assert_eq!(
+            since.tasks[0].projected[0].text.as_deref(),
+            Some("red"),
+            "the listing's own read, not the edit after it"
+        );
+        assert_eq!(
+            since.tasks[0].task.metadata.get("myapp.colour"),
+            Some(&json!("blue"))
+        );
+        let calls = calls.lock().unwrap().clone();
+        assert_eq!(
+            calls,
+            [
+                "query_tasks projected=[\"myapp.colour=red\"]".to_owned(),
+                "get_task_details c".to_owned(),
+            ],
+            "cached {cached}: the narrowed listing and the comment read, and no read of a task"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_comment_changed_exactly_at_the_instant_is_answered_with_its_task() {
+    for projected in [Vec::new(), vec![colour("red")]] {
+        let root = tempfile::tempdir().expect("a folder");
+        let (engine, _) = projecting(root.path(), None).await;
+        // Read plainly, so the projecting source's fields are as the setup left them.
+        let reader = engine_over(json!({"sources": {"plan": {
+            "plugin": "local-md", "config": {"root": root.path().join("plan")}}}}));
+        let all = reader
+            .comments_since(&since_request(
+                "2000-01-01T00:00:00Z",
+                Vec::new(),
+                Vec::new(),
+            ))
+            .await
+            .expect("answered");
+        let on_c = all
+            .comments
+            .iter()
+            .find(|comment| comment.item.to_string() == "plan:c")
+            .expect("the comment on c");
+        let at = on_c
+            .updated_at
+            .to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true);
+        let since = engine
+            .comments_since(&since_request(&at, Vec::new(), projected.clone()))
+            .await
+            .expect("answered");
+        assert!(
+            since
+                .comments
+                .iter()
+                .any(|comment| comment.id == on_c.id && comment.updated_at == on_c.updated_at),
+            "{projected:?}: {since:#?}"
+        );
+        assert!(
+            since
+                .tasks
+                .iter()
+                .any(|task| task.item.to_string() == "plan:c"),
+            "{since:#?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_projected_match_on_a_source_projecting_nothing_narrows_by_stored_metadata() {
+    let root = tempfile::tempdir().expect("a folder");
+    // The `Projecting` setup writes the comments; this engine reads the same folder plainly.
+    drop(projecting(root.path(), None).await);
+    let engine = engine_over(json!({"sources": {"plan": {
+        "plugin": "local-md", "config": {"root": root.path().join("plan")}}}}));
+    let by_projected = engine
+        .comments_since(&since_request(
+            "2000-01-01T00:00:00Z",
+            Vec::new(),
+            vec![colour("red")],
+        ))
+        .await
+        .expect("answered");
+    let by_metadata = engine
+        .comments_since(&since_request(
+            "2000-01-01T00:00:00Z",
+            vec![colour("red")],
+            Vec::new(),
+        ))
+        .await
+        .expect("answered");
+    // `a` stores `red`; `c` stores `blue` and `e` `green`.
+    assert_eq!(commented(&by_projected), ["plan:a"]);
+    assert_eq!(by_projected.comments, by_metadata.comments);
+    assert_eq!(by_projected.tasks, by_metadata.tasks);
+    assert!(by_projected.tasks[0].projected.is_empty());
+
+    let listing = |metadata, projected| onetaskgraph_core::TaskRequest {
+        sources: vec![name("plan")],
+        filters: onetaskgraph_core::Filters::default(),
+        project: onetaskgraph_core::ProjectSelector::Any,
+        priorities: Vec::new(),
+        commented_since: None,
+        metadata,
+        origin: None,
+        projected,
+        include_members: false,
+        paging: onetaskgraph_core::Paging {
+            limit: NonZeroU32::new(10).expect("a page"),
+            token: None,
+        },
+    };
+    // A listing narrowed by a projected location carries `projected` — empty, from a source
+    // projecting nothing — and one that named none answers as it did before projections.
+    let ids = |response: onetaskgraph_core::QueryResponse<onetaskgraph_core::Qualified<Task>>,
+               carried: Option<Vec<onetaskgraph_core::ProjectedField>>| {
+        response
+            .items
+            .into_iter()
+            .map(|task| {
+                assert_eq!(task.projected, carried, "{task:?}");
+                task.id.to_string()
+            })
+            .collect::<Vec<_>>()
+    };
+    let projected = ids(
+        engine
+            .tasks_all(&listing(Vec::new(), vec![colour("red")]))
+            .await
+            .expect("listed"),
+        Some(Vec::new()),
+    );
+    let stored = ids(
+        engine
+            .tasks_all(&listing(vec![colour("red")], Vec::new()))
+            .await
+            .expect("listed"),
+        None,
+    );
+    assert_eq!(projected, ["plan:a", "plan:b", "plan:d", "plan:f"]);
+    assert_eq!(projected, stored);
 }

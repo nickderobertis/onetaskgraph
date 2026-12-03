@@ -1075,7 +1075,11 @@ impl Engine {
                 .map_err(|error| source_failed(source, error))?
                 .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })?,
         };
-        Ok(Qualified { id, item: document })
+        Ok(Qualified {
+            id,
+            item: document,
+            projected: None,
+        })
     }
 
     /// Create one project, or replace the one the source holds under [`ProjectCreate::id`],
@@ -1274,7 +1278,11 @@ impl Engine {
                 .map_err(|error| source_failed(source, error))?
                 .ok_or_else(|| EngineError::NoSuchProject { id: id.to_string() })?,
         };
-        Ok(Qualified { id, item: project })
+        Ok(Qualified {
+            id,
+            item: project,
+            projected: None,
+        })
     }
 
     /// The answers the task, project or document `id` was last rendered from, as its source keeps them.

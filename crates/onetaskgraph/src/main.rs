@@ -566,6 +566,7 @@ async fn run_inner(
                 commented_since: args.commented_since,
                 metadata: args.metadata.clone(),
                 origin: args.origin.clone(),
+                projected: args.projected.clone(),
                 include_members: args.members,
                 paging: paging(loaded, &args.paging)?,
             };
@@ -702,6 +703,7 @@ async fn run_inner(
                     .iter()
                     .map(|id| qualified(id))
                     .collect::<Result<_, _>>()?,
+                projected: args.projected.clone(),
                 page_size: loaded.config.page_size(),
             };
             let listed = engine(loaded)
@@ -1077,6 +1079,7 @@ async fn run_inner(
                     commented_since: args.query.commented_since,
                     metadata: args.query.metadata.clone(),
                     origin: None,
+                    projected: Vec::new(),
                     include_members: false,
                     paging: Paging {
                         limit: loaded.config.page_size(),
