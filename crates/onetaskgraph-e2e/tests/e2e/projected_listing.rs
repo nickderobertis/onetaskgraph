@@ -120,6 +120,12 @@ fn a_task_list_narrowed_by_a_projected_location_keeps_the_tasks_whose_metadata_h
     for item in listed["items"].as_array().expect("items") {
         assert_eq!(item["projected"], json!([]), "{item:#}");
     }
+    // The folder projects nothing, so the engine holds the match to stored metadata itself.
+    assert_eq!(
+        listed["plan"]["per_source"][0]["applied_locally"],
+        json!(["projected"]),
+        "{listed:#}"
+    );
 
     // A listing that named no projected field answers as it did before projections.
     let whole = run(&sandbox, &["task", "list", "--source", "folder"]);

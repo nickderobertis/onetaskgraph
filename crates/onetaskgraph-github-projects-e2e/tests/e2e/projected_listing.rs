@@ -6,7 +6,10 @@
 //!
 //! The board answers its own field filter as spike `spike-field-filtered-listing` measured
 //! GitHub answering it: the whole value compared ignoring case, the field named lowercased and
-//! hyphenated, and a `no:<field>` bucket that holds an item the field index left out.
+//! hyphenated, and a `no:<field>` bucket that holds an item the field index left out. A match
+//! on a location projecting an array is refused, naming it; a value the filter cannot spell is
+//! answered from the whole board; and a match the board projects nothing for is held to the
+//! stored metadata beside one it does.
 
 use onetaskgraph_github_projects::graphql;
 use serde_json::{Value, json};
@@ -319,4 +322,126 @@ fn comments_since_narrowed_by_a_projected_field_answers_the_tickets_the_field_na
         .collect();
     assert_eq!(bodies, ["And a second one."], "{answer:#}");
     assert_eq!(ids(answer["tasks"].as_array().unwrap(), "item"), ["F-1"]);
+}
+
+impl Board {
+    /// Run one command expected to fail, answering its exit code, standard error and every
+    /// request the board was sent for it.
+    fn refused(&self, arguments: &[&str]) -> (Option<i32>, String) {
+        let output = self
+            .sandbox
+            .command()
+            .args(arguments)
+            .assert()
+            .get_output()
+            .clone();
+        (output.status.code(), stderr(&output))
+    }
+}
+
+#[test]
+fn a_projected_match_on_a_list_location_is_refused_and_one_a_filter_cannot_spell_reads_the_board() {
+    let board = Board::new();
+
+    // `Owning runs` projects an array: one value names no one of its lines, so it is refused,
+    // naming the location, and the command exits non-zero.
+    let (code, said) = board.refused(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        "orchestrator.follow-up/owning_runs=run-F-2",
+        "--json",
+    ]);
+    assert_ne!(code, Some(0), "{said}");
+    assert!(
+        said.contains("orchestrator.follow-up") && said.contains("owning_runs"),
+        "the refusal names the location: {said}"
+    );
+
+    // A value the board's filter cannot spell — a quote — is answered from the whole board and
+    // confirmed exactly, so the one ticket whose field holds it is kept.
+    let quoted = "say \"hi\"";
+    board.board.set_text_of("F-3", "Host", Some(quoted));
+    let narrowing = format!("orchestrator.follow-up/host={quoted}");
+    let (listed, served) = board.run(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        &narrowing,
+        "--json",
+    ]);
+    assert_eq!(
+        ids(listed["items"].as_array().expect("items"), "id"),
+        ["F-3"],
+        "{listed:#}"
+    );
+    assert!(
+        served
+            .iter()
+            .all(|(query, _)| query != graphql::FIELD_ITEMS),
+        "no field-filtered read for a value the filter cannot spell: {served:#?}"
+    );
+
+    // A match the board projects and one it does not, together: the board's field narrows, the
+    // stored metadata of the rest, and only a ticket holding both is kept.
+    board.run(&[
+        "task",
+        "metadata",
+        "set",
+        "board:F-4",
+        "orchestrator.team",
+        "\"red\"",
+        "--json",
+    ]);
+    board.run(&[
+        "task",
+        "metadata",
+        "set",
+        "board:F-5",
+        "orchestrator.team",
+        "\"red\"",
+        "--json",
+    ]);
+    board.run(&[
+        "task",
+        "metadata",
+        "set",
+        "board:F-2",
+        "orchestrator.team",
+        "\"red\"",
+        "--json",
+    ]);
+    // A field a person cleared answers `null` text, not shortened.
+    board.board.set_text_of("F-5", "Owning runs", None);
+    let (both, _) = board.run(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        NARROWING,
+        "--projected",
+        "orchestrator.team=red",
+        "--json",
+    ]);
+    let items = both["items"].as_array().expect("items");
+    let mut kept = ids(items, "id");
+    kept.sort();
+    assert_eq!(kept, ["F-4", "F-5"], "{both:#}");
+    let f5 = items.iter().find(|item| item["id"] == "board:F-5").unwrap();
+    assert_eq!(
+        f5["projected"][1],
+        json!({"key": "orchestrator.follow-up", "path": ["owning_runs"],
+               "text": null, "shortened": false}),
+        "{f5:#}"
+    );
+    assert_eq!(
+        both["plan"]["per_source"][0]["pushed_down"],
+        json!(["projected"]),
+        "{both:#}"
+    );
 }
