@@ -887,6 +887,14 @@ asks — is not a message of this protocol: for a hosted source the engine answe
 trait's default, one `query_tasks` per query, each a message of its own, and a plugin written
 against this document implements nothing more.
 
+A query's `projected` matches — `task list --projected` and `task comments --since --projected`
+— are not a member of this message either. `TaskSource::projected_locations` and
+`TaskSource::projected_fields`, through which an in-process source names the metadata locations
+it projects onto a field a person can edit and reports what those fields held, are not messages
+of this protocol: for a hosted source the engine answers them by the trait's defaults, no
+location and no value, so it never sends a plugin a `projected` member and matches each such
+location against the task's stored `metadata` exactly as it applies `metadata` above.
+
 ### 4.6 `query_projects`
 
 The same shape without `project`:
