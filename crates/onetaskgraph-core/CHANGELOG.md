@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.17.6](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.17.5...onetaskgraph-core-v0.17.6) - 2026-12-03
+
+### Added
+
+- filter documents and projects by metadata, and validate answers against a template's schema ([#4122](https://github.com/nickderobertis/onetaskgraph/pull/4122))
+
 ## [0.17.5](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.17.4...onetaskgraph-core-v0.17.5) - 2026-11-30
 
 ### Added
