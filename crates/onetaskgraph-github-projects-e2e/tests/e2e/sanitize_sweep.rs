@@ -9,7 +9,7 @@ use onetaskgraph_e2e_support::{
     fixtures::{GitHubBoardFields, document, github_projects_with_items},
     onevcs::OnevcsHome,
 };
-use onetaskgraph_github_projects::graphql;
+use onetaskgraph_github_projects::{DESIGN_TITLE_PREFIX, graphql};
 use serde_json::{Value, json};
 
 /// The invented private term, and what the store replaces it with.
@@ -314,7 +314,7 @@ fn a_sweep_covers_the_board_s_projects_and_documents_with_the_outcomes_a_task_ge
     child["parent"] = json!("P-910");
     let mut design = issue(
         "D-912",
-        &format!("DESIGN: {TERM} design"),
+        &format!("{DESIGN_TITLE_PREFIX}{TERM} design"),
         &format!("Mirror {TERM} here."),
         "",
     );
@@ -397,7 +397,7 @@ fn a_sweep_covers_the_board_s_projects_and_documents_with_the_outcomes_a_task_ge
         ),
         (
             "D-912",
-            format!("DESIGN: {WITH} design"),
+            format!("{DESIGN_TITLE_PREFIX}{WITH} design"),
             format!("Mirror {WITH} here."),
         ),
     ] {
@@ -436,7 +436,7 @@ fn a_search_sweep_rewrites_the_projects_and_documents_its_searches_return() {
             child,
             issue(
                 "D-922",
-                "DESIGN: Notes",
+                &format!("{DESIGN_TITLE_PREFIX}Notes"),
                 &format!("Mirror {TERM} here."),
                 "",
             ),
