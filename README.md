@@ -311,8 +311,9 @@ edit — a GitHub board's `metadata_fields` text field — keeps the tasks whose
 `VALUE` now, whatever the stored metadata says, so a ticket a person reassigned by editing the
 field is found and one they reassigned away is not. A match is exact text equality, and is
 defined for a single value: a location holding an array or an object is refused, naming it. A
-source projecting nothing matches each task's stored metadata instead, exactly as `--metadata`
-does. A listing naming `--projected`, and every listing of a source that projects a field,
+source projecting nothing matches each task's stored metadata instead, as `--metadata` does,
+save that an array or an object stored there is refused too: the whole command exits non-zero
+naming the location, and prints no listing. A listing naming `--projected`, and every listing of a source that projects a field,
 answers each task with `projected`: one `{key, path, text, shortened}` per projection, in
 configuration order, as the listing's own read found the field — `text` `null` for an empty
 field, `shortened` when the field holds a value cut short with the board's "… N more lines"

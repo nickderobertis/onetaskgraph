@@ -703,7 +703,8 @@ pub struct TaskCommentsArgs {
 
     /// Keep the tasks whose projected field holds this value now, as `task list --projected`
     /// does: on a GitHub board, the field's own text, decided from the reads this listing
-    /// already makes. Repeat to require several.
+    /// already makes. Repeat to require several. A location holding an array or an object is
+    /// refused, naming it.
     #[arg(long = "projected", value_name = "KEY[/SEGMENT...]=VALUE", value_parser = metadata_match)]
     pub projected: Vec<MetadataMatch>,
 
@@ -2123,7 +2124,8 @@ pub struct TaskListArgs {
     /// On a source projecting that location onto a field a person can edit — a GitHub board's
     /// `metadata_fields` text field — the field's text now must equal VALUE exactly, a person's
     /// edit of the field included; on a source projecting nothing there, the task's stored
-    /// metadata is matched instead, exactly as `--metadata` matches it.
+    /// metadata is matched instead, as `--metadata` matches it. A match is defined for a single
+    /// value: a location holding an array or an object is refused, naming it.
     #[arg(long = "projected", value_name = "KEY[/SEGMENT...]=VALUE", value_parser = metadata_match)]
     pub projected: Vec<MetadataMatch>,
 

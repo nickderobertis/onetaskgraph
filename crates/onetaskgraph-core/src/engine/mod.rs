@@ -54,6 +54,7 @@ mod update;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{DateTime, Utc};
@@ -937,6 +938,20 @@ pub enum EngineError {
     UnnarrowedQuery {
         /// The query's key.
         key: String,
+    },
+
+    /// A projected match named a location whose stored value is an array or an object, on a
+    /// source projecting no field there: a projected match is defined for a single value.
+    #[error(
+        "source {source_name} cannot be narrowed by that projected match: {message}; nothing \
+         was answered\n\
+         next: narrow by --metadata instead, or name a location holding a single string"
+    )]
+    ProjectedSeveral {
+        /// The source whose task holds several values there.
+        source_name: String,
+        /// Which task holds what, at which location, and what to do instead.
+        message: String,
     },
 
     /// `task relations --complete` read an item whose children were not read whole.
@@ -2612,8 +2627,10 @@ impl Engine {
     /// # Errors
     ///
     /// Returns [`EngineError`] when the request names a source nothing configures, or
-    /// carries a page token this engine did not issue. One source failing is not an
-    /// error: it lands in the response's `errors`.
+    /// carries a page token this engine did not issue, and
+    /// [`EngineError::ProjectedSeveral`] when a projected match matched against stored
+    /// metadata names a location a task holds an array or an object at. One source failing is
+    /// not an error: it lands in the response's `errors`.
     pub async fn tasks(
         &self,
         request: &TaskRequest,
@@ -2689,6 +2706,7 @@ impl Engine {
             })
             .collect();
         let counters: Vec<AtomicU32> = ready.iter().map(|_| AtomicU32::new(0)).collect();
+        let refusals: Vec<OnceLock<String>> = ready.iter().map(|_| OnceLock::new()).collect();
         let outcomes: Vec<Outcomes> = shapes.iter().map(|shape| shape.outcomes.clone()).collect();
 
         let walks = ready
@@ -2701,11 +2719,25 @@ impl Engine {
                     &starts[index],
                     budget,
                     &counters[index],
+                    &refusals[index],
                 )
             })
             .collect();
 
-        let streams = answer.collect(&ready, join_all(walks).await, &counters, outcomes);
+        let walked = join_all(walks).await;
+        // A projected match the request itself cannot mean refuses the whole listing rather
+        // than one source of it: no source failed, so there is no partial answer to give.
+        if let Some((source, message)) = ready
+            .iter()
+            .zip(&refusals)
+            .find_map(|(source, refused)| refused.get().map(|message| (source, message)))
+        {
+            return Err(EngineError::ProjectedSeveral {
+                source_name: source.name().to_string(),
+                message: message.clone(),
+            });
+        }
+        let streams = answer.collect(&ready, walked, &counters, outcomes);
         answer.finish(
             streams,
             budget,
@@ -4142,16 +4174,20 @@ fn searches_natively(capabilities: &Capabilities, fields: TextFields) -> bool {
 
 /// A task request's metadata matches beside its projected ones, as one source answers them.
 struct MetadataAsked {
-    /// Matched against each task's stored metadata: the request's own `metadata`, and each
-    /// projected match whose location the source projects nothing for.
+    /// Matched against each task's stored metadata: the request's own `metadata`.
     stored: Vec<MetadataMatch>,
+    /// Each projected match whose location the source projects nothing for, matched against
+    /// each task's stored metadata with the same meaning — by the engine itself, never pushed
+    /// down, because a stored array or object there is refused rather than read as no match,
+    /// and a source applying it natively would drop such a task unseen.
+    projected_stored: Vec<MetadataMatch>,
     /// Handed to the source to apply against the fields it projects.
     projected: Vec<MetadataMatch>,
 }
 
 /// Which of `projected` one source applies against its own fields — those at a location it
-/// names among `locations` — with every other one matched against stored metadata beside
-/// `metadata`, which means the same on a source projecting nothing.
+/// names among `locations` — with every other one matched by the engine against stored
+/// metadata, which means the same on a source projecting nothing.
 fn split_projected(
     metadata: &[MetadataMatch],
     projected: &[MetadataMatch],
@@ -4159,6 +4195,7 @@ fn split_projected(
 ) -> MetadataAsked {
     let mut asked = MetadataAsked {
         stored: metadata.to_vec(),
+        projected_stored: Vec::new(),
         projected: Vec::new(),
     };
     for wanted in projected {
@@ -4167,8 +4204,8 @@ fn split_projected(
             .any(|(key, path)| key == wanted.key() && path.as_slice() == wanted.path())
         {
             asked.projected.push(wanted.clone());
-        } else if !asked.stored.contains(wanted) {
-            asked.stored.push(wanted.clone());
+        } else {
+            asked.projected_stored.push(wanted.clone());
         }
     }
     asked
@@ -4233,6 +4270,10 @@ fn shape_tasks(
             local.metadata = metadata.to_vec();
             outcomes.record(Predicate::Metadata, Outcome::AppliedLocally);
         }
+    }
+    if !asked.projected_stored.is_empty() {
+        local.projected.clone_from(&asked.projected_stored);
+        outcomes.record(Predicate::Projected, Outcome::AppliedLocally);
     }
     if !asked.projected.is_empty() {
         // Only ever a location the source names among its projections, which it applies.
@@ -4520,6 +4561,7 @@ async fn fetch_tasks(
     start: &Resume,
     budget: u32,
     calls: &AtomicU32,
+    refused: &OnceLock<String>,
 ) -> Result<Fetched<Task>, SourceError> {
     let compensating = shape.local != LocalTasks::default();
     walk(
@@ -4531,6 +4573,12 @@ async fn fetch_tasks(
             calls.fetch_add(1, Ordering::Relaxed);
             let request = PageRequest { cursor, limit };
             let page = source.source().query_tasks(&shape.pushed, &request).await?;
+            // Before anything narrows the page, so a task the narrowing would drop is still
+            // refused: a projected match is defined for a single value alone.
+            if let Some(message) = page.items.iter().find_map(|task| shape.local.refusal(task)) {
+                let _ = refused.set(message.clone());
+                return Err(SourceError::Refused { message });
+            }
             match shape.local.commented_since {
                 None => Ok(page),
                 Some(since) => comment::commented_since(source, &shape.local, page, since).await,

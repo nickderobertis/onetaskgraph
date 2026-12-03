@@ -49,9 +49,41 @@ pub(crate) struct LocalTasks {
     pub metadata: Vec<MetadataMatch>,
     /// The copy origin every kept task records, when the source does not filter by it.
     pub origin: Option<GlobalId>,
+    /// Projected matches at a location the source projects nothing for, held to each task's
+    /// stored metadata as [`metadata`](Self::metadata) is — always the engine's, so
+    /// [`refusal`](Self::refusal) sees every task the source answered.
+    pub projected: Vec<MetadataMatch>,
 }
 
 impl LocalTasks {
+    /// Why `task` refuses a [`projected`](Self::projected) match, naming its location: the
+    /// value stored there is an array or an object, several values where a projected match is
+    /// defined for one. `None` when every such location holds a single value or nothing.
+    pub fn refusal(&self, task: &Task) -> Option<String> {
+        self.projected.iter().find_map(|wanted| {
+            let mut held = task.metadata.get(wanted.key());
+            for segment in wanted.path() {
+                held = held
+                    .and_then(Value::as_object)
+                    .and_then(|object| object.get(segment));
+            }
+            let several = match held {
+                Some(Value::Array(_)) => "an array",
+                Some(Value::Object(_)) => "an object",
+                _ => return None,
+            };
+            let location: Vec<&str> = std::iter::once(wanted.key())
+                .chain(wanted.path().iter().map(String::as_str))
+                .collect();
+            Some(format!(
+                "task {} holds {several} at metadata location {}, and a projected match is \
+                 defined for a single value",
+                task.id,
+                location.join("/")
+            ))
+        })
+    }
+
     /// Whether `task` survives every predicate left to the engine.
     pub fn keeps(&self, task: &Task) -> bool {
         if let Some(filter) = &self.labels
@@ -75,6 +107,7 @@ impl LocalTasks {
         if !self
             .metadata
             .iter()
+            .chain(&self.projected)
             .all(|wanted| wanted.holds(&task.metadata))
         {
             return false;

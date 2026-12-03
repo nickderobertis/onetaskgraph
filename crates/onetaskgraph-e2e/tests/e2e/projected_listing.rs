@@ -6,7 +6,8 @@
 //! drops one holding another value and one holding none, each kept task carrying the `projected`
 //! member — empty, since the folder projects nothing — that a listing asked for no projected
 //! field leaves out. `task comments --since --projected` answers the comments on those tasks
-//! alone, and each commented task once under `tasks`, as the listing read it.
+//! alone, and each commented task once under `tasks`, as the listing read it. A match naming a
+//! location whose stored value is an array or an object is refused by both, naming it.
 
 use std::path::PathBuf;
 
@@ -172,4 +173,85 @@ fn comments_since_narrowed_by_a_projected_location_answers_each_commented_task_o
         ["folder:A", "folder:B", "folder:C"],
         "{every:#}"
     );
+}
+
+/// A folder of Markdown whose task `E` stores an array at `orchestrator.follow-up/hosts` and an
+/// object at `orchestrator.follow-up/owner`, beside `F` storing single strings at both.
+fn several_values() -> Sandbox {
+    let sandbox = Sandbox::new();
+    let root = sandbox.subdirectory("folder");
+    std::fs::create_dir_all(root.join("tasks")).expect("the task folder");
+    for (id, metadata) in [
+        (
+            "E",
+            "metadata:\n  orchestrator.follow-up:\n    hosts: [lima-hp, shulgin]\n    \
+             owner:\n      host: lima-hp\n",
+        ),
+        (
+            "F",
+            "metadata:\n  orchestrator.follow-up:\n    hosts: lima-hp\n    owner: lima-hp\n",
+        ),
+    ] {
+        std::fs::write(
+            root.join("tasks").join(format!("{id}.md")),
+            format!("---\ntitle: Task {id}\nstatus: todo\n{metadata}---\nBody.\n"),
+        )
+        .expect("a task");
+    }
+    sandbox.project_document(&document(&json!({
+        "folder": {"plugin": "local-md", "config": {"root": root}},
+    })));
+    sandbox
+}
+
+#[test]
+fn a_projected_match_on_an_array_or_an_object_is_refused_naming_its_location() {
+    let sandbox = several_values();
+    comment(&sandbox, "folder:E", "A question.\n");
+    comment(&sandbox, "folder:F", "Another question.\n");
+    for (location, several) in [
+        ("orchestrator.follow-up/hosts", "an array"),
+        ("orchestrator.follow-up/owner", "an object"),
+    ] {
+        let narrowing = format!("{location}=lima-hp");
+        for verb in [
+            vec!["task", "list", "--source", "folder"],
+            vec![
+                "task",
+                "comments",
+                "folder",
+                "--since",
+                "2000-01-01T00:00:00Z",
+            ],
+        ] {
+            let mut arguments = vec!["--json"];
+            arguments.extend(&verb);
+            arguments.extend(["--projected", narrowing.as_str()]);
+            let output = sandbox
+                .command()
+                .args(&arguments)
+                .assert()
+                .get_output()
+                .clone();
+            let said = stderr(&output);
+            assert_ne!(
+                output.status.code(),
+                Some(0),
+                "`onetaskgraph {}` answered:\n{}",
+                arguments.join(" "),
+                stdout(&output)
+            );
+            assert!(
+                said.contains(location) && said.contains(several),
+                "`onetaskgraph {}` must name {location} as {several}:\n{said}",
+                arguments.join(" ")
+            );
+            assert!(
+                !stdout(&output).contains("\"items\"") && !stdout(&output).contains("\"tasks\""),
+                "`onetaskgraph {}` printed a listing:\n{}",
+                arguments.join(" "),
+                stdout(&output)
+            );
+        }
+    }
 }

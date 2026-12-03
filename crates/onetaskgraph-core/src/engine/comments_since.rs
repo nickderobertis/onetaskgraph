@@ -122,7 +122,9 @@ impl Engine {
     ///
     /// [`EngineError::UnknownSource`] for a source nothing configures,
     /// [`EngineError::ItemOutsideSource`] for an `items` entry of another source,
-    /// [`EngineError::NoComments`] for a source whose tasks have none, and
+    /// [`EngineError::NoComments`] for a source whose tasks have none,
+    /// [`EngineError::ProjectedSeveral`] for a projected match naming a location a task stores
+    /// an array or an object at, on a source projecting nothing there, and
     /// [`EngineError::SourceRefused`] carrying the source's failure when it could not be read.
     pub async fn comments_since(
         &self,
