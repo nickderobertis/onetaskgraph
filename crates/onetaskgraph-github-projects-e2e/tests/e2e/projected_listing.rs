@@ -64,6 +64,11 @@ impl Board {
     /// which projects `host` onto `Host` and `owning_runs` onto `Owning runs` — and then each
     /// field a person edited set by hand.
     fn new() -> Self {
+        Self::build(false)
+    }
+
+    /// [`Self::new`], with the source's local cache on when `cache` says so.
+    fn build(cache: bool) -> Self {
         let sandbox = Sandbox::new();
         let items = TICKETS.iter().map(|id| ticket(id, *id == "F-5")).collect();
         let (mut config, board) = github_projects_with_items(&sandbox, items);
@@ -75,7 +80,8 @@ impl Board {
         ]);
         sandbox.project_document(
             &serde_json::to_string_pretty(&json!({
-                "sources": {"board": {"plugin": "github-projects", "config": config}},
+                "sources": {"board": {"plugin": "github-projects", "config": config,
+                                      "cache": {"enabled": cache}}},
             }))
             .expect("a document"),
         );
@@ -702,5 +708,74 @@ fn a_projected_listing_in_the_process_that_wrote_a_field_answers_what_it_wrote()
         listed_by(&runtime, &board.engine()),
         ["F-1", "F-4", "F-5"],
         "another process answers what the board reads"
+    );
+}
+
+/// A board draft on the same board, its `Host` field set by hand.
+fn draft(id: &str) -> Value {
+    json!({"item":format!("ITEM-{id}"),"id":id,"type":"DraftIssue","title":format!("Draft {id}"),
+        "body":"a draft","state":"OPEN","reason":null,"parent":null,"repo":null,
+        "status":"Todo","origin":"","labels":[]})
+}
+
+#[test]
+fn a_cached_board_walked_page_by_page_answers_its_drafts_and_a_value_holding_a_line_break() {
+    let board = Board::build(true);
+    board.board.add_items(vec![draft("DR-1"), draft("DR-2")]);
+    board.board.set_text_of("DR-1", "Host", Some(HOST));
+    board.board.set_text_of("DR-2", "Host", Some(OTHER));
+
+    // Every page of the listing, one item a page: the field's two filtered reads are made once
+    // for the command and every later page answered from them.
+    let (listed, served) = board.run(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        NARROWING,
+        "--all",
+        "--limit",
+        "1",
+        "--json",
+    ]);
+    let items = listed["items"].as_array().expect("items");
+    let mut kept = ids(items, "id");
+    kept.sort();
+    assert_eq!(kept, ["DR-1", "F-1", "F-4", "F-5"], "{listed:#}");
+    for item in items {
+        let id = item["id"].as_str().unwrap().strip_prefix("board:").unwrap();
+        assert_eq!(item["projected"], board.projected(id), "{item:#}");
+    }
+    let filtered = served
+        .iter()
+        .filter(|(query, _)| query == graphql::FIELD_ITEMS)
+        .count();
+    assert_eq!(filtered, 2, "{served:#?}");
+
+    // A value holding a line break, which the board's filter cannot spell either, is answered
+    // from the whole board and confirmed exactly.
+    let broken = "lima-hp\nshulgin";
+    board.board.set_text_of("F-3", "Host", Some(broken));
+    let narrowing = format!("orchestrator.follow-up/host={broken}");
+    let (listed, served) = board.run(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        &narrowing,
+        "--json",
+    ]);
+    assert_eq!(
+        ids(listed["items"].as_array().expect("items"), "id"),
+        ["F-3"],
+        "{listed:#}"
+    );
+    assert!(
+        served
+            .iter()
+            .all(|(query, _)| query != graphql::FIELD_ITEMS),
+        "{served:#?}"
     );
 }
