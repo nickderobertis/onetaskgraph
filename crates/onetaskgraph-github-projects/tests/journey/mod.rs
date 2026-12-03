@@ -4003,11 +4003,59 @@ async fn drive_every_declared_capability(
     .await
 }
 
-/// How many times, a second apart, the change-kind leg asks for a task's token before it holds
-/// the answer it has: GitHub stamps a change's `updatedAt` by its own clock, which neither this
-/// machine's clock nor the moment the write returned bound to the second, so a read made just
-/// past [`Endpoints::settle`] by this machine's clock can still fall inside the plugin's margin.
-const TOKEN_READS: u32 = 30;
+/// A poll's schedule: it asks once, then sleeps `first`, then twice the sleep before up to
+/// `longest`, and stops asking once its sleeps reach `bound` — the last sleep shortened to
+/// end exactly there, so the wait's whole length is `bound` whatever the cadence.
+///
+/// **Why the live lane backs off rather than asking at a fixed second or two:** every ask
+/// of a live wait is a read GitHub charges the session's GraphQL points for, and a wait that
+/// runs long is a wait GitHub is slow on, which is when a fixed cadence spends most. Asking
+/// every second or two, the board copy's settle and the token reads of the change-kind leg
+/// took two slow sessions to 337 and 387 points against the 304 `github-live-session-points`
+/// allows, every point over it one of those asks, for no answer a slower cadence misses: each
+/// wait keeps its bound, and an answer that has arrived is only seen a few seconds later.
+#[derive(Clone, Copy, Debug)]
+pub struct PollBackoff {
+    pub first: std::time::Duration,
+    pub longest: std::time::Duration,
+    pub bound: std::time::Duration,
+}
+
+impl PollBackoff {
+    /// Every sleep between two asks, in order: the most asks the wait makes is one more.
+    pub fn sleeps(self) -> Vec<std::time::Duration> {
+        let mut sleeps: Vec<std::time::Duration> = Vec::new();
+        let mut elapsed = std::time::Duration::ZERO;
+        while elapsed < self.bound {
+            let sleep = sleeps
+                .last()
+                .map_or(self.first, |previous| (*previous * 2).min(self.longest))
+                .min(self.bound - elapsed);
+            sleeps.push(sleep);
+            elapsed += sleep;
+        }
+        sleeps
+    }
+}
+
+/// How the change-kind leg asks for a token the plugin still withholds: GitHub stamps a
+/// change's `updatedAt` by its own clock, which neither this machine's clock nor the moment the
+/// write returned bound to the second, so a read made just past [`Endpoints::settle`] by this
+/// machine's clock can still fall inside the plugin's margin. Thirty seconds, as when it asked
+/// every second, in six asks at most rather than thirty.
+pub const TOKEN_POLL: PollBackoff = PollBackoff {
+    first: std::time::Duration::from_secs(2),
+    longest: std::time::Duration::from_secs(8),
+    bound: std::time::Duration::from_secs(30),
+};
+
+/// How long the change-kind leg asks again for a token that has not moved off the one before
+/// the change, and how often: ten seconds, in four settled reads at most rather than ten.
+pub const MOVED_POLL: PollBackoff = PollBackoff {
+    first: std::time::Duration::from_secs(2),
+    longest: std::time::Duration::from_secs(4),
+    bound: std::time::Duration::from_secs(10),
+};
 
 /// Which kind of item a token is read of: which of the plugin's own reads by id answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4101,17 +4149,19 @@ async fn settled_token_of(
     item: &NativeId,
     when: &str,
 ) -> Result<String, String> {
-    for read in 0..TOKEN_READS {
-        if read > 0 {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
+    if let Some(token) = token_now(reader, item, when).await? {
+        return Ok(token);
+    }
+    for sleep in TOKEN_POLL.sleeps() {
+        tokio::time::sleep(sleep).await;
         if let Some(token) = token_now(reader, item, when).await? {
             return Ok(token);
         }
     }
     Err(format!(
-        "GitHub gave the {} no change token {when}, though the leg waited {TOKEN_READS} seconds past the plugin's settling margin; the plugin withholds a token only while the item's last change is within change_token::SETTLED of the read",
-        reader.kind
+        "GitHub gave the {} no change token {when}, though the leg waited {} seconds past the plugin's settling margin; the plugin withholds a token only while the item's last change is within change_token::SETTLED of the read",
+        reader.kind,
+        TOKEN_POLL.bound.as_secs()
     ))
 }
 
@@ -4133,11 +4183,11 @@ async fn moved(
     tokio::time::sleep(endpoints().settle).await;
     let when = format!("after {kind}");
     let mut after = settled_token_of(reader, item, &when).await?;
-    for _ in 1..10 {
+    for sleep in MOVED_POLL.sleeps() {
         if after != before {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        tokio::time::sleep(sleep).await;
         after = settled_token_of(reader, item, &when).await?;
     }
     ensure!(

@@ -1,6 +1,6 @@
 //! This session's own board, and the namespace that holds the lane to it; why each session
 //! has one is [`onetaskgraph_github_live::RUN_BOARD_PREFIX`]'s to say.
-use super::{github_pause, graphql_variables};
+use super::{PollBackoff, github_pause, graphql_variables};
 use onetaskgraph_github_live::{
     COPY_BOARD_DOCUMENT, DELETE_BOARD_DOCUMENT, TEMPLATE_DOCUMENT, TEMPLATE_ITEMS_DOCUMENT,
     run_board_stamp,
@@ -11,11 +11,17 @@ use std::sync::Mutex;
 /// The item count of a board, by number.
 const BOARD_ITEMS_DOCUMENT: &str = "query LiveRunBoardItems($owner:String!,$number:Int!){repositoryOwner(login:$owner){... on ProjectV2Owner{projectV2(number:$number){id items(first:1){totalCount}}}}}";
 
-/// How many times the copy's item count is read before the copy is refused as incomplete.
-/// GitHub copies a board's draft items after it answers the mutation; this bounds the wait.
-/// Two minutes, because a real copy has taken 36 seconds to reach 59 of its 60 drafts and was
-/// still one short 24 seconds later, inside the [`LISTING_LAG`] a listing is known to run behind.
-const COPY_READS: u32 = 60;
+/// How the copy's item count is read before the copy is refused as incomplete. GitHub copies a
+/// board's draft items after it answers the mutation; this bounds the wait. Two minutes,
+/// because a real copy has taken 36 seconds to reach 59 of its 60 drafts and was still one
+/// short 24 seconds later, inside the [`LISTING_LAG`] a listing is known to run behind. It
+/// backs off to every eight seconds, 18 reads at most where reading every two spent 60, for
+/// the reason [`PollBackoff`] states.
+pub const COPY_SETTLE_POLL: PollBackoff = PollBackoff {
+    first: std::time::Duration::from_secs(2),
+    longest: std::time::Duration::from_secs(8),
+    bound: std::time::Duration::from_secs(120),
+};
 
 /// A board this session copied for itself.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -365,9 +371,10 @@ async fn settle(
 ) -> Result<(), Unsettled> {
     let number = board.number;
     let mut counts = Vec::new();
-    for read in 0..COPY_READS {
+    let sleeps = COPY_SETTLE_POLL.sleeps();
+    for read in 0..=sleeps.len() {
         if read > 0 {
-            github_pause(std::time::Duration::from_secs(2)).await;
+            github_pause(sleeps[read - 1]).await;
         }
         let answer = send(
             BOARD_ITEMS_DOCUMENT,
@@ -387,8 +394,10 @@ async fn settle(
     let last = counts.last().copied().flatten();
     Err(Unsettled {
         said: format!(
-            "the live board copy #{number} did not settle across {COPY_READS} reads 2s apart \
-             (observed item counts {counts:?}); template holds {expected} draft items"
+            "the live board copy #{number} did not settle across {} reads in {}s \
+             (observed item counts {counts:?}); template holds {expected} draft items",
+            counts.len(),
+            COPY_SETTLE_POLL.bound.as_secs()
         ),
         short: last.is_some_and(|last| last > 0 && last < expected)
             && counts.iter().rev().nth(1) == Some(&last),

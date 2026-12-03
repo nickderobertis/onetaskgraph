@@ -12328,6 +12328,32 @@ fn the_live_fixture_wait_asks_every_two_seconds_then_backs_off_to_its_ten_minute
     assert!(sleeps.iter().all(|sleep| *sleep <= Duration::from_secs(30)));
 }
 
+/// The live lane's three polls that a slow GitHub stretches: each keeps the bound it had when
+/// it asked at a fixed second or two, and asks at most half as often, because every ask is
+/// a read the session's `github-live-session-points` budget is charged for.
+#[test]
+fn the_live_polls_back_off_within_the_bounds_they_had() {
+    for (poll, bound, most_asks, was) in [
+        (journey::run_board::COPY_SETTLE_POLL, 120, 18, 60),
+        (journey::TOKEN_POLL, 30, 6, 30),
+        (journey::MOVED_POLL, 10, 4, 10),
+    ] {
+        let sleeps = poll.sleeps();
+        assert_eq!(sleeps.iter().sum::<Duration>(), Duration::from_secs(bound));
+        assert_eq!(
+            sleeps.len() + 1,
+            most_asks,
+            "{poll:?} asks at most this often"
+        );
+        assert!(
+            most_asks * 2 <= was,
+            "{poll:?} asks at most half as often as it did"
+        );
+        assert_eq!(sleeps[0], Duration::from_secs(2));
+        assert!(sleeps.iter().all(|sleep| *sleep <= poll.longest));
+    }
+}
+
 #[test]
 fn the_shipped_pacing_defaults_are_githubs_published_limits() {
     // What GitHub publishes is `CONTENT_CREATION_PER_MINUTE`, and that is pinned and
