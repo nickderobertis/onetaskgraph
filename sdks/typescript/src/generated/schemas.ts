@@ -27245,11 +27245,19 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "items": {
               "$ref": "#/$defs/Uncovered"
             }
+          },
+          "kinds": {
+            "description": "How it reached each record kind — task, project, document — one entry per kind.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/SweepKindCoverage"
+            }
           }
         },
         "required": [
           "complete",
-          "uncovered"
+          "uncovered",
+          "kinds"
         ]
       },
       "Uncovered": {
@@ -27269,6 +27277,79 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "A spelling the policy matches and a backend's index does not.",
             "type": "string",
             "const": "normalized-spellings"
+          },
+          {
+            "description": "The projects of a source that holds them and cannot search them.",
+            "type": "string",
+            "const": "projects"
+          },
+          {
+            "description": "The documents of a source that holds them and cannot search them.",
+            "type": "string",
+            "const": "documents"
+          }
+        ]
+      },
+      "SweepKindCoverage": {
+        "description": "How a sweep reached the records of one kind: `{\"kind\": …, \"reach\": …}`.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "description": "The kind of record.",
+            "$ref": "#/$defs/SweepKind"
+          },
+          "reach": {
+            "description": "How the sweep reached it.",
+            "$ref": "#/$defs/SweepReach"
+          }
+        },
+        "required": [
+          "kind",
+          "reach"
+        ]
+      },
+      "SweepKind": {
+        "description": "What kind of record a sweep entry is about.\n\nNon-exhaustive: a kind of record a source comes to store is a kind a sweep comes to read.",
+        "oneOf": [
+          {
+            "description": "A task, with its comments.",
+            "type": "string",
+            "const": "task"
+          },
+          {
+            "description": "A project.",
+            "type": "string",
+            "const": "project"
+          },
+          {
+            "description": "A document.",
+            "type": "string",
+            "const": "document"
+          }
+        ]
+      },
+      "SweepReach": {
+        "description": "How a sweep reached the records of one kind.",
+        "oneOf": [
+          {
+            "description": "Every record of the kind was enumerated.",
+            "type": "string",
+            "const": "read"
+          },
+          {
+            "description": "Reached only by the term searches a sweep without `--complete` makes.",
+            "type": "string",
+            "const": "searched"
+          },
+          {
+            "description": "The source declares it holds none of the kind, so there is nothing to reach; never\nwhat makes coverage incomplete.",
+            "type": "string",
+            "const": "unsupported"
+          },
+          {
+            "description": "The source holds the kind, and the sweep could neither read nor search it: the kind is\nnamed in `coverage.uncovered` too.",
+            "type": "string",
+            "const": "uncovered"
           }
         ]
       },
@@ -27301,16 +27382,6 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "kind",
           "outcome",
           "fields"
-        ]
-      },
-      "SweepKind": {
-        "description": "What kind of record a sweep entry is about: a task, the one kind a sweep reads.",
-        "oneOf": [
-          {
-            "description": "A task.",
-            "type": "string",
-            "const": "task"
-          }
         ]
       },
       "ItemOutcome": {
@@ -27353,7 +27424,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "type": "object",
         "properties": {
           "field": {
-            "description": "`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened.",
+            "description": "`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened — a project's or a document's description or body as `content`.",
             "$ref": "#/$defs/Locator"
           }
         },

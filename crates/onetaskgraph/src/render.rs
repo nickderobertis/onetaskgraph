@@ -1349,8 +1349,9 @@ pub fn sanitised(rendered: String, done: &onetaskgraph_core::boundary::Sanitizat
     out
 }
 
-/// What `sources sanitize` did: one line for what it covered and cost, then one per item and
-/// one per field it changed or could not, every record by its screened locator.
+/// What `sources sanitize` did: one line for what it covered and cost, one for how it reached
+/// each record kind, then one per item — naming its kind — and one per field it changed or
+/// could not, every record by its screened locator.
 pub fn sweep(report: &onetaskgraph_core::SweepReport) -> String {
     let mut out = format!(
         "{}: {} — {} source request(s); operations: {} search/list page(s), {} detail batch/comment walk(s), {} rewritten item(s)",
@@ -1366,6 +1367,16 @@ pub fn sweep(report: &onetaskgraph_core::SweepReport) -> String {
         report.requests.detail_operations,
         report.requests.rewrite_operations,
     );
+    out.push_str(&format!(
+        "\nkinds: {}",
+        report
+            .coverage
+            .kinds
+            .iter()
+            .map(|kind| format!("{} {}", kind.kind, kind.reach))
+            .collect::<Vec<_>>()
+            .join(", ")
+    ));
     if !report.coverage.complete {
         out.push_str(&format!(
             "\nnot covered: {}",
@@ -1379,7 +1390,7 @@ pub fn sweep(report: &onetaskgraph_core::SweepReport) -> String {
         ));
     }
     for item in &report.items {
-        out.push_str(&format!("\n{} {}", item.id, item.outcome));
+        out.push_str(&format!("\n{} {} {}", item.id, item.kind, item.outcome));
         for field in &item.fields {
             out.push_str(&match &field.outcome {
                 onetaskgraph_core::FieldOutcome::Rewritten => {

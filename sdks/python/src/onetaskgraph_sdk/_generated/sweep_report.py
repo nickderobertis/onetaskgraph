@@ -55,10 +55,21 @@ class Uncovered(StrEnum):
     UncoveredMetadata = "metadata"
     UncoveredComments = "comments"
     UncoveredNormalizedSpellings = "normalized-spellings"
+    UncoveredProjects = "projects"
+    UncoveredDocuments = "documents"
 
 
 class SweepKind(StrEnum):
     SweepKindTask = "task"
+    SweepKindProject = "project"
+    SweepKindDocument = "document"
+
+
+class SweepReach(StrEnum):
+    SweepReachRead = "read"
+    SweepReachSearched = "searched"
+    SweepReachUnsupported = "unsupported"
+    SweepReachUncovered = "uncovered"
 
 
 class ItemOutcome(StrEnum):
@@ -86,16 +97,16 @@ class Locator(RootModel[str | Locator1]):
     ]
 
 
-class SweepCoverage(BaseModel):
-    complete: Annotated[bool, Field(description="Whether it covered every class.")]
-    uncovered: Annotated[list[Uncovered], Field(description="Each class it did not cover.")]
+class SweepKindCoverage(BaseModel):
+    kind: Annotated[SweepKind, Field(description="The kind of record.")]
+    reach: Annotated[SweepReach, Field(description="How the sweep reached it.")]
 
 
 class SweepFieldRewritten(BaseModel):
     field: Annotated[
         Locator,
         Field(
-            description="`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened."
+            description="`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened — a project's or a document's description or body as `content`."
         ),
     ]
     outcome: Literal["rewritten"]
@@ -105,7 +116,7 @@ class SweepFieldWouldRewrite(BaseModel):
     field: Annotated[
         Locator,
         Field(
-            description="`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened."
+            description="`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened — a project's or a document's description or body as `content`."
         ),
     ]
     outcome: Literal["would-rewrite"]
@@ -115,7 +126,7 @@ class SweepFieldUnfixable(BaseModel):
     field: Annotated[
         Locator,
         Field(
-            description="`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened."
+            description="`content`, `title`, `label`, `repositories`, `metadata:<key>` or `comment:<id>`, its\nkey or id as screened — a project's or a document's description or body as `content`."
         ),
     ]
     why: Annotated[str, Field(description="Why, in neutral words.")]
@@ -126,6 +137,17 @@ class SweepField(RootModel[SweepFieldRewritten | SweepFieldWouldRewrite | SweepF
     root: Annotated[
         SweepFieldRewritten | SweepFieldWouldRewrite | SweepFieldUnfixable,
         Field(description="What a sweep did with one field of an item."),
+    ]
+
+
+class SweepCoverage(BaseModel):
+    complete: Annotated[bool, Field(description="Whether it covered every class.")]
+    uncovered: Annotated[list[Uncovered], Field(description="Each class it did not cover.")]
+    kinds: Annotated[
+        list[SweepKindCoverage],
+        Field(
+            description="How it reached each record kind — task, project, document — one entry per kind."
+        ),
     ]
 
 

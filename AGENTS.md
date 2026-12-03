@@ -1712,8 +1712,13 @@ HTTP requests. The page bound is on engine-held work: provider-owned per-command
 caches may retain records until command end; releasing them per page needs its own source
 seam and request-budget verification. GitHub may prefetch its HTTP pages before returning
 the first caller page; the ordering guarantee is over the engine's source-API pages.
-Sweep coverage includes tasks and their comments; it does not enumerate projects or
-documents, whose ordinary screened writes still sanitise them.
+Sweep coverage is every record kind a source stores — tasks with their comments, projects and
+documents — and `coverage.kinds` says how each was reached (`read`, `searched`, `unsupported`
+where the source holds none, `uncovered`). A project or document is rewritten only while a read
+just before its write finds it as the sweep read it; otherwise it is a `conflict`. On a GitHub
+board a project or document search reuses the task search's pages for the same term, and a
+whole listing reuses the board walk the complete task listing already made, so neither budget
+moves.
 
 - **No production dependency on onevcs.** The command adapter speaks onevcs's versioned
   boundary schema, pinned at `engine/boundary/onevcs-boundary-schema-v4.json`; the release the

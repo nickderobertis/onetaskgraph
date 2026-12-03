@@ -1498,36 +1498,13 @@ impl Exposure {
     }
 
     /// Name a fixed metadata entry by the same layout `of_task` constructs.
-    pub(super) fn task_fixed_field(task: &Task, mut index: usize) -> ChangedField {
-        let labels = task
-            .labels
-            .iter()
-            .filter(|label| label.id.as_str() != label.name)
-            .count();
-        if index < labels {
-            return ChangedField::Label;
-        }
-        index -= labels;
-        if index < task.repositories.len() {
-            return ChangedField::Repositories;
-        }
-        index -= task.repositories.len();
-        for (key, value) in &task.metadata {
-            let count = Self::of_record(
-                "",
-                None,
-                &[],
-                &BTreeMap::from([(key.clone(), value.clone())]),
-                &[],
-            )
-            .fixed
-            .metadata
-            .len();
-            if index < count {
-                return ChangedField::Metadata(key.clone());
-            }
-            index -= count;
-        }
+    pub(super) fn task_fixed_field(task: &Task, index: usize) -> ChangedField {
+        let mut index =
+            match Self::record_fixed_field(&task.labels, &task.repositories, &task.metadata, index)
+            {
+                Ok(field) => return field,
+                Err(past) => past,
+            };
         match index {
             0 => ChangedField::Status,
             1 => ChangedField::Priority,
@@ -1553,6 +1530,60 @@ impl Exposure {
                 ChangedField::Id
             }
         }
+    }
+
+    /// Name a fixed metadata entry among those [`Self::of_record`] lays out — each label id
+    /// that is not its name, each repository, then each metadata key with its numbers — or
+    /// the index past them, for the fields a kind of record lays out after them.
+    pub(super) fn record_fixed_field(
+        labels: &[Label],
+        repositories: &[Repository],
+        metadata: &BTreeMap<String, Value>,
+        mut index: usize,
+    ) -> Result<ChangedField, usize> {
+        let labels = labels
+            .iter()
+            .filter(|label| label.id.as_str() != label.name)
+            .count();
+        if index < labels {
+            return Ok(ChangedField::Label);
+        }
+        index -= labels;
+        if index < repositories.len() {
+            return Ok(ChangedField::Repositories);
+        }
+        index -= repositories.len();
+        for (key, value) in metadata {
+            let count = Self::of_record(
+                "",
+                None,
+                &[],
+                &BTreeMap::from([(key.clone(), value.clone())]),
+                &[],
+            )
+            .fixed
+            .metadata
+            .len();
+            if index < count {
+                return Ok(ChangedField::Metadata(key.clone()));
+            }
+            index -= count;
+        }
+        Err(index)
+    }
+
+    /// Each forward edge a stored record holds: both ends fixed, and each a locator a
+    /// diagnostic of it would print.
+    pub(super) fn edges(mut self, edges: &[onetaskgraph_plugin_api::DependencyEdge]) -> Self {
+        for edge in edges {
+            self.fixed
+                .metadata
+                .extend([edge.from.id().to_owned(), edge.to.id().to_owned()]);
+            self = self
+                .locate(LocatorKind::Item, edge.from.id())
+                .locate(LocatorKind::Item, edge.to.id());
+        }
+        self
     }
 
     /// Everything a project carries that a reader of it would read.
@@ -3025,16 +3056,7 @@ impl StoredTask {
                 None => break,
             }
         }
-        let mut exposure = Exposure::of_task(task);
-        for edge in &depends_on {
-            exposure
-                .fixed
-                .metadata
-                .extend([edge.from.id().to_owned(), edge.to.id().to_owned()]);
-            exposure = exposure
-                .locate(LocatorKind::Item, edge.from.id())
-                .locate(LocatorKind::Item, edge.to.id());
-        }
+        let mut exposure = Exposure::of_task(task).edges(&depends_on);
         for comment in comments {
             exposure = exposure
                 .and(Exposure::text(comment.body.clone()))
@@ -3220,6 +3242,27 @@ pub(super) fn stored_field(
     surface: SanitizeSurface,
     index: usize,
 ) -> Option<ChangedField> {
+    record_field(
+        task.content.as_deref(),
+        task.labels.len(),
+        &task.metadata,
+        comments,
+        surface,
+        index,
+    )
+}
+
+/// [`stored_field`] over any stored record laid out as [`Exposure::of_record`] lays one out:
+/// its `content`, its `labels` many label names and its `metadata`, with a task's `comments`
+/// after its content — none for a project or a document.
+pub(super) fn record_field(
+    content: Option<&str>,
+    labels: usize,
+    metadata: &BTreeMap<String, Value>,
+    comments: &[Comment],
+    surface: SanitizeSurface,
+    index: usize,
+) -> Option<ChangedField> {
     fn strings(value: &Value, paths: bool) -> usize {
         match value {
             Value::String(text) => usize::from(!paths || text.contains('/') || text.contains('\\')),
@@ -3229,7 +3272,7 @@ pub(super) fn stored_field(
         }
     }
     let by_key = |mut index: usize, paths: bool| {
-        for (key, value) in &task.metadata {
+        for (key, value) in metadata {
             let count = strings(value, paths);
             if index < count {
                 return Some(ChangedField::Metadata(key.clone()));
@@ -3240,7 +3283,7 @@ pub(super) fn stored_field(
     };
     match surface {
         SanitizeSurface::Text => {
-            let offset = usize::from(task.content.is_some());
+            let offset = usize::from(content.is_some());
             if index < offset {
                 Some(ChangedField::Content)
             } else {
@@ -3251,8 +3294,8 @@ pub(super) fn stored_field(
         }
         SanitizeSurface::Metadata => match index {
             0 => Some(ChangedField::Title),
-            index if index <= task.labels.len() => Some(ChangedField::Label),
-            index => by_key(index - 1 - task.labels.len(), false),
+            index if index <= labels => Some(ChangedField::Label),
+            index => by_key(index - 1 - labels, false),
         },
         SanitizeSurface::Path => by_key(index, true),
         SanitizeSurface::Locators => None,

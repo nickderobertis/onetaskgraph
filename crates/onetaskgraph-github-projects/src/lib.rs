@@ -5076,6 +5076,16 @@ pub struct GitHubProjectsSource {
     /// page by its position (`SearchPosition::offset`), which an entry removed would move.
     search_rows: Mutex<SearchRows>,
     search_next: Mutex<BTreeMap<String, Option<String>>>,
+    /// The projects and documents an unfiltered board listing with comments
+    /// ([`TaskSource::query_task_details`]) passed over while walking the board's own items
+    /// for its tasks, held on the terms [`Self::narrowed_cache`] is.
+    ///
+    /// A walk of every page from the first is a read of every item of the board, so an
+    /// unfiltered project or unscoped document listing in the same command is answered from
+    /// it rather than walking the board, or its issue search, a second time — which is what
+    /// lets `sources sanitize --complete` cover every record kind for the requests its task
+    /// listing already sends.
+    walked: Mutex<Option<Walked>>,
     /// Records already resolved in this command, reused by writes and for comment identity.
     /// Explicit item reads still reach GitHub. Nothing is persisted, and
     /// [`TaskSource::end_command`] drops every record, so a write in the next command reads
@@ -6351,6 +6361,7 @@ impl GitHubProjectsSource {
             children_cache: Mutex::new(BTreeMap::new()),
             search_rows: Mutex::new(BTreeMap::new()),
             search_next: Mutex::new(BTreeMap::new()),
+            walked: Mutex::new(None),
             fields_cache: Mutex::new(None),
             repository_cache: Mutex::new(BTreeMap::new()),
             ledger,
@@ -8115,6 +8126,58 @@ impl GitHubProjectsSource {
         }
     }
 
+    /// [`Self::searched`], each page taken from — and kept in — the record of search pages a
+    /// task search holds (`Self::search_rows`), under the key that search gives a page it
+    /// reads from the start of the connection. So a project or document query carrying the
+    /// very text a task query of this command already searched for — every record kind a
+    /// sweep searches for one term — asks GitHub nothing more.
+    async fn searched_by_pages(&self, also: &str) -> Result<Vec<Resolved>, SourceError> {
+        let search = self.board_search(Some(also));
+        let mut after: Option<String> = None;
+        let mut found = Vec::new();
+        loop {
+            let key = serde_json::to_string(&("page", &search, &after, SEARCH_PAGE_SIZE))
+                .expect("search page key is serializable");
+            let cached = self.search_rows()?.get(&key).cloned();
+            let (rows, next) = match cached {
+                Some(rows) => {
+                    let next = self
+                        .search_next
+                        .lock()
+                        .map_err(|_| SourceError::Unavailable {
+                            message:
+                                "search pagination was left inconsistent; run the command again"
+                                    .into(),
+                        })?
+                        .get(&key)
+                        .cloned()
+                        .flatten();
+                    (rows, next)
+                }
+                None => {
+                    let (rows, next) = self
+                        .search_rows_page(&search, SEARCH_PAGE_SIZE, after.as_deref())
+                        .await?;
+                    self.search_next
+                        .lock()
+                        .map_err(|_| SourceError::Unavailable {
+                            message:
+                                "search pagination was left inconsistent; run the command again"
+                                    .into(),
+                        })?
+                        .insert(key.clone(), next.clone());
+                    self.search_rows()?.insert(key, rows.clone());
+                    (rows, next)
+                }
+            };
+            found.extend(rows.into_iter().flatten());
+            match next {
+                Some(next) => after = Some(next),
+                None => return Ok(found),
+            }
+        }
+    }
+
     /// A bounded task answer; the versioned cursor carries the connection position, how
     /// many rows of the page starting there were already handed out, and the own-write ids
     /// already observed, including across a new source instance.
@@ -8379,7 +8442,7 @@ impl GitHubProjectsSource {
         let found = match cached {
             Some(found) => found,
             None => {
-                let found = self.searched(&also).await?;
+                let found = self.searched_by_pages(&also).await?;
                 self.narrowed_cache()?.insert(key, found.clone());
                 found
             }
@@ -8939,6 +9002,11 @@ impl GitHubProjectsSource {
                 *held = item.clone();
             }
         }
+        if let Some(walked) = self.walked()?.as_mut()
+            && let Some(held) = walked.items.iter_mut().find(|held| held.id == item.id)
+        {
+            *held = item.clone();
+        }
         for (_, found) in self.children_cache()?.values_mut() {
             if let Some(held) = found.iter_mut().find(|held| held.id == item.id) {
                 *held = item.clone();
@@ -8978,7 +9046,33 @@ impl GitHubProjectsSource {
         for (_, found) in self.children_cache()?.values_mut() {
             found.retain(|item| item.id != *id);
         }
+        if let Some(walked) = self.walked()?.as_mut() {
+            walked.items.retain(|item| item.id != *id);
+        }
         Ok(())
+    }
+
+    /// What an unfiltered board listing with comments has walked of the board, or the refusal
+    /// a poisoned lock is.
+    fn walked(&self) -> Result<std::sync::MutexGuard<'_, Option<Walked>>, SourceError> {
+        self.walked.lock().map_err(|_| SourceError::Unavailable {
+            message: "this source's view of the board it walked was left inconsistent by an \
+                      earlier failure; next: run the command again"
+                .into(),
+        })
+    }
+
+    /// Every item of the board an unfiltered board listing with comments walked from its first
+    /// page to its last in this command, completed with what this process created since — or
+    /// `None` when no such walk finished.
+    fn walked_whole(&self) -> Result<Option<Vec<Resolved>>, SourceError> {
+        let walked = self.walked()?.clone();
+        match walked {
+            Some(walked) if walked.complete => self
+                .completed_with_written(walked.items, |_| true)
+                .map(Some),
+            _ => Ok(None),
+        }
     }
 
     /// This process's own record of each page of a narrowed search's own read, row for row, or
@@ -14495,6 +14589,16 @@ impl Board {
 /// `GitHubProjectsSource::search_rows`.
 type SearchRows = BTreeMap<String, Vec<Option<Resolved>>>;
 
+/// What an unfiltered board listing with comments has walked of the board so far: every
+/// project and document it passed over, the cursor its next page continues from, and whether
+/// it reached the last page. See `GitHubProjectsSource::walked`.
+#[derive(Clone, Default)]
+struct Walked {
+    items: Vec<Resolved>,
+    after: Option<String>,
+    complete: bool,
+}
+
 /// One board item, resolved into everything this source reports about it.
 ///
 /// Serializable because it is what [`TaskSource::write_context`] hands the store's cache and
@@ -16076,6 +16180,11 @@ impl TaskSource for GitHubProjectsSource {
                 message: "GitHub project was not found or is not visible to the token".into(),
             })?;
         let mut items = Vec::new();
+        // An unfiltered walk reads every item of the board: the projects and documents it
+        // passes over are kept, so a listing of either kind later in the command reads none
+        // of the board again. See `Self::walked`.
+        let walking = *query == TaskQuery::default();
+        let mut passed = Vec::new();
         for node in optional_nodes(Some(connection), "board items")?
             .into_iter()
             .flatten()
@@ -16084,6 +16193,14 @@ impl TaskSource for GitHubProjectsSource {
                 continue;
             };
             if item.kind != BoardKind::Work(ItemKind::Task) {
+                if walking
+                    && matches!(
+                        item.kind,
+                        BoardKind::Work(ItemKind::Project) | BoardKind::Document
+                    )
+                {
+                    passed.push(item);
+                }
                 continue;
             }
             let task = item.task()?;
@@ -16105,6 +16222,26 @@ impl TaskSource for GitHubProjectsSource {
         if let Some(next) = &next {
             validate_cursor_progress(after, &next.0)?;
         }
+        if walking {
+            let mut walked = self.walked()?;
+            let continued = match (after, walked.take()) {
+                (None, _) => Some(Walked::default()),
+                (Some(after), Some(held))
+                    if !held.complete && held.after.as_deref() == Some(after) =>
+                {
+                    Some(held)
+                }
+                // A page that does not continue the walk held breaks it: what it holds is
+                // no longer every item of the board.
+                _ => None,
+            };
+            *walked = continued.map(|mut held| {
+                held.items.extend(passed);
+                held.after = next.as_ref().map(|next| next.0.clone());
+                held.complete = next.is_none();
+                held
+            });
+        }
         Ok(Page { items, next })
     }
 
@@ -16119,10 +16256,18 @@ impl TaskSource for GitHubProjectsSource {
         // never by walking the board's own item connection: what tells a project from a
         // task is the `parent` each issue carries, which costs nothing to read. A query
         // carrying a text asks that search for the text too, so it reads the issues that
-        // hold it rather than every issue of the board.
+        // hold it rather than every issue of the board. One carrying none, after a walk of the
+        // board's own items this command already finished, is answered from that walk's
+        // issues — the search's own answer, a draft being no issue — and reads nothing more.
         let held = match self.text_searched(query.text.as_ref()).await? {
             Some(searched) => searched,
-            None => self.board_issues().await?,
+            None => match self.walked_whole()? {
+                Some(walked) => walked
+                    .into_iter()
+                    .filter(|item| item.content_kind == ContentKind::Issue)
+                    .collect(),
+                None => self.board_issues().await?,
+            },
         };
         let projects = held
             .iter()
@@ -16204,7 +16349,12 @@ impl TaskSource for GitHubProjectsSource {
                 refuse_unsearchable_text(query.text.as_ref())?;
                 match self.text_searched(query.text.as_ref()).await? {
                     Some(searched) => (searched, &query.project),
-                    None => (self.board().await?.items, &query.project),
+                    // A walk of the board's own items this command already finished holds
+                    // every document the board read would: see `Self::walked`.
+                    None => match self.walked_whole()? {
+                        Some(walked) => (walked, &query.project),
+                        None => (self.board().await?.items, &query.project),
+                    },
                 }
             }
         };
@@ -17369,6 +17519,7 @@ impl TaskSource for GitHubProjectsSource {
         clear(&self.narrowed_cache);
         clear(&self.search_rows);
         clear(&self.search_next);
+        clear(&self.walked);
         clear(&self.resolved_cache);
         clear(&self.read_ahead);
         clear(&self.pending_origins);

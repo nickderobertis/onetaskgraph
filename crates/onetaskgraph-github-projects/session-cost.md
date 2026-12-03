@@ -1069,10 +1069,14 @@ so the artifact cleanup still finds it, and closes it last.
 
 Because the plugin gives a token only once its task has settled — its later time more than
 `change_token::SETTLED`, 60 seconds, before the response's `Date` (§4.13d) — the leg waits that
-margin and two seconds more before each read of the token, the first included. That costs the
-credentialed lane about twelve minutes of waiting and no request: each read is the one it always
-made, made later. The stand-in this record is replayed against answers with a `Date` an hour past
-its last change, so it waits for nothing.
+margin and six seconds more before each read of the token, the first included. That costs the
+credentialed lane about thirteen minutes of waiting and no request: each read is the one it always
+made, made later. The six seconds were two until 2026-12-03, when GitHub stamped changes a few
+seconds after their writes returned and the reads inside that slack were withheld and asked again,
+each a point of `github-live-session-points`; a token still withheld, or one that has not moved,
+is asked again after two seconds and then less often (`journey::TOKEN_POLL`,
+`journey::MOVED_POLL`), and the journey says each such read. The stand-in this record is replayed
+against answers with a `Date` an hour past its last change, so it waits for nothing.
 
 **`session-cost.txt`** moves by that leg alone: 124 → 150 requests, every one of them a read or
 a write of the run's own second task — a comment added, edited and deleted with the read of

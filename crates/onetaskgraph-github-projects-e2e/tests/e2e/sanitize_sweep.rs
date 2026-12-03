@@ -1,14 +1,15 @@
 //! `sources sanitize` against the loopback board: a sweep that searches rather than lists, the
 //! classes of record a search cannot reach reported uncovered, and `--complete` reading the
-//! board whole to cover them — every term the released onevcs's own, in an onevcs home this run
-//! owns holding the invented private identity `hiddenco/quietharbor`.
+//! board whole to cover them — its tasks, projects and documents alike — every term the released
+//! onevcs's own, in an onevcs home this run owns holding the invented private identity
+//! `hiddenco/quietharbor`.
 
 use onetaskgraph_e2e_support::{
     common::{Sandbox, stderr, stdout},
     fixtures::{GitHubBoardFields, document, github_projects_with_items},
     onevcs::OnevcsHome,
 };
-use onetaskgraph_github_projects::graphql;
+use onetaskgraph_github_projects::{DESIGN_TITLE_PREFIX, graphql};
 use serde_json::{Value, json};
 
 /// The invented private term, and what the store replaces it with.
@@ -99,6 +100,15 @@ impl Board {
     }
 }
 
+/// `coverage.kinds` of a sweep that reached every record kind the board holds `reach`.
+fn kinds(reach: &str) -> Value {
+    json!([
+        {"kind": "task", "reach": reach},
+        {"kind": "project", "reach": reach},
+        {"kind": "document", "reach": reach},
+    ])
+}
+
 fn ids(report: &Value) -> Vec<String> {
     report["items"]
         .as_array()
@@ -120,7 +130,8 @@ fn a_search_sweep_rewrites_what_it_finds_reads_nothing_else_and_names_what_it_ca
     assert_eq!(report["complete"], json!(false), "{report}");
     assert_eq!(
         report["coverage"],
-        json!({"complete": false, "uncovered": ["metadata", "comments", "normalized-spellings"]}),
+        json!({"complete": false, "uncovered": ["metadata", "comments", "normalized-spellings"],
+               "kinds": kinds("searched")}),
         "{report}"
     );
     assert_eq!(ids(&report), ["board:X-901"], "{report}");
@@ -198,7 +209,7 @@ fn a_complete_sweep_reads_the_board_whole_and_covers_every_class() {
     assert_eq!(code, Some(0), "{out}{err}");
     assert_eq!(
         report["coverage"],
-        json!({"complete": true, "uncovered": []}),
+        json!({"complete": true, "uncovered": [], "kinds": kinds("read")}),
         "{report}"
     );
     assert!(
@@ -256,7 +267,10 @@ fn a_complete_sweep_repairs_later_item_and_comment_pages_before_claiming_coverag
     let board = Board::configured(sandbox, config, backend);
     let (code, report, out, err, served) = board.sweep(&["--complete"]);
     assert_eq!(code, Some(0), "{out}{err}");
-    assert_eq!(report["coverage"], json!({"complete":true,"uncovered":[]}));
+    assert_eq!(
+        report["coverage"],
+        json!({"complete": true, "uncovered": [], "kinds": kinds("read")})
+    );
     assert!(
         served
             .iter()
@@ -290,6 +304,181 @@ fn a_complete_sweep_repairs_later_item_and_comment_pages_before_claiming_coverag
         format!("Last comment names {WITH}.")
     );
     assert!(!out.contains(TERM) && !err.contains(TERM));
+}
+
+#[test]
+fn a_sweep_covers_the_board_s_projects_and_documents_with_the_outcomes_a_task_gets() {
+    let sandbox = Sandbox::new();
+    // A project is an issue with sub-issues; a document is an issue whose title is prefixed.
+    let mut child = issue("X-911", "Child", "Nothing private here.", "");
+    child["parent"] = json!("P-910");
+    let mut design = issue(
+        "D-912",
+        &format!("{DESIGN_TITLE_PREFIX}{TERM} design"),
+        &format!("Mirror {TERM} here."),
+        "",
+    );
+    design["parent"] = json!("P-910");
+    let (config, backend) = github_projects_with_items(
+        &sandbox,
+        vec![
+            issue(
+                "P-910",
+                &format!("Plan for {TERM}"),
+                &format!("The {TERM} rollout."),
+                "",
+            ),
+            child,
+            design,
+        ],
+    );
+    let board = Board::configured(sandbox, config, backend);
+    let entry = |report: &Value, id: &str| -> Value {
+        report["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .find(|item| item["id"] == json!(id))
+            .cloned()
+            .unwrap_or_else(|| panic!("an entry for {id}: {report}"))
+    };
+
+    // A dry run reads both and writes neither.
+    let (code, report, out, err, _) = board.sweep(&["--complete", "--dry-run"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for (id, kind) in [("board:P-910", "project"), ("board:D-912", "document")] {
+        let found = entry(&report, id);
+        assert_eq!(found["kind"], json!(kind), "{report}");
+        assert_eq!(found["outcome"], json!("would-rewrite"), "{report}");
+    }
+    for id in ["P-910", "D-912"] {
+        assert!(
+            board
+                .board
+                .body(id)
+                .as_str()
+                .is_some_and(|body| body.contains(TERM)),
+            "a dry run writes nothing"
+        );
+    }
+
+    let (code, report, out, err, _) = board.sweep(&["--complete"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        report["coverage"],
+        json!({"complete": true, "uncovered": [], "kinds": kinds("read")}),
+        "{report}"
+    );
+    for (id, kind) in [("board:P-910", "project"), ("board:D-912", "document")] {
+        let found = entry(&report, id);
+        assert_eq!(found["kind"], json!(kind), "{report}");
+        assert_eq!(found["outcome"], json!("rewritten"), "{report}");
+        let mut fields: Vec<_> = found["fields"]
+            .as_array()
+            .expect("fields")
+            .iter()
+            .map(|field| (field["field"].clone(), field["outcome"].clone()))
+            .collect();
+        fields.sort_by_key(|(field, _)| field.to_string());
+        assert_eq!(
+            fields,
+            [
+                (json!("content"), json!("rewritten")),
+                (json!("title"), json!("rewritten")),
+            ],
+            "{report}"
+        );
+    }
+    for (id, title, body) in [
+        (
+            "P-910",
+            format!("Plan for {WITH}"),
+            format!("The {WITH} rollout."),
+        ),
+        (
+            "D-912",
+            format!("{DESIGN_TITLE_PREFIX}{WITH} design"),
+            format!("Mirror {WITH} here."),
+        ),
+    ] {
+        let held = board.board.item(id).expect("still on the board");
+        assert_eq!(held["title"], json!(title), "{held}");
+        let stored = board.board.body(id);
+        assert!(
+            stored
+                .as_str()
+                .is_some_and(|stored| stored.starts_with(&body) && !stored.contains(TERM)),
+            "{stored}"
+        );
+    }
+    for said in [&out, &err] {
+        assert!(!said.contains(TERM), "{said}");
+    }
+
+    // A rerun finds nothing left, searched or read whole.
+    let (code, report, _, _, _) = board.sweep(&["--complete"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["items"], json!([]), "{report}");
+    let (code, report, out, err, _) = board.sweep(&[]);
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert_eq!(report["coverage"]["kinds"], kinds("searched"), "{report}");
+}
+
+#[test]
+fn a_search_sweep_rewrites_the_projects_and_documents_its_searches_return() {
+    let sandbox = Sandbox::new();
+    let mut child = issue("X-921", "Child", "Nothing private here.", "");
+    child["parent"] = json!("P-920");
+    let (config, backend) = github_projects_with_items(
+        &sandbox,
+        vec![
+            issue("P-920", "Plan", &format!("The {TERM} rollout."), ""),
+            child,
+            issue(
+                "D-922",
+                &format!("{DESIGN_TITLE_PREFIX}Notes"),
+                &format!("Mirror {TERM} here."),
+                "",
+            ),
+        ],
+    );
+    let board = Board::configured(sandbox, config, backend);
+    let (code, report, out, err, _) = board.sweep(&[]);
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert_eq!(report["coverage"]["kinds"], kinds("searched"), "{report}");
+    let mut found: Vec<(String, String, String)> = report["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .map(|item| {
+            (
+                item["id"].as_str().unwrap_or("<redacted>").to_owned(),
+                item["kind"].as_str().expect("a kind").to_owned(),
+                item["outcome"].as_str().expect("an outcome").to_owned(),
+            )
+        })
+        .collect();
+    found.sort();
+    assert_eq!(
+        found,
+        [
+            ("board:D-922".into(), "document".into(), "rewritten".into()),
+            ("board:P-920".into(), "project".into(), "rewritten".into()),
+        ],
+        "{report}"
+    );
+    for (id, body) in [
+        ("P-920", format!("The {WITH} rollout.")),
+        ("D-922", format!("Mirror {WITH} here.")),
+    ] {
+        let stored = board.board.body(id);
+        assert!(
+            stored
+                .as_str()
+                .is_some_and(|stored| stored.starts_with(&body) && !stored.contains(TERM)),
+            "{stored}"
+        );
+    }
 }
 
 /// The budgets' board: `size` items with comments, and the term-carrying items of
