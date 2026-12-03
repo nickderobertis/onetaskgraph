@@ -2984,6 +2984,35 @@ test("a held copy, a repositories update and a comments listing drive the real b
   }
 });
 
+test("a projected match narrows taskList and taskComments through the real binary", async () => {
+  const root = metadataFolder();
+  try {
+    const client = new OnetaskgraphClient({ binaryPath: binary, cwd: root });
+    await client.taskMetadataSet("work:T-1", "myapp.host", '"lima-hp"');
+    await client.taskCommentAdd("work:T-1", { body: "A question.\n" });
+
+    // On a source projecting nothing, a projected match holds each task's stored metadata.
+    const mine = await client.taskComments("work", "2020-01-01T00:00:00Z", {
+      projected: ["myapp.host=lima-hp"],
+    });
+    expect(mine.tasks.map((task) => task.item)).toEqual(["work:T-1"]);
+    expect(mine.tasks[0]?.projected).toEqual([]);
+    const theirs = await client.taskComments("work", "2020-01-01T00:00:00Z", {
+      projected: ["myapp.host=shulgin"],
+    });
+    expect(theirs.comments).toEqual([]);
+    expect(theirs.tasks).toEqual([]);
+
+    const listed = await client.taskList({ sources: ["work"], projected: ["myapp.host=lima-hp"] });
+    expect(listed.items.map((item) => item.id)).toEqual(["work:T-1"]);
+    expect(listed.items[0]?.projected).toEqual([]);
+    const none = await client.taskList({ sources: ["work"], projected: ["myapp.host=shulgin"] });
+    expect(none.items).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test("taskComments sends exactly the flags the binary's task comments reports, no more and no fewer", () => {
   // `TaskCommentsOptions` is a second statement of `task comments`'s command line, reconciled
   // against the binary's own help both ways, as taskUpdate's options are.

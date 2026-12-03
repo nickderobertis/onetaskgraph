@@ -145,6 +145,7 @@ pub struct ProjectedField {
     pub text: Option<String>,
     /// Whether that text ends in the projection's "… N more lines in this item's metadata"
     /// line, because the value was longer than the field holds.
+    // llmlint: ignore[invalid_states_unrepresentable] `{key, path, text, shortened}` is the shape agreed with onefollowup, which maps from it at compile time, and the JSON both SDKs and the README state; every source derives `shortened` from the text it reports, so `None` with `true` is never built, and an enum would change the wire shape a consumer already reads.
     pub shortened: bool,
 }
 
