@@ -189,6 +189,8 @@ def _capabilities(state: State) -> dict[str, object]:
 def _records(state: State, method: str) -> tuple[str, list[Record]]:
     """The kind a record method is about, and the records of it this peer holds."""
     kind = "projects" if "project" in method else "documents"
+    # `kind` is one of State's two record keys, each checked by `_controls_well_formed` to hold
+    # only `_is_record` members; the str-keyed `get` merely loses that typing.
     return kind, cast(list[Record], state.get(kind, []))
 
 
@@ -339,6 +341,8 @@ def _answer(state: State, method: str, params: dict[str, Any]) -> dict[str, Any]
                 reads = state["reads"].get(record["id"], 0) + 1
                 state["reads"][record["id"]] = reads
                 if reads in state["moves"].get(record["id"], []):
+                    # `_move` touches only id, labels, content and version, which a Record holds
+                    # with the same types as a Task.
                     _move(state, cast(Task, record))
             return {"result": {kind[:-1]: record}}
         case "query_projects" | "query_documents":
@@ -378,6 +382,8 @@ def _answer(state: State, method: str, params: dict[str, Any]) -> dict[str, Any]
                 return {"error": {"kind": "refused", "message": f"no record {target}"}}
             item["id"] = target
             item["version"] = str(int(before["version"]) + 1)
+            # `item` passed `_is_record` above and now carries its id and version; `kind` is
+            # "projects" or "documents", both State keys, which mypy cannot see through a str.
             state[kind] = [record for record in held if record["id"] != target] + [cast(Record, item)]  # type: ignore[literal-required]
             state["log"].append(f"{method}:{target}")
             return {"result": {"id": target}}
@@ -639,6 +645,7 @@ def _well_formed(held: object) -> bool:
 
 def _controls_well_formed(held: dict[str, object]) -> bool:
     for kind in ("projects", "documents"):
+        # The cast follows the `isinstance(..., list)` it is joined to, and only widens to `object`.
         if kind in held and not (isinstance(held[kind], list) and all(_is_record(record) for record in cast(list[object], held[kind]))):
             return False
     for key in ("unsearchable", "unversioned", "metering_fails", "query_fails", "comments_fail", "later_comments_fail", "refuse_writes", "drop_comments_on_write"):
