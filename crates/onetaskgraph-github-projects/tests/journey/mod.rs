@@ -100,10 +100,14 @@ impl Endpoints {
             graphql: "https://api.github.com/graphql".to_owned(),
             rest_host: "https://api.github.com".to_owned(),
             source: None,
+            // Six seconds past the margin, not two: GitHub has stamped a change's time a few
+            // seconds after the write that made it returned, and a read inside that slack is
+            // withheld and asked again, each ask a point of `github-live-session-points`. The
+            // wait costs time and no request.
             settle: onetaskgraph_github_projects::change_token::SETTLED
                 .to_std()
                 .expect("a positive margin")
-                + std::time::Duration::from_secs(2),
+                + std::time::Duration::from_secs(6),
             fixture_wait: FIXTURE_WAIT,
         }
     }
@@ -4178,9 +4182,14 @@ async fn settled_token_of(
     if let Some(token) = token_now(reader, item, when).await? {
         return Ok(token);
     }
-    for sleep in TOKEN_POLL.sleeps() {
+    for (asked, sleep) in (2..).zip(TOKEN_POLL.sleeps()) {
         tokio::time::sleep(sleep).await;
         if let Some(token) = token_now(reader, item, when).await? {
+            // Said so a session's log tells withheld reads from the reads it always makes.
+            say(&format!(
+                "the {} token {when} was withheld until read {asked}",
+                reader.kind
+            ));
             return Ok(token);
         }
     }
@@ -4213,6 +4222,11 @@ async fn moved(
         if after != before {
             break;
         }
+        // Said so a session's log tells a token read again from the reads it always makes.
+        say(&format!(
+            "the {} token had not moved {when}; reading it again",
+            reader.kind
+        ));
         tokio::time::sleep(sleep).await;
         after = settled_token_of(reader, item, &when).await?;
     }
