@@ -335,7 +335,10 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 73);
+    assert_eq!(bundle["version"], 74);
+    // Version 74: a sweep reports projects and documents, and how it reached each kind.
+    let coverage = &bundle["roots"]["SweepReport"]["$defs"]["SweepCoverage"];
+    assert!(coverage["properties"]["kinds"].is_object(), "{coverage:#}");
     // Version 73: what `template validate` answers with, a refusal's variable and pointer
     // present as `null` where it names neither.
     let validation = &bundle["roots"]["TemplateValidation"];
