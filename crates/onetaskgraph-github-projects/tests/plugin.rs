@@ -12334,7 +12334,7 @@ fn the_live_fixture_wait_asks_every_two_seconds_then_backs_off_to_its_ten_minute
 #[test]
 fn the_live_polls_back_off_within_the_bounds_they_had() {
     for (poll, bound, most_asks, was) in [
-        (journey::run_board::COPY_SETTLE_POLL, 120, 18, 60),
+        (journey::run_board::COPY_SETTLE_POLL, 120, 10, 60),
         (journey::TOKEN_POLL, 30, 6, 30),
         (journey::MOVED_POLL, 10, 4, 10),
     ] {
@@ -12349,8 +12349,20 @@ fn the_live_polls_back_off_within_the_bounds_they_had() {
             most_asks * 2 <= was,
             "{poll:?} asks at most half as often as it did"
         );
-        assert_eq!(sleeps[0], Duration::from_secs(2));
+        assert_eq!(sleeps[0], poll.first);
         assert!(sleeps.iter().all(|sleep| *sleep <= poll.longest));
+    }
+    for (wait, bound, was) in [
+        (journey::BOARD_WAIT, 30, 30),
+        (journey::DOCUMENT_WAIT, 62, 60),
+    ] {
+        let sleeps = wait.sleeps();
+        assert_eq!(sleeps.iter().sum::<Duration>(), Duration::from_secs(bound));
+        assert!(
+            wait.attempts * 3 <= was,
+            "{wait:?} asks a third as often as it did"
+        );
+        assert!(sleeps.iter().all(|sleep| *sleep <= wait.longest));
     }
 }
 
@@ -18795,6 +18807,7 @@ async fn a_text_metadata_or_origin_query_costs_the_same_on_a_board_of_several_pa
 const SHORT_BOARD_WAIT: journey::BoardWait = journey::BoardWait {
     attempts: 3,
     interval: Duration::ZERO,
+    longest: Duration::ZERO,
 };
 
 /// One canned HTTP failure that is not a rate limit, answered with `status`.

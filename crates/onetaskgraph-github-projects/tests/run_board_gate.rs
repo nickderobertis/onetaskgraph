@@ -1282,9 +1282,9 @@ fn a_copy_waits_for_a_last_draft_its_listing_shows_a_minute_after_the_copy() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // Reads at 0, 2, 6, 14, 22, … 54 seconds see the copy short; those at 62 and 70 agree on
+    // Reads at 0, 4, 12, 28 and 44 seconds see the copy short; those at 60 and 76 agree on
     // every draft, where reading every two seconds took 32 reads to reach the same answer.
-    assert_eq!(account.lock().unwrap().copy_reads, 11);
+    assert_eq!(account.lock().unwrap().copy_reads, 7);
 }
 
 #[test]

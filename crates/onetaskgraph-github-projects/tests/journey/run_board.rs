@@ -14,12 +14,13 @@ const BOARD_ITEMS_DOCUMENT: &str = "query LiveRunBoardItems($owner:String!,$numb
 /// How the copy's item count is read before the copy is refused as incomplete. GitHub copies a
 /// board's draft items after it answers the mutation; this bounds the wait. Two minutes,
 /// because a real copy has taken 36 seconds to reach 59 of its 60 drafts and was still one
-/// short 24 seconds later, inside the [`LISTING_LAG`] a listing is known to run behind. It
-/// backs off to every eight seconds, 18 reads at most where reading every two spent 60, for
-/// the reason [`PollBackoff`] states.
+/// short 24 seconds later, inside the [`LISTING_LAG`] a listing is known to run behind. A copy
+/// has never been seen whole within its first few seconds, so it asks after four and backs off
+/// to every sixteen: 10 reads at most where reading every two spent 60, for the reason
+/// [`PollBackoff`] states.
 pub const COPY_SETTLE_POLL: PollBackoff = PollBackoff {
-    first: std::time::Duration::from_secs(2),
-    longest: std::time::Duration::from_secs(8),
+    first: std::time::Duration::from_secs(4),
+    longest: std::time::Duration::from_secs(16),
     bound: std::time::Duration::from_secs(120),
 };
 

@@ -2887,25 +2887,45 @@ async fn terminal_status_parts(
 }
 
 /// How many times [`await_on_board`] asks, and how long it sleeps after each attempt that
-/// did not see the item.
+/// did not see the item: `interval` after the first, then twice the sleep before, up to
+/// `longest`, for the reason [`PollBackoff`] states.
 #[derive(Clone, Copy, Debug)]
 pub struct BoardWait {
     pub attempts: u32,
     pub interval: std::time::Duration,
+    pub longest: std::time::Duration,
 }
 
-/// The journey's own wait: thirty attempts a second apart.
+impl BoardWait {
+    /// The sleep after the attempt that followed a sleep of `previous`, if one did.
+    fn after(self, previous: Option<std::time::Duration>) -> std::time::Duration {
+        previous.map_or(self.interval, |previous| (previous * 2).min(self.longest))
+    }
+
+    /// Every sleep between two attempts, in order; their sum is how long the wait asks for.
+    pub fn sleeps(self) -> Vec<std::time::Duration> {
+        let mut sleeps: Vec<std::time::Duration> = Vec::new();
+        for _ in 1..self.attempts {
+            sleeps.push(self.after(sleeps.last().copied()));
+        }
+        sleeps
+    }
+}
+
+/// The journey's own wait: thirty seconds, as when it asked every second, in six attempts.
 pub const BOARD_WAIT: BoardWait = BoardWait {
-    attempts: 30,
-    interval: std::time::Duration::from_secs(1),
+    attempts: 6,
+    interval: std::time::Duration::from_secs(2),
+    longest: std::time::Duration::from_secs(8),
 };
 
-/// The journey's wait for a document it created to be found by a title search: twice
-/// [`BOARD_WAIT`]'s attempts, because GitHub's issue search indexes a new issue on its own
+/// The journey's wait for a document it created to be found by a title search: about a
+/// minute, twice [`BOARD_WAIT`]'s, because GitHub's issue search indexes a new issue on its own
 /// schedule and one run waited out twenty seconds of it with the issue certainly written.
 pub const DOCUMENT_WAIT: BoardWait = BoardWait {
-    attempts: BOARD_WAIT.attempts * 2,
+    attempts: 10,
     interval: BOARD_WAIT.interval,
+    longest: BOARD_WAIT.longest,
 };
 
 /// Waits until a title search reports exactly the one document titled `title`.
@@ -2927,6 +2947,7 @@ pub async fn await_document_listed(
 ) -> Result<(), String> {
     let wanted = vec![title.to_owned()];
     let mut last = Vec::new();
+    let mut slept = None;
     for attempt in 0..wait.attempts {
         last = if attempt == 0 {
             document_titles(writer, query, "document settling read").await?
@@ -2936,7 +2957,9 @@ pub async fn await_document_listed(
         if last == wanted {
             return Ok(());
         }
-        tokio::time::sleep(wait.interval).await;
+        let sleep = wait.after(slept);
+        tokio::time::sleep(sleep).await;
+        slept = Some(sleep);
     }
     Err(format!(
         "the board never reported the document this run created ({title:?}); its last title \
@@ -2982,6 +3005,7 @@ pub async fn await_on_board(
         })
     };
     let mut unavailable = None;
+    let mut slept = None;
     for _ in 0..wait.attempts {
         let reader = rebuilt();
         let seen = match kind {
@@ -3017,7 +3041,9 @@ pub async fn await_on_board(
                 ));
             }
         }
-        tokio::time::sleep(wait.interval).await;
+        let sleep = wait.after(slept);
+        tokio::time::sleep(sleep).await;
+        slept = Some(sleep);
     }
     Err(match unavailable {
         Some(error) => format!(
