@@ -181,7 +181,8 @@ fn comments_since_narrowed_by_a_projected_location_answers_each_commented_task_o
 }
 
 /// A folder of Markdown whose task `E` stores an array at `orchestrator.follow-up/hosts` and an
-/// object at `orchestrator.follow-up/owner`, beside `F` storing single strings at both.
+/// object at `orchestrator.follow-up/owner`, beside `F` storing single strings at both; and a
+/// second folder, `plain`, whose one task `G` stores single strings there alone.
 fn several_values() -> Sandbox {
     let sandbox = Sandbox::new();
     let root = sandbox.subdirectory("folder");
@@ -203,10 +204,51 @@ fn several_values() -> Sandbox {
         )
         .expect("a task");
     }
+    let plain = sandbox.subdirectory("plain");
+    std::fs::create_dir_all(plain.join("tasks")).expect("the task folder");
+    std::fs::write(
+        plain.join("tasks").join("G.md"),
+        "---\ntitle: Task G\nstatus: todo\nmetadata:\n  orchestrator.follow-up:\n    \
+         hosts: lima-hp\n---\nBody.\n",
+    )
+    .expect("a task");
     sandbox.project_document(&document(&json!({
         "folder": {"plugin": "local-md", "config": {"root": root}},
+        "plain": {"plugin": "local-md", "config": {"root": plain}},
     })));
     sandbox
+}
+
+#[test]
+fn a_projected_refusal_refuses_the_whole_listing_even_with_partial_answers_allowed() {
+    let sandbox = several_values();
+    // `plain` alone answers the match; `folder` holds an array there. Accepting a partial answer
+    // does not turn the refusal into one, so `plain`'s task is not printed either.
+    let output = sandbox
+        .command()
+        .args([
+            "--json",
+            "task",
+            "list",
+            "--projected",
+            "orchestrator.follow-up/hosts=lima-hp",
+            "--allow-partial",
+        ])
+        .assert()
+        .get_output()
+        .clone();
+    let said = stderr(&output);
+    assert_ne!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert!(
+        said.contains("orchestrator.follow-up/hosts") && said.contains("an array"),
+        "{said}"
+    );
+    assert!(
+        !stdout(&output).contains("\"items\""),
+        "{}",
+        stdout(&output)
+    );
+    assert!(!stdout(&output).contains("Task G"), "{}", stdout(&output));
 }
 
 #[test]
