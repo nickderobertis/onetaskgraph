@@ -3628,6 +3628,7 @@ impl GitHubBoard {
     /// holding nothing. An item [`GitHubBoardFields::omit_from_field_index`] names is answered
     /// under `no:<field>` whatever its field holds, as the field index left one out for hours;
     /// any other spelling of a field — `"owning runs":` among them — matches nothing.
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] One more read the loopback GitHub board answers, beside its `CLOSED_ITEMS` and `OPEN_ITEMS` filters: AGENTS.md puts every loopback server in this shared harness, once, for the reason recorded on `GitHubBoard` itself.
     fn field_items(&self, variables: &Value) -> Value {
         assert_eq!(variables["owner"], "fixture-owner");
         assert_eq!(variables["number"], 7);
@@ -6373,6 +6374,7 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
     if query == onetaskgraph_github_projects::graphql::OPEN_ITEMS {
         return board.open_items(variables);
     }
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] The loopback board's dispatch of one more of the plugin's own documents, in the one dispatcher every GitHub document goes through here, beside `CLOSED_ITEMS` and `OPEN_ITEMS`.
     if query == onetaskgraph_github_projects::graphql::FIELD_ITEMS {
         return board.field_items(variables);
     }

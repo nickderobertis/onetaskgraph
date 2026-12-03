@@ -443,3 +443,106 @@ fn a_projected_match_on_a_list_location_is_refused_and_one_a_filter_cannot_spell
         "{both:#}"
     );
 }
+
+#[test]
+fn two_projected_fields_must_both_hold_and_an_object_projection_is_refused() {
+    let board = Board::new();
+    // Every ticket's `owning_runs` a single string, but that of `F-5` — on the other host, so no
+    // narrowing to this one reads it — a list whose last line does not fit, so its field ends
+    // in the singular "1 more line" marker.
+    let long = vec!["x".repeat(900), "y".repeat(200)];
+    for (id, host, runs) in [
+        ("F-1", OTHER, json!("run-F-1")),
+        ("F-2", HOST, json!("run-F-2")),
+        ("F-3", HOST, json!("run-F-3")),
+        ("F-4", HOST, json!("run-F-4")),
+        ("F-5", OTHER, json!(long)),
+    ] {
+        board.run(&[
+            "task",
+            "metadata",
+            "set",
+            &format!("board:{id}"),
+            "orchestrator.follow-up",
+            &json!({"host": host, "owning_runs": runs}).to_string(),
+            "--json",
+        ]);
+    }
+    let shortened = board
+        .board
+        .text_of("F-5", "Owning runs")
+        .expect("F-5's runs");
+    assert!(
+        shortened.ends_with("\u{2026} 1 more line in this item's metadata"),
+        "{shortened}"
+    );
+
+    // Both native fields together: `F-2` and `F-3` hold this host but other runs.
+    let (listed, served) = board.run(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        NARROWING,
+        "--projected",
+        "orchestrator.follow-up/owning_runs=run-F-4",
+        "--json",
+    ]);
+    let items = listed["items"].as_array().expect("items");
+    assert_eq!(ids(items, "id"), ["F-4"], "{listed:#}");
+    assert_eq!(items[0]["projected"], board.projected("F-4"), "{listed:#}");
+    assert!(
+        served
+            .iter()
+            .all(|(query, _)| query == graphql::FIELD_ITEMS),
+        "{served:#?}"
+    );
+    // The singular marker reads as shortened too.
+    let (mine, _) = board.run(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        "orchestrator.follow-up/host=shulgin",
+        "--json",
+    ]);
+    let f5 = mine["items"]
+        .as_array()
+        .expect("items")
+        .iter()
+        .find(|item| item["id"] == "board:F-5")
+        .expect("F-5");
+    assert_eq!(f5["projected"][1]["shortened"], true, "{f5:#}");
+
+    // An object at a projected location is several lines, and refused naming the location.
+    board.run(&[
+        "task",
+        "metadata",
+        "set",
+        "board:F-2",
+        "orchestrator.follow-up",
+        &json!({"host": HOST, "owning_runs": {"nightly": "run-F-2"}}).to_string(),
+        "--json",
+    ]);
+    let text = board
+        .board
+        .text_of("F-2", "Owning runs")
+        .expect("F-2's runs");
+    let narrowing = format!("orchestrator.follow-up/owning_runs={text}");
+    let (code, said) = board.refused(&[
+        "task",
+        "list",
+        "--source",
+        "board",
+        "--projected",
+        &narrowing,
+        "--json",
+    ]);
+    assert_ne!(code, Some(0), "{said}");
+    assert!(
+        said.contains("orchestrator.follow-up") && said.contains("owning_runs"),
+        "the refusal names the location: {said}"
+    );
+}
