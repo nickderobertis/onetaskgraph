@@ -3655,7 +3655,7 @@ impl GitHubBoard {
                 .as_array()
                 .is_some_and(|omits| omits.iter().any(|held| held == field))
         };
-        // Which items the filter keeps: `None` for a filter naming no field of this board.
+        // Which items the filter keeps: none, for a filter naming no field of this board.
         let keeps: Box<dyn Fn(&Value) -> bool> = if let Some(name) = filter.strip_prefix("no:") {
             match named(name) {
                 Some(field) => Box::new(move |item: &Value| {
