@@ -100,10 +100,14 @@ impl Endpoints {
             graphql: "https://api.github.com/graphql".to_owned(),
             rest_host: "https://api.github.com".to_owned(),
             source: None,
+            // Six seconds past the margin, not two: GitHub has stamped a change's time a few
+            // seconds after the write that made it returned, and a read inside that slack is
+            // withheld and asked again, each ask a point of `github-live-session-points`. The
+            // wait costs time and no request.
             settle: onetaskgraph_github_projects::change_token::SETTLED
                 .to_std()
                 .expect("a positive margin")
-                + std::time::Duration::from_secs(2),
+                + std::time::Duration::from_secs(6),
             fixture_wait: FIXTURE_WAIT,
         }
     }
@@ -2887,25 +2891,45 @@ async fn terminal_status_parts(
 }
 
 /// How many times [`await_on_board`] asks, and how long it sleeps after each attempt that
-/// did not see the item.
+/// did not see the item: `interval` after the first, then twice the sleep before, up to
+/// `longest`, for the reason [`PollBackoff`] states.
 #[derive(Clone, Copy, Debug)]
 pub struct BoardWait {
     pub attempts: u32,
     pub interval: std::time::Duration,
+    pub longest: std::time::Duration,
 }
 
-/// The journey's own wait: thirty attempts a second apart.
+impl BoardWait {
+    /// The sleep after the attempt that followed a sleep of `previous`, if one did.
+    fn after(self, previous: Option<std::time::Duration>) -> std::time::Duration {
+        previous.map_or(self.interval, |previous| (previous * 2).min(self.longest))
+    }
+
+    /// Every sleep between two attempts, in order; their sum is how long the wait asks for.
+    pub fn sleeps(self) -> Vec<std::time::Duration> {
+        let mut sleeps: Vec<std::time::Duration> = Vec::new();
+        for _ in 1..self.attempts {
+            sleeps.push(self.after(sleeps.last().copied()));
+        }
+        sleeps
+    }
+}
+
+/// The journey's own wait: thirty seconds, as when it asked every second, in six attempts.
 pub const BOARD_WAIT: BoardWait = BoardWait {
-    attempts: 30,
-    interval: std::time::Duration::from_secs(1),
+    attempts: 6,
+    interval: std::time::Duration::from_secs(2),
+    longest: std::time::Duration::from_secs(8),
 };
 
-/// The journey's wait for a document it created to be found by a title search: twice
-/// [`BOARD_WAIT`]'s attempts, because GitHub's issue search indexes a new issue on its own
+/// The journey's wait for a document it created to be found by a title search: about a
+/// minute, twice [`BOARD_WAIT`]'s, because GitHub's issue search indexes a new issue on its own
 /// schedule and one run waited out twenty seconds of it with the issue certainly written.
 pub const DOCUMENT_WAIT: BoardWait = BoardWait {
-    attempts: BOARD_WAIT.attempts * 2,
+    attempts: 10,
     interval: BOARD_WAIT.interval,
+    longest: BOARD_WAIT.longest,
 };
 
 /// Waits until a title search reports exactly the one document titled `title`.
@@ -2927,6 +2951,7 @@ pub async fn await_document_listed(
 ) -> Result<(), String> {
     let wanted = vec![title.to_owned()];
     let mut last = Vec::new();
+    let mut slept = None;
     for attempt in 0..wait.attempts {
         last = if attempt == 0 {
             document_titles(writer, query, "document settling read").await?
@@ -2936,7 +2961,9 @@ pub async fn await_document_listed(
         if last == wanted {
             return Ok(());
         }
-        tokio::time::sleep(wait.interval).await;
+        let sleep = wait.after(slept);
+        tokio::time::sleep(sleep).await;
+        slept = Some(sleep);
     }
     Err(format!(
         "the board never reported the document this run created ({title:?}); its last title \
@@ -2982,6 +3009,7 @@ pub async fn await_on_board(
         })
     };
     let mut unavailable = None;
+    let mut slept = None;
     for _ in 0..wait.attempts {
         let reader = rebuilt();
         let seen = match kind {
@@ -3017,7 +3045,9 @@ pub async fn await_on_board(
                 ));
             }
         }
-        tokio::time::sleep(wait.interval).await;
+        let sleep = wait.after(slept);
+        tokio::time::sleep(sleep).await;
+        slept = Some(sleep);
     }
     Err(match unavailable {
         Some(error) => format!(
@@ -4003,11 +4033,59 @@ async fn drive_every_declared_capability(
     .await
 }
 
-/// How many times, a second apart, the change-kind leg asks for a task's token before it holds
-/// the answer it has: GitHub stamps a change's `updatedAt` by its own clock, which neither this
-/// machine's clock nor the moment the write returned bound to the second, so a read made just
-/// past [`Endpoints::settle`] by this machine's clock can still fall inside the plugin's margin.
-const TOKEN_READS: u32 = 30;
+/// A poll's schedule: it asks once, then sleeps `first`, then twice the sleep before up to
+/// `longest`, and stops asking once its sleeps reach `bound` — the last sleep shortened to
+/// end exactly there, so the wait's whole length is `bound` whatever the cadence.
+///
+/// **Why the live lane backs off rather than asking at a fixed second or two:** every ask
+/// of a live wait is a read GitHub charges the session's GraphQL points for, and a wait that
+/// runs long is a wait GitHub is slow on, which is when a fixed cadence spends most. Asking
+/// every second or two, the board copy's settle and the token reads of the change-kind leg
+/// took two slow sessions to 337 and 387 points against the 304 `github-live-session-points`
+/// allows, every point over it one of those asks, for no answer a slower cadence misses: each
+/// wait keeps its bound, and an answer that has arrived is only seen a few seconds later.
+#[derive(Clone, Copy, Debug)]
+pub struct PollBackoff {
+    pub first: std::time::Duration,
+    pub longest: std::time::Duration,
+    pub bound: std::time::Duration,
+}
+
+impl PollBackoff {
+    /// Every sleep between two asks, in order: the most asks the wait makes is one more.
+    pub fn sleeps(self) -> Vec<std::time::Duration> {
+        let mut sleeps: Vec<std::time::Duration> = Vec::new();
+        let mut elapsed = std::time::Duration::ZERO;
+        while elapsed < self.bound {
+            let sleep = sleeps
+                .last()
+                .map_or(self.first, |previous| (*previous * 2).min(self.longest))
+                .min(self.bound - elapsed);
+            sleeps.push(sleep);
+            elapsed += sleep;
+        }
+        sleeps
+    }
+}
+
+/// How the change-kind leg asks for a token the plugin still withholds: GitHub stamps a
+/// change's `updatedAt` by its own clock, which neither this machine's clock nor the moment the
+/// write returned bound to the second, so a read made just past [`Endpoints::settle`] by this
+/// machine's clock can still fall inside the plugin's margin. Thirty seconds, as when it asked
+/// every second, in six asks at most rather than thirty.
+pub const TOKEN_POLL: PollBackoff = PollBackoff {
+    first: std::time::Duration::from_secs(2),
+    longest: std::time::Duration::from_secs(8),
+    bound: std::time::Duration::from_secs(30),
+};
+
+/// How long the change-kind leg asks again for a token that has not moved off the one before
+/// the change, and how often: ten seconds, in four settled reads at most rather than ten.
+pub const MOVED_POLL: PollBackoff = PollBackoff {
+    first: std::time::Duration::from_secs(2),
+    longest: std::time::Duration::from_secs(4),
+    bound: std::time::Duration::from_secs(10),
+};
 
 /// Which kind of item a token is read of: which of the plugin's own reads by id answers it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4101,17 +4179,24 @@ async fn settled_token_of(
     item: &NativeId,
     when: &str,
 ) -> Result<String, String> {
-    for read in 0..TOKEN_READS {
-        if read > 0 {
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
+    if let Some(token) = token_now(reader, item, when).await? {
+        return Ok(token);
+    }
+    for (asked, sleep) in (2..).zip(TOKEN_POLL.sleeps()) {
+        tokio::time::sleep(sleep).await;
         if let Some(token) = token_now(reader, item, when).await? {
+            // Said so a session's log tells withheld reads from the reads it always makes.
+            say(&format!(
+                "the {} token {when} was withheld until read {asked}",
+                reader.kind
+            ));
             return Ok(token);
         }
     }
     Err(format!(
-        "GitHub gave the {} no change token {when}, though the leg waited {TOKEN_READS} seconds past the plugin's settling margin; the plugin withholds a token only while the item's last change is within change_token::SETTLED of the read",
-        reader.kind
+        "GitHub gave the {} no change token {when}, though the leg waited {} seconds past the plugin's settling margin; the plugin withholds a token only while the item's last change is within change_token::SETTLED of the read",
+        reader.kind,
+        TOKEN_POLL.bound.as_secs()
     ))
 }
 
@@ -4133,11 +4218,16 @@ async fn moved(
     tokio::time::sleep(endpoints().settle).await;
     let when = format!("after {kind}");
     let mut after = settled_token_of(reader, item, &when).await?;
-    for _ in 1..10 {
+    for sleep in MOVED_POLL.sleeps() {
         if after != before {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        // Said so a session's log tells a token read again from the reads it always makes.
+        say(&format!(
+            "the {} token had not moved {when}; reading it again",
+            reader.kind
+        ));
+        tokio::time::sleep(sleep).await;
         after = settled_token_of(reader, item, &when).await?;
     }
     ensure!(

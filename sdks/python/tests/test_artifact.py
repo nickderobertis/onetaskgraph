@@ -293,7 +293,9 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 73
+    assert emitted_bundle["version"] == 74
+    # Version 74: a sweep reports projects and documents, and how it reached each kind.
+    assert "kinds" in emitted_bundle["roots"]["SweepReport"]["$defs"]["SweepCoverage"]["properties"]
     # Version 73: what `template validate` answers.
     assert "TemplateValidation" in bundle["roots"]
     assert "template validate" in emitted_bundle["commands"]

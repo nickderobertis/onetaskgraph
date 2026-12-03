@@ -13,6 +13,11 @@ when the fixture was laid and never refreshed, as a hosted index lags what its r
 a sweep run again still finds what it already rewrote. It declares `meters`, so a sweep
 searches it rather than reading it whole.
 
+It holds no projects or documents unless its state lists them (`"projects"`, `"documents"`),
+and then declares that kind native: each is read, searched, edited at the reads `moves` names
+and written exactly as a task is. With `"unsearchable": true` it declares no search, and — as
+the second capability rule requires — answers every query as though it carried no text.
+
 It is spawned with a cleared environment (§3.1), so it imports only the standard library.
 """
 
@@ -139,6 +144,18 @@ class Comment(TypedDict):
     body: str
 
 
+class Record(TypedDict):
+    """A project or a document as this peer holds it and sends it (§4.4), its `version` the
+    token another writer's edit moves."""
+
+    id: str
+    title: str
+    content: str | None
+    labels: list[Label]
+    metadata: dict[str, Any]
+    version: VersionToken
+
+
 class State(TypedDict):
     """Everything the peer keeps between invocations: its tasks and their comments, how many
     times each task was read, the reads at which another writer's edit lands and what it is,
@@ -153,6 +170,38 @@ class State(TypedDict):
     # Each task's forward edges, as a write sent them (§4.7): decoded JSON, kept as sent.
     edges: dict[str, list[Any]]
     log: list[str]
+    projects: NotRequired[list[Record]]
+    documents: NotRequired[list[Record]]
+
+
+def _capabilities(state: State) -> dict[str, object]:
+    """What this peer declares: a kind it holds records of native, and no search when the
+    fixture says so."""
+    declared: dict[str, object] = dict(CAPABILITIES)
+    for kind in ("projects", "documents"):
+        if kind in state:
+            declared[kind] = "native"
+    if state.get("unsearchable"):
+        declared["search_title"] = declared["search_content"] = "unsupported"
+    return declared
+
+
+def _records(state: State, method: str) -> tuple[str, list[Record]]:
+    """The kind a record method is about, and the records of it this peer holds."""
+    kind = "projects" if "project" in method else "documents"
+    # `kind` is one of State's two record keys, each checked by `_controls_well_formed` to hold
+    # only `_is_record` members; the str-keyed `get` merely loses that typing.
+    return kind, cast(list[Record], state.get(kind, []))
+
+
+def _is_record(record: object) -> bool:
+    """Whether `record` holds every member this peer reads of a project or a document."""
+    match record:
+        case {"id": str(), "title": str(), "content": str() | None, "labels": list(labels),
+              "metadata": dict(), "version": str(version)}:
+            return _is_ordinal(version) and all(_is_label(label) for label in labels)
+        case _:
+            return False
 
 
 def _task(state: State, identifier: object) -> Task | None:
@@ -260,7 +309,7 @@ def _answer(state: State, method: str, params: dict[str, Any]) -> dict[str, Any]
                 "result": {
                     "protocol_version": PROTOCOL_VERSION,
                     "kind": KIND,
-                    "capabilities": CAPABILITIES,
+                    "capabilities": _capabilities(state),
                     "writes": "supported",
                     "meters": True,
                 }
@@ -283,12 +332,70 @@ def _answer(state: State, method: str, params: dict[str, Any]) -> dict[str, Any]
             if shown is not None and state.get("wrong_read_id") and reads == state.get("wrong_read_at", 2):
                 shown["id"] = state["wrong_read_id"]
             return {"result": {"task": shown}}
+        case "get_project" | "get_document":
+            kind, held = _records(state, method)
+            if kind not in state:
+                return _malformed(f"this peer holds no {kind}")
+            record = next((record for record in held if record["id"] == params.get("id")), None)
+            if record is not None:
+                reads = state["reads"].get(record["id"], 0) + 1
+                state["reads"][record["id"]] = reads
+                if reads in state["moves"].get(record["id"], []):
+                    # `_move` touches only id, labels, content and version, which a Record holds
+                    # with the same types as a Task.
+                    _move(state, cast(Task, record))
+            return {"result": {kind[:-1]: record}}
+        case "query_projects" | "query_documents":
+            kind, held = _records(state, method)
+            if kind not in state:
+                return _malformed(f"this peer holds no {kind}")
+            if not _is_page(params.get("page")):
+                return _malformed(f"{method} carries a page with a positive limit")
+            match params.get("query"):
+                case {"text": {"terms": str(terms)}} if not state.get("unsearchable"):
+                    wanted: str | None = terms.lower()
+                case dict():
+                    wanted = None
+                case _:
+                    return _malformed(f"{method} carries its query as an object")
+            items = [
+                record for record in sorted(held, key=lambda record: record["id"])
+                if wanted is None or wanted in f"{record['title']} {record['content'] or ''}".lower()
+            ]
+            return {"result": _page(state, items, params["page"])}
+        case "project_dependencies":
+            if not isinstance(params.get("id"), str) or not _is_page(params.get("page")):
+                return _malformed("project_dependencies carries an id, direction and page")
+            forward = params.get("direction") == "depends-on"
+            return {"result": _page(state, state["edges"].get(params["id"], []) if forward else [], params["page"])}
+        case "write_project" | "write_document" if state.get("refuse_writes"):
+            return {"error": {"kind": "unavailable", "message": "the write could not be made"}}
+        case "write_project" | "write_document":
+            kind, held = _records(state, method)
+            match params.get("write"):
+                case {"target": str(target), "item": dict(item)} if kind in state and _is_record({**item, "version": "1"}):
+                    pass
+                case _:
+                    return _malformed(f"{method} carries a whole record and its target")
+            before = next((record for record in held if record["id"] == target), None)
+            if before is None:
+                return {"error": {"kind": "refused", "message": f"no record {target}"}}
+            item["id"] = target
+            item["version"] = str(int(before["version"]) + 1)
+            # `item` passed `_is_record` above and now carries its id and version; `kind` is
+            # "projects" or "documents", both State keys, which mypy cannot see through a str.
+            state[kind] = [record for record in held if record["id"] != target] + [cast(Record, item)]  # type: ignore[literal-required]
+            state["log"].append(f"{method}:{target}")
+            return {"result": {"id": target}}
         case "query_tasks" if state.get("query_fails"):
             return {"error": {"kind": "unavailable", "message": "the tasks could not be listed"}}
         case "query_tasks":
             if not _is_page(params.get("page")):
                 return _malformed("query_tasks carries a page with a positive limit")
             match params.get("query"):
+                case {"text": {"terms": str(), "fields": str(fields)}} if fields in get_args(TextFields) and state.get("unsearchable"):
+                    wanted = None
+                    index = state["index"]
                 case {"text": {"terms": str(terms), "fields": str(fields)}} if fields in get_args(TextFields):
                     wanted = terms.lower()
                     index = state["index"] if fields == "title-or-content" else state[f"{fields}_index"]
@@ -537,7 +644,11 @@ def _well_formed(held: object) -> bool:
 
 
 def _controls_well_formed(held: dict[str, object]) -> bool:
-    for key in ("unversioned", "metering_fails", "query_fails", "comments_fail", "later_comments_fail", "refuse_writes", "drop_comments_on_write"):
+    for kind in ("projects", "documents"):
+        # The cast follows the `isinstance(..., list)` it is joined to, and only widens to `object`.
+        if kind in held and not (isinstance(held[kind], list) and all(_is_record(record) for record in cast(list[object], held[kind]))):
+            return False
+    for key in ("unsearchable", "unversioned", "metering_fails", "query_fails", "comments_fail", "later_comments_fail", "refuse_writes", "drop_comments_on_write"):
         if key in held and not isinstance(held[key], bool):
             return False
     if any(key in held and not isinstance(held[key], str) for key in ("wrong_read_id", "wrong_comment_id")):

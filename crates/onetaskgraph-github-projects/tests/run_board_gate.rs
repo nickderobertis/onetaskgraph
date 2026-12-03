@@ -358,14 +358,20 @@ impl Account {
                 return json!({"data":{"repositoryOwner":{"projectV2":{"items":{"totalCount":TEMPLATE_DRAFTS - 1}}}}});
             }
             if self.has("last-draft-late") {
-                // The counts a real copy reported on its first thirty reads, and then the rest.
+                // The counts a real copy reported on its first thirty reads, two seconds apart,
+                // and then the rest: answered by when the session's poll makes this read, so the
+                // gate holds whatever cadence the poll keeps to GitHub's own timeline.
                 const OBSERVED: [u64; 30] = [
                     0, 0, 0, 0, 0, 0, 0, 8, 13, 28, 31, 34, 34, 45, 51, 54, 57, 59, 59, 59, 59, 59,
                     59, 59, 59, 59, 59, 59, 59, 59,
                 ];
-                let count = OBSERVED
-                    .get(self.copy_reads - 1)
-                    .copied()
+                let since_copy = journey::run_board::COPY_SETTLE_POLL.sleeps()
+                    [..self.copy_reads - 1]
+                    .iter()
+                    .sum::<std::time::Duration>();
+                let count = usize::try_from(since_copy.as_secs() / 2)
+                    .ok()
+                    .and_then(|read| OBSERVED.get(read).copied())
                     .unwrap_or(TEMPLATE_DRAFTS);
                 return json!({"data":{"repositoryOwner":{"projectV2":{"items":{"totalCount":count}}}}});
             }
@@ -1276,7 +1282,9 @@ fn a_copy_waits_for_a_last_draft_its_listing_shows_a_minute_after_the_copy() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_eq!(account.lock().unwrap().copy_reads, 32);
+    // Reads at 0, 4, 12, 28 and 44 seconds see the copy short; those at 60 and 76 agree on
+    // every draft, where reading every two seconds took 32 reads to reach the same answer.
+    assert_eq!(account.lock().unwrap().copy_reads, 7);
 }
 
 #[test]

@@ -11709,7 +11709,7 @@ async fn the_change_kind_leg_asks_again_while_a_token_is_withheld() {
 /// The board is held one item behind what it really holds, which is what GitHub's
 /// eventually-consistent item connection and its issue search both do to a run reading the
 /// fixture it has just written. **It then catches up on its own, as it answers the first
-/// attempt's second read, rather than when the wait does anything** — which is what
+/// attempt's search, rather than when the wait does anything** — which is what
 /// makes this evidence about the wait rather than about the fixture. By the time the second
 /// attempt runs the item is there and readable, so a wait that kept its first source would
 /// be reading a board read taken while that item was still hidden, and would never see it
@@ -11744,9 +11744,10 @@ async fn the_fixture_wait_reads_through_a_source_built_after_the_board_caught_up
         Item::issue("T_orphan", &titles[4]).status("Todo"),
     ]);
     fixture.read_behind(1);
-    // Inside the request that answers the first attempt's second search, not on a thread of
-    // its own, which a loaded host can schedule after the second attempt was answered.
-    fixture.catches_up_after_searches(2);
+    // Inside the request that answers the first attempt's search, not on a thread of its own,
+    // which a loaded host can schedule after the second attempt was answered. An attempt sends
+    // one search: its project read reuses the page its task read searched for the same terms.
+    fixture.catches_up_after_searches(1);
 
     let built = std::cell::Cell::new(0_usize);
     let rebuild = || {
@@ -11781,11 +11782,11 @@ async fn the_fixture_wait_reads_through_a_source_built_after_the_board_caught_up
         "the task the board was holding back was not reported once it caught up"
     );
     assert_eq!(settled.projects, vec![titles[0].clone(), titles[1].clone()]);
-    // Two attempts, each two searches and no board read: the task listing narrowed to the
-    // run's prefix and the board-scoped search that lists projects. The second pair is the
-    // request the rebuild buys, and it is the whole cost of being able to wait at all.
+    // Two attempts, each one search and no board read: the task listing narrowed to the run's
+    // prefix, whose page the project listing for the same terms then reads again. The second
+    // search is the request the rebuild buys, and it is the whole cost of being able to wait.
     assert_eq!(fixture.requests("board"), 0);
-    assert_eq!(fixture.requests("search"), 4);
+    assert_eq!(fixture.requests("search"), 2);
 }
 
 /// A fixture wait that gives up ends within its deadline plus the time its reads by id are
@@ -12325,6 +12326,44 @@ fn the_live_fixture_wait_asks_every_two_seconds_then_backs_off_to_its_ten_minute
             .all(|sleep| *sleep == Duration::from_secs(2))
     );
     assert!(sleeps.iter().all(|sleep| *sleep <= Duration::from_secs(30)));
+}
+
+/// The live lane's three polls that a slow GitHub stretches: each keeps the bound it had when
+/// it asked at a fixed second or two, and asks at most half as often, because every ask is
+/// a read the session's `github-live-session-points` budget is charged for.
+#[test]
+fn the_live_polls_back_off_within_the_bounds_they_had() {
+    for (poll, bound, most_asks, was) in [
+        (journey::run_board::COPY_SETTLE_POLL, 120, 10, 60),
+        (journey::TOKEN_POLL, 30, 6, 30),
+        (journey::MOVED_POLL, 10, 4, 10),
+    ] {
+        let sleeps = poll.sleeps();
+        assert_eq!(sleeps.iter().sum::<Duration>(), Duration::from_secs(bound));
+        assert_eq!(
+            sleeps.len() + 1,
+            most_asks,
+            "{poll:?} asks at most this often"
+        );
+        assert!(
+            most_asks * 2 <= was,
+            "{poll:?} asks at most half as often as it did"
+        );
+        assert_eq!(sleeps[0], poll.first);
+        assert!(sleeps.iter().all(|sleep| *sleep <= poll.longest));
+    }
+    for (wait, bound, was) in [
+        (journey::BOARD_WAIT, 30, 30),
+        (journey::DOCUMENT_WAIT, 62, 60),
+    ] {
+        let sleeps = wait.sleeps();
+        assert_eq!(sleeps.iter().sum::<Duration>(), Duration::from_secs(bound));
+        assert!(
+            wait.attempts * 3 <= was,
+            "{wait:?} asks a third as often as it did"
+        );
+        assert!(sleeps.iter().all(|sleep| *sleep <= wait.longest));
+    }
 }
 
 #[test]
@@ -18768,6 +18807,7 @@ async fn a_text_metadata_or_origin_query_costs_the_same_on_a_board_of_several_pa
 const SHORT_BOARD_WAIT: journey::BoardWait = journey::BoardWait {
     attempts: 3,
     interval: Duration::ZERO,
+    longest: Duration::ZERO,
 };
 
 /// One canned HTTP failure that is not a rate limit, answered with `status`.

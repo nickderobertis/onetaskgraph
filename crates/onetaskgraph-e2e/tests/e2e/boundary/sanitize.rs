@@ -1884,7 +1884,11 @@ fn a_sweep_of_a_folder_reads_it_whole_and_rewrites_every_hit_class_reporting_loc
     assert_eq!(report["complete"], json!(true), "{report}");
     assert_eq!(
         report["coverage"],
-        json!({"complete": true, "uncovered": []}),
+        json!({"complete": true, "uncovered": [], "kinds": [
+            {"kind": "task", "reach": "read"},
+            {"kind": "project", "reach": "read"},
+            {"kind": "document", "reach": "read"},
+        ]}),
         "{report}"
     );
     assert_eq!(report["source"], json!("site"));
@@ -2026,6 +2030,423 @@ fn a_sweep_of_a_clean_folder_exits_zero_with_complete_coverage() {
     let (code, report, _, _) = sweep(&store, "site", &[]);
     assert_eq!(code, Some(0));
     assert_eq!(report["items"], json!([]), "{report}");
+}
+
+/// Stage on `site` a project and a document each carrying [`TERM`] in its title, its
+/// description or body, and a caller metadata value — beside the public project `p`.
+fn stage_records(store: &Store) {
+    store.record(
+        "site",
+        "projects",
+        "plan",
+        &format!("title: Plan for {TERM}\nstatus: todo\nmetadata:\n  myapp.note: seen in {TERM}"),
+        &format!("The {TERM} rollout."),
+    );
+    store.record(
+        "site",
+        "documents",
+        "design",
+        &format!("title: {TERM} design\nproject: p\nmetadata:\n  myapp.note: seen in {TERM}"),
+        &format!("Mirror {TERM} here."),
+    );
+}
+
+/// The fields of `entry`, each `(field, outcome)`, sorted.
+fn field_outcomes(entry: &Value) -> Vec<(String, String)> {
+    let mut fields: Vec<(String, String)> = entry["fields"]
+        .as_array()
+        .expect("fields")
+        .iter()
+        .map(|field| {
+            (
+                field["field"].as_str().unwrap_or("<redacted>").to_owned(),
+                field["outcome"].as_str().expect("an outcome").to_owned(),
+            )
+        })
+        .collect();
+    fields.sort();
+    fields
+}
+
+/// `{kind}` `show` of `id` as JSON: the record a later invocation reads back.
+fn shown(store: &Store, kind: &str, id: &str) -> Value {
+    let answer: Value =
+        serde_json::from_str(&store.ok(&[kind, "show", id, "--json"])).expect("a record");
+    answer["items"][0]["item"].clone()
+}
+
+#[test]
+fn a_complete_sweep_of_a_folder_rewrites_every_project_and_document_field_carrying_a_term() {
+    let (store, _record) = sanitizing(replaced());
+    stage_records(&store);
+
+    // A dry run reports both records and writes neither.
+    let before = tree(&store.folder("site"));
+    let (code, report, out, err) = sweep(&store, "site", &["--complete", "--dry-run"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        tree(&store.folder("site")),
+        before,
+        "a dry run writes nothing"
+    );
+    for (id, kind) in [("site:plan", "project"), ("site:design", "document")] {
+        assert_eq!(entry(&report, id)["kind"], json!(kind), "{report}");
+        assert_eq!(
+            entry(&report, id)["outcome"],
+            json!("would-rewrite"),
+            "{report}"
+        );
+        assert_eq!(
+            field_outcomes(entry(&report, id)),
+            [
+                ("content".to_owned(), "would-rewrite".to_owned()),
+                ("metadata:myapp.note".to_owned(), "would-rewrite".to_owned()),
+                ("title".to_owned(), "would-rewrite".to_owned()),
+            ],
+            "{report}"
+        );
+    }
+    spelled_nowhere(&store, &[&out, &err]);
+
+    let (code, report, out, err) = sweep(&store, "site", &["--complete"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        report["coverage"],
+        json!({"complete": true, "uncovered": [], "kinds": [
+            {"kind": "task", "reach": "read"},
+            {"kind": "project", "reach": "read"},
+            {"kind": "document", "reach": "read"},
+        ]}),
+        "{report}"
+    );
+    for (id, kind) in [("site:plan", "project"), ("site:design", "document")] {
+        assert_eq!(entry(&report, id)["kind"], json!(kind), "{report}");
+        assert_eq!(
+            entry(&report, id)["outcome"],
+            json!("rewritten"),
+            "{report}"
+        );
+        assert_eq!(
+            field_outcomes(entry(&report, id)),
+            [
+                ("content".to_owned(), "rewritten".to_owned()),
+                ("metadata:myapp.note".to_owned(), "rewritten".to_owned()),
+                ("title".to_owned(), "rewritten".to_owned()),
+            ],
+            "{report}"
+        );
+    }
+    spelled_nowhere(&store, &[&out, &err]);
+
+    // Read back by later invocations: every field replaced, nothing else of either moved.
+    let project = shown(&store, "project", "site:plan");
+    assert_eq!(
+        project["title"],
+        json!(format!("Plan for {WITH}")),
+        "{project}"
+    );
+    assert_eq!(
+        project["content"],
+        json!(format!("The {WITH} rollout.")),
+        "{project}"
+    );
+    assert_eq!(
+        project["metadata"]["myapp.note"],
+        json!(format!("seen in {WITH}"))
+    );
+    assert_eq!(project["status"]["category"], json!("todo"), "{project}");
+    let document = shown(&store, "document", "site:design");
+    assert_eq!(
+        document["title"],
+        json!(format!("{WITH} design")),
+        "{document}"
+    );
+    assert_eq!(
+        document["content"],
+        json!(format!("Mirror {WITH} here.")),
+        "{document}"
+    );
+    assert_eq!(
+        document["metadata"]["myapp.note"],
+        json!(format!("seen in {WITH}"))
+    );
+    assert_eq!(document["project"], json!("p"), "{document}");
+    assert!(!text_of(&store, "site").contains(TERM));
+
+    // A rerun has nothing left to write.
+    let before = tree(&store.folder("site"));
+    let (code, report, _, _) = sweep(&store, "site", &["--complete"]);
+    assert_eq!(code, Some(0));
+    assert_eq!(report["items"], json!([]), "{report}");
+    assert_eq!(tree(&store.folder("site")), before);
+}
+
+/// A project and a document the editing peer holds, each with [`with_term`] as its content.
+fn peer_records() -> (Value, Value) {
+    let record = |id: &str| {
+        json!({"id": id, "title": format!("{id} record"), "content": with_term(),
+               "labels": [], "url": null, "location": null, "created_at": null,
+               "updated_at": null, "metadata": {}, "repositories": [], "version": "1"})
+    };
+    let mut project = record("p1");
+    project["status"] = json!({"category": "todo", "name": "Todo"});
+    let mut document = record("d1");
+    document["project"] = json!(null);
+    (json!([project]), json!([document]))
+}
+
+impl Shared {
+    /// Hold [`peer_records`] too, searchable or not.
+    fn with_records(self, searchable: bool) -> Self {
+        let (projects, documents) = peer_records();
+        let mut state = self.state();
+        state["projects"] = projects;
+        state["documents"] = documents;
+        if !searchable {
+            state["unsearchable"] = json!(true);
+        }
+        std::fs::write(&self.state, state.to_string()).expect("the peer's state");
+        self
+    }
+
+    /// The held record `id` of `kind` — `projects` or `documents`.
+    fn held(&self, kind: &str, id: &str) -> Value {
+        self.state()[kind]
+            .as_array()
+            .expect("records")
+            .iter()
+            .find(|record| record["id"] == json!(id))
+            .cloned()
+            .unwrap_or_else(|| panic!("{id} is held"))
+    }
+}
+
+/// Every `kinds` entry reads `uncovered` exactly when `coverage.uncovered` names its kind.
+fn kinds_agree_with_uncovered(report: &Value) {
+    let uncovered = report["coverage"]["uncovered"]
+        .as_array()
+        .expect("uncovered");
+    for entry in report["coverage"]["kinds"].as_array().expect("kinds") {
+        let class = match entry["kind"].as_str() {
+            Some("project") => json!("projects"),
+            Some("document") => json!("documents"),
+            _ => continue,
+        };
+        assert_eq!(
+            entry["reach"] == json!("uncovered"),
+            uncovered.contains(&class),
+            "{report}"
+        );
+    }
+}
+
+#[test]
+fn a_search_sweep_names_each_kind_it_searched_and_each_it_could_not_uncovered() {
+    // A source that searches natively: projects and documents are reached by the terms'
+    // searches and rewritten, and coverage is incomplete only for what no search reaches.
+    let shared = Shared::new(&[("t1", &with_term())], json!({}), json!({})).with_records(true);
+    let (code, report, out, err) = sweep(&shared.store, "shared", &[]);
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert_eq!(
+        report["coverage"],
+        json!({"complete": false,
+        "uncovered": ["metadata", "comments", "normalized-spellings"],
+        "kinds": [
+            {"kind": "task", "reach": "searched"},
+            {"kind": "project", "reach": "searched"},
+            {"kind": "document", "reach": "searched"},
+        ]}),
+        "{report}"
+    );
+    kinds_agree_with_uncovered(&report);
+    for (id, kind) in [("shared:p1", "project"), ("shared:d1", "document")] {
+        assert_eq!(entry(&report, id)["kind"], json!(kind), "{report}");
+        assert_eq!(
+            entry(&report, id)["outcome"],
+            json!("rewritten"),
+            "{report}"
+        );
+    }
+    for (kind, id) in [("projects", "p1"), ("documents", "d1")] {
+        let content = shared.held(kind, id)["content"].clone();
+        assert_eq!(
+            content,
+            json!(format!("Retry the way {WITH} does.")),
+            "{kind}"
+        );
+    }
+    spelled_nowhere(&shared.store, &[&out, &err]);
+
+    // A source that cannot search: its projects and documents are neither read nor searched,
+    // so each is uncovered — named in `uncovered` too — and nothing of either is touched.
+    let shared = Shared::new(&[("t1", &with_term())], json!({}), json!({})).with_records(false);
+    let (code, report, out, err) = sweep(&shared.store, "shared", &[]);
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert_eq!(
+        report["coverage"],
+        json!({"complete": false,
+        "uncovered": ["metadata", "comments", "normalized-spellings", "projects", "documents"],
+        "kinds": [
+            {"kind": "task", "reach": "searched"},
+            {"kind": "project", "reach": "uncovered"},
+            {"kind": "document", "reach": "uncovered"},
+        ]}),
+        "{report}"
+    );
+    kinds_agree_with_uncovered(&report);
+    assert!(
+        report["items"]
+            .as_array()
+            .expect("items")
+            .iter()
+            .all(|item| item["kind"] == json!("task")),
+        "{report}"
+    );
+    for (kind, id) in [("projects", "p1"), ("documents", "d1")] {
+        assert_eq!(
+            shared.held(kind, id)["content"],
+            json!(with_term()),
+            "{kind}"
+        );
+    }
+    let log = shared.state()["log"].clone();
+    for method in [
+        "query_projects",
+        "query_documents",
+        "write_project",
+        "write_document",
+    ] {
+        assert!(
+            !log.as_array().expect("a log").contains(&json!(method)),
+            "an uncovered kind is sent nothing: {log}"
+        );
+    }
+
+    // `--complete` reads both kinds whole, searchable or not.
+    let (code, report, out, err) = sweep(&shared.store, "shared", &["--complete"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        report["coverage"]["kinds"][1],
+        json!({"kind": "project", "reach": "read"})
+    );
+    assert_eq!(
+        report["coverage"]["kinds"][2],
+        json!({"kind": "document", "reach": "read"})
+    );
+    assert_eq!(
+        entry(&report, "shared:p1")["outcome"],
+        json!("rewritten"),
+        "{report}"
+    );
+    assert_eq!(
+        entry(&report, "shared:d1")["outcome"],
+        json!("rewritten"),
+        "{report}"
+    );
+}
+
+#[test]
+fn a_project_or_document_edited_between_the_sweep_s_read_and_its_write_is_a_conflict() {
+    // Another writer's paragraph lands on each record at the read each of the first two
+    // sweeps' guard makes just before writing it.
+    let shared = Shared::new(
+        &[("t1", "Nothing private.")],
+        json!({"p1": [1, 2], "d1": [1, 2]}),
+        json!({"p1": {"paragraph": "A person's paragraph."},
+               "d1": {"paragraph": "A person's paragraph."}}),
+    )
+    .with_records(true);
+    for (sweeps, flags) in [&[][..], &["--complete"][..]].into_iter().enumerate() {
+        let (code, report, out, err) = sweep(&shared.store, "shared", flags);
+        assert_eq!(code, Some(1), "a conflict is left: {out}{err}");
+        for (id, kind) in [("shared:p1", "project"), ("shared:d1", "document")] {
+            assert_eq!(entry(&report, id)["kind"], json!(kind), "{report}");
+            assert_eq!(entry(&report, id)["outcome"], json!("conflict"), "{report}");
+        }
+        for (kind, id) in [("projects", "p1"), ("documents", "d1")] {
+            let held = shared.held(kind, id);
+            let paragraphs = "\n\nA person's paragraph.".repeat(sweeps + 1);
+            assert_eq!(
+                held["content"],
+                json!(format!("{}{paragraphs}", with_term())),
+                "the edited text is kept, nothing overwritten: {held}"
+            );
+            assert_eq!(held["version"], json!((sweeps + 2).to_string()), "{held}");
+        }
+        let log = shared.state()["log"].clone();
+        assert!(
+            !log.as_array().expect("a log").iter().any(|method| method
+                .as_str()
+                .is_some_and(|method| method.starts_with("write_project")
+                    || method.starts_with("write_document"))),
+            "{log}"
+        );
+        spelled_nowhere(&shared.store, &[&out, &err]);
+    }
+
+    // With nobody editing it any more, the next sweep rewrites each, keeping the paragraph.
+    let (code, report, out, err) = sweep(&shared.store, "shared", &["--complete"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    for id in ["shared:p1", "shared:d1"] {
+        assert_eq!(
+            entry(&report, id)["outcome"],
+            json!("rewritten"),
+            "{report}"
+        );
+    }
+    for (kind, id) in [("projects", "p1"), ("documents", "d1")] {
+        assert_eq!(
+            shared.held(kind, id)["content"],
+            json!(format!(
+                "Retry the way {WITH} does.{}",
+                "\n\nA person's paragraph.".repeat(2)
+            ))
+        );
+    }
+}
+
+#[test]
+fn a_kind_the_source_declares_unsupported_is_reported_so_and_leaves_coverage_complete() {
+    // The editing peer, holding neither projects nor documents, declares both unsupported.
+    let shared = Shared::new(&[("t1", &with_term())], json!({}), json!({}));
+    let (code, report, out, err) = sweep(&shared.store, "shared", &["--complete"]);
+    assert_eq!(code, Some(0), "{out}{err}");
+    assert_eq!(
+        report["coverage"],
+        json!({"complete": true, "uncovered": [], "kinds": [
+            {"kind": "task", "reach": "read"},
+            {"kind": "project", "reach": "unsupported"},
+            {"kind": "document", "reach": "unsupported"},
+        ]}),
+        "{report}"
+    );
+    let items = report["items"].as_array().expect("items");
+    assert_eq!(items.len(), 1, "{report}");
+    assert_eq!(items[0]["kind"], json!("task"), "{report}");
+    let log = shared.state()["log"].clone();
+    for method in ["query_projects", "query_documents"] {
+        assert!(
+            !log.as_array().expect("a log").contains(&json!(method)),
+            "a kind the source holds none of is never asked for: {log}"
+        );
+    }
+
+    // Searched, the same: an unsupported kind adds nothing to what is uncovered.
+    let (code, report, out, err) = sweep(&shared.store, "shared", &[]);
+    assert_eq!(code, Some(3), "{out}{err}");
+    assert_eq!(
+        report["coverage"]["uncovered"],
+        json!(["metadata", "comments", "normalized-spellings"]),
+        "{report}"
+    );
+    assert_eq!(
+        report["coverage"]["kinds"][1]["reach"],
+        json!("unsupported")
+    );
+    assert_eq!(
+        report["coverage"]["kinds"][2]["reach"],
+        json!("unsupported")
+    );
 }
 
 #[test]

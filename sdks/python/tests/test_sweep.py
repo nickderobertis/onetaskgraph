@@ -28,6 +28,7 @@ from pydantic import BaseModel, ConfigDict, JsonValue, TypeAdapter, ValidationEr
 from sweep_source import DependencyDirection, Task, TaskId, WireEdge, WireTask
 
 from onetaskgraph_sdk import Client, OnetaskgraphError, StatusCategory
+from onetaskgraph_sdk._generated.sweep_report import SweepKind, SweepReach, Uncovered
 from onetaskgraph_sdk._generated.write_policy_config import WritePolicyConfig
 
 
@@ -722,6 +723,12 @@ def test_a_search_sweep_answers_its_report_on_exit_three(binary: Path, tmp_path:
     assert [(item.id.root, item.outcome.value) for item in report.items] == [
         ("tracker:t1", "rewritten")
     ]
+    # The peer holds no projects or documents, which leaves nothing more uncovered.
+    assert [(entry.kind.value, entry.reach.value) for entry in report.coverage.kinds] == [
+        ("task", "searched"),
+        ("project", "unsupported"),
+        ("document", "unsupported"),
+    ]
     assert report.requests.total > 0
     held = json.loads(store.read_text(encoding="utf-8"))["tasks"]
     assert [entry["content"] for entry in held if entry["id"] == "t1"] == ["Retry as ember-x does."]
@@ -750,6 +757,52 @@ def test_a_sweep_leaving_an_identifier_unfixable_answers_its_report_on_exit_one(
     field = unfixable.fields[0].root
     assert field.outcome == "unfixable"
     assert getattr(field, "why", None) == "identifier carries a private term"
+
+
+def test_a_complete_sweep_reports_projects_and_documents_by_their_own_kind(
+    binary: Path, tmp_path: Path
+) -> None:
+    """A sweep covers every record kind: the report's types name each, at bundle version 74."""
+    import subprocess
+
+    emitted = json.loads(
+        subprocess.run([str(binary), "schema"], check=True, capture_output=True, text=True).stdout
+    )
+    assert emitted["version"] == 74
+    assert [kind.value for kind in SweepKind] == ["task", "project", "document"]
+    assert [reach.value for reach in SweepReach] == ["read", "searched", "unsupported", "uncovered"]
+    assert {"projects", "documents"} <= {entry.value for entry in Uncovered}
+
+    site = tmp_path / "site"
+    (site / "projects").mkdir(parents=True)
+    (site / "documents").mkdir()
+    (site / "projects" / "plan.md").write_text(
+        f"---\ntitle: Plan for {TERM}\nstatus: todo\n---\nThe {TERM} rollout.\n", encoding="utf-8"
+    )
+    (site / "documents" / "design.md").write_text(
+        f"---\ntitle: Design\nproject: plan\n---\nMirror {TERM} here.\n", encoding="utf-8"
+    )
+    sdk = client(
+        binary,
+        tmp_path,
+        {"site": {"plugin": "local-md", "config": {"root": "site"}, "visibility": "public"}},
+    )
+    report = run(sdk.sources_sanitize("site", complete=True))
+    assert report.coverage.complete is True
+    assert report.coverage.uncovered == []
+    assert [(entry.kind, entry.reach) for entry in report.coverage.kinds] == [
+        (SweepKind.SweepKindTask, SweepReach.SweepReachRead),
+        (SweepKind.SweepKindProject, SweepReach.SweepReachRead),
+        (SweepKind.SweepKindDocument, SweepReach.SweepReachRead),
+    ]
+    assert sorted((item.id.root, item.kind.value, item.outcome.value) for item in report.items) == [
+        ("site:design", "document", "rewritten"),
+        ("site:plan", "project", "rewritten"),
+    ]
+    for record in (site / "projects" / "plan.md", site / "documents" / "design.md"):
+        held = record.read_text(encoding="utf-8")
+        assert TERM not in held
+        assert "ember-x" in held
 
 
 def test_a_sweep_that_cannot_run_still_raises(binary: Path, tmp_path: Path) -> None:

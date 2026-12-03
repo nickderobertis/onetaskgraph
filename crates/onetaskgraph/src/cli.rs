@@ -374,17 +374,19 @@ pub enum SourcesCommand {
     /// Reads configuration alone, never a source: the destination is the source a route
     /// sends an item with these repositories to, or SOURCE itself when none matches.
     Route(RouteArgs),
-    /// Find the tasks of one source already carrying a declared private term, and rewrite
-    /// every field and comment the policy's replacements can fix.
-    ///
-    /// Coverage includes tasks and their comments. Projects and documents are sanitised on
-    /// ordinary screened writes, but this sweep does not enumerate them.
+    /// Find the records of one source already carrying a declared private term — its tasks
+    /// with their comments, its projects and its documents — and rewrite every field and
+    /// comment the policy's replacements can fix.
     ///
     /// Asks the policy's `terms_command` for the terms, then searches the source once per term
-    /// — never listing it — and puts every item a search returns to the policy's sanitisation
-    /// before rewriting it. A search cannot reach every class of record, and the report names
-    /// each one it did not cover; `--complete` reads every task once instead. A folder of
-    /// Markdown is always read whole. Exits 0 when everything matched was fixed and coverage is
+    /// and record kind — never listing it — and puts every record a search returns to the
+    /// policy's sanitisation before rewriting it, a project or document only while it still
+    /// holds what was read, and otherwise reported `conflict`. A search cannot reach every
+    /// class of record, and the report names each one it did not cover — a kind the source
+    /// cannot search among them; `--complete` reads every task, project and document once
+    /// instead. `coverage.kinds` says how each kind was reached: `read`, `searched`,
+    /// `unsupported` where the source holds none of it, or `uncovered`. A folder of Markdown is
+    /// always read whole. Exits 0 when everything matched was fixed and coverage is
     /// complete, 1 when anything is left unfixable or in conflict, 2 when the policy could not
     /// decide, and 3 when coverage is incomplete and nothing else failed.
     // llmlint: ignore[new_command_or_client_gets_its_own_project] This subcommand belongs to the existing binary and engine projects, has no independent executable or package, and affected selection already selects both.
@@ -441,8 +443,9 @@ pub struct SanitizeArgs {
     /// Send every search and read, and no write: report what would be rewritten.
     #[arg(long)]
     pub dry_run: bool,
-    /// Read the source's tasks whole once — every task with its comments and metadata — rather
-    /// than searching them, covering every class of record a search cannot.
+    /// Read the source whole once — every task with its comments and metadata, then every
+    /// project and document of a kind it holds — rather than searching it, covering every
+    /// class of record a search cannot.
     #[arg(long)]
     pub complete: bool,
 }
