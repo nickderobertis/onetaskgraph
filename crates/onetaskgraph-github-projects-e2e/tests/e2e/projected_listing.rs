@@ -363,6 +363,27 @@ fn a_projected_match_on_a_list_location_is_refused_and_one_a_filter_cannot_spell
         said.contains("orchestrator.follow-up") && said.contains("owning_runs"),
         "the refusal names the location: {said}"
     );
+    // So does the comments listing, which decides the match over its candidates in process.
+    let since = board.board.now();
+    board.board.pass_time(1);
+    board
+        .board
+        .add_comment("F-2", "A person's question on F-2.");
+    let (code, said) = board.refused(&[
+        "task",
+        "comments",
+        "board",
+        "--since",
+        &since,
+        "--projected",
+        "orchestrator.follow-up/owning_runs=run-F-2",
+        "--json",
+    ]);
+    assert_ne!(code, Some(0), "{said}");
+    assert!(
+        said.contains("orchestrator.follow-up") && said.contains("owning_runs"),
+        "the refusal names the location: {said}"
+    );
 
     // A value the board's filter cannot spell — a quote — is answered from the whole board and
     // confirmed exactly, so the one ticket whose field holds it is kept.
@@ -597,4 +618,89 @@ fn a_projected_match_narrows_a_listing_by_project_and_one_by_origin() {
             assert_eq!(item["projected"], board.projected(id), "{item:#}");
         }
     }
+}
+
+impl Board {
+    /// The configured engine the binary would build, linked as a long-lived caller.
+    fn engine(&self) -> onetaskgraph_core::Engine {
+        let environment = onetaskgraph_core::Environment::from_pairs([(
+            "XDG_CONFIG_HOME",
+            self.sandbox.config_home().to_string_lossy().into_owned(),
+        )]);
+        let loaded = onetaskgraph_core::config::load(
+            &self.sandbox.project(),
+            &environment,
+            &onetaskgraph_core::config::Layer::default(),
+        )
+        .expect("the configuration loads");
+        onetaskgraph_core::Engine::build(&loaded.config, &loaded.secrets)
+    }
+}
+
+/// The board ids a linked engine's projected listing to this host keeps, sorted.
+fn listed_by(runtime: &tokio::runtime::Runtime, engine: &onetaskgraph_core::Engine) -> Vec<String> {
+    let request = onetaskgraph_core::TaskRequest {
+        sources: vec![onetaskgraph_plugin_api::SourceName::new("board").expect("a name")],
+        filters: onetaskgraph_core::Filters::default(),
+        project: onetaskgraph_core::ProjectSelector::Any,
+        priorities: Vec::new(),
+        commented_since: None,
+        metadata: Vec::new(),
+        origin: None,
+        projected: vec![
+            onetaskgraph_plugin_api::MetadataMatch::new(
+                "orchestrator.follow-up",
+                vec!["host".to_owned()],
+                HOST,
+            )
+            .expect("a match"),
+        ],
+        include_members: false,
+        paging: onetaskgraph_core::Paging {
+            limit: std::num::NonZeroU32::new(50).expect("a page"),
+            token: None,
+        },
+    };
+    let mut kept: Vec<String> = runtime
+        .block_on(engine.tasks_all(&request))
+        .expect("listed")
+        .items
+        .into_iter()
+        .map(|task| task.id.native.0)
+        .collect();
+    kept.sort();
+    kept
+}
+
+#[test]
+fn a_projected_listing_in_the_process_that_wrote_a_field_answers_what_it_wrote() {
+    let board = Board::new();
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let engine = board.engine();
+    // This process writes F-2's follow-up record, moving its `Host` field back to this host;
+    // the board's read then lags behind, still naming the other host, as a read of an item
+    // written moments ago can.
+    runtime
+        .block_on(engine.set_task_metadata(
+            &onetaskgraph_core::GlobalId {
+                source: onetaskgraph_plugin_api::SourceName::new("board").expect("a name"),
+                native: onetaskgraph_plugin_api::NativeId("F-2".to_owned()),
+            },
+            &onetaskgraph_plugin_api::MetadataKey::new("orchestrator.follow-up").expect("a key"),
+            &json!({"host": HOST, "owning_runs": ["run-F-2", "run-F-2-again"]}),
+        ))
+        .expect("written");
+    assert_eq!(board.board.text_of("F-2", "Host").as_deref(), Some(HOST));
+    board.board.set_text_of("F-2", "Host", Some(OTHER));
+
+    assert_eq!(
+        listed_by(&runtime, &engine),
+        ["F-1", "F-2", "F-4", "F-5"],
+        "the writing process answers its own write over the lagging read"
+    );
+    assert_eq!(
+        listed_by(&runtime, &board.engine()),
+        ["F-1", "F-4", "F-5"],
+        "another process answers what the board reads"
+    );
 }
