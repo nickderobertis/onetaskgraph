@@ -1424,7 +1424,17 @@ async fn drive_follow_ups(
         .await
         .map_err(|error| format!("live metadata write failed: {error}"))?
         .ok_or_else(|| "the decoy was not held".to_owned())?;
-    let after = raw_description(run, &decoy_id).await?;
+    // A replica that has not caught up answers the description as it was before the write
+    // (one run read the slot without the key it had just written), so the read after it waits
+    // out `LINEAR_REPLICA` for the key, as every other read after a change here does.
+    let landed = "\"caller.review\":{\"approved\":true}";
+    let mut after = raw_description(run, &decoy_id).await?;
+    let mut reads = 1;
+    while !after.contains(landed) && reads < LINEAR_REPLICA.reads {
+        tokio::time::sleep(LINEAR_REPLICA.interval).await;
+        after = raw_description(run, &decoy_id).await?;
+        reads += 1;
+    }
     let above = |field: &str| {
         field
             .rfind("+++ onetaskgraph metadata")
@@ -1435,8 +1445,8 @@ async fn drive_follow_ups(
         "a narrow metadata write moved bytes above the slot:\n{before:?}\n{after:?}"
     );
     ensure!(
-        after.contains("\"caller.review\":{\"approved\":true}"),
-        "the narrow metadata write did not land in the slot: {after:?}"
+        after.contains(landed),
+        "the narrow metadata write did not land in the slot after {reads} reads: {after:?}"
     );
     Ok(())
 }
