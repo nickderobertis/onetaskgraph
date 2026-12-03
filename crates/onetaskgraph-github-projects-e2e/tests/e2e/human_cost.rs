@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex};
 
 use onetaskgraph_e2e_support::common::{Sandbox, stderr, stdout};
 use onetaskgraph_e2e_support::fixtures::{GitHubBoardFields, document};
-use onetaskgraph_e2e_support::onevcs::{BoundaryRecord, OnevcsHome};
+use onetaskgraph_e2e_support::onevcs::{BoundaryCommand, BoundaryRecord, OnevcsHome};
 use onetaskgraph_github_projects::worst_case_point_cost;
 use serde_json::{Value, json};
 
@@ -39,7 +39,7 @@ struct Host {
     sandbox: Sandbox,
     board: GitHubBoardFields,
     home: OnevcsHome,
-    _record: BoundaryRecord,
+    record: BoundaryRecord,
 }
 
 impl Host {
@@ -65,7 +65,7 @@ impl Host {
             sandbox,
             board: board.fields,
             home,
-            _record: record,
+            record,
         }
     }
 
@@ -299,6 +299,7 @@ fn a_hundred_tasks_from_ten_managers_are_projected_recovered_and_resolved_once_e
         assert_eq!(warm, recovered, "item {n}");
         settled(&host.board, n, &warm);
     }
+    every_item_was_asked_about_alone(&host.record);
 
     let directory = super::budget_runner::directory();
     std::fs::create_dir_all(&directory).unwrap();
@@ -307,6 +308,47 @@ fn a_hundred_tasks_from_ten_managers_are_projected_recovered_and_resolved_once_e
         serde_json::to_vec_pretty(&recording(&rows)).unwrap(),
     )
     .unwrap();
+}
+
+/// Every item's privacy is its repository's visibility, asked of `onevcs boundary inspect` by
+/// each of the ten managers' processes at once over one onevcs home — and an inspect that fails
+/// classifies its item private. Every inspect rewrites that home's `registry.json`, which on
+/// Windows fails while another process reads it, so the recorder runs one boundary command at a
+/// time: held here, every lookup answered, and none ran beside another.
+fn every_item_was_asked_about_alone(record: &BoundaryRecord) {
+    let calls = record.calls();
+    let inspected: Vec<_> = calls
+        .iter()
+        .filter(|call| call.command == BoundaryCommand::Inspect)
+        .collect();
+    assert!(
+        inspected.len() >= TASKS,
+        "each projection asks its repository's visibility: {} inspects",
+        inspected.len()
+    );
+    for call in &inspected {
+        assert_eq!(
+            call.exit,
+            Some(0),
+            "a failed lookup classifies its item private: {}",
+            call.input
+        );
+        assert_eq!(
+            call.input["repository"],
+            json!(format!("github.com/{PUBLIC_REPOSITORY}")),
+            "every item names the public repository"
+        );
+    }
+    let mut spans: Vec<_> = calls.iter().map(|call| call.held).collect();
+    spans.sort();
+    for pair in spans.windows(2) {
+        assert!(
+            pair[0].1 <= pair[1].0,
+            "two boundary commands ran at once over one onevcs home: {:?} and {:?}",
+            pair[0],
+            pair[1]
+        );
+    }
 }
 
 /// The budget's telemetry over `rows`, each one phase's priced requests: what the reporter

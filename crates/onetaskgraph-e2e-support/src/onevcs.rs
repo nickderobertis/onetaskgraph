@@ -317,19 +317,45 @@ pub struct BoundaryCall {
     /// back while a journey runs, so this orders nothing against a reading of another process;
     /// [`Self::position`] does.
     pub finished: std::time::Duration,
+    /// The system-wide monotonic clock's readings — Python's `time.monotonic`, which every
+    /// recorder process reads alike — once it held its record's lock and once it had written its
+    /// line, still holding it: two calls' spans never overlap while the recorder serialises them.
+    pub held: (std::time::Duration, std::time::Duration),
     /// Where it stands in the record, from 0: the recorder appends it before the command it
     /// wraps exits, and the store waits for that exit, so anything a
     /// [`BoundaryRecord::counter`] counted past this position happened after it finished.
     pub position: usize,
 }
 
-const RECORDER: &str = r#"import json, subprocess, sys, time
+// One command at a time per record, and so per onevcs home: `boundary inspect` rewrites the
+// home's `registry.json` on every call — an `observed_at` stamp, written to a temporary file
+// renamed over it — and on Windows that rename fails while another process has the file open,
+// and an open fails while the rename is in flight. The failed command exits non-zero, and the
+// store reads a visibility it could not ask as private: so concurrent processes sharing one home
+// classified a public item private by timing alone. The lock is the record directory's, taken
+// before the command runs and released by the exit after its line is written.
+const RECORDER: &str = r#"import json, os, subprocess, sys, time
 log, command = sys.argv[1], sys.argv[2:]
 document = sys.stdin.buffer.read()
+lock = open(os.path.join(os.path.dirname(log), "home.lock"), "a+b")
+if os.name == "nt":
+    import msvcrt
+    while True:
+        try:
+            lock.seek(0)
+            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            break
+        except OSError:
+            pass
+else:
+    import fcntl
+    fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+began = time.monotonic()
 ran = subprocess.run(command, input=document, capture_output=True)
 with open(log, "a", encoding="utf-8", newline="\n") as record:
     record.write(json.dumps({"command": command[2], "input": json.loads(document),
-                             "exit": ran.returncode, "finished": time.time()}) + "\n")
+                             "exit": ran.returncode, "finished": time.time(),
+                             "held": [began, time.monotonic()]}) + "\n")
 sys.stdout.buffer.write(ran.stdout)
 sys.stdout.flush()
 sys.exit(ran.returncode)
@@ -512,6 +538,14 @@ impl BoundaryRecord {
                     exit: call["exit"].as_i64(),
                     finished: std::time::Duration::from_secs_f64(
                         call["finished"].as_f64().expect("when it finished"),
+                    ),
+                    held: (
+                        std::time::Duration::from_secs_f64(
+                            call["held"][0].as_f64().expect("when it took the lock"),
+                        ),
+                        std::time::Duration::from_secs_f64(
+                            call["held"][1].as_f64().expect("when it wrote its line"),
+                        ),
                     ),
                     position,
                 }
