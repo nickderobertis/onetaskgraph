@@ -245,7 +245,7 @@ fn cause(error: &EngineError) -> (String, Option<SourceName>, Option<&SourceErro
         EngineError::UnnarrowedQuery { .. } => ("unnarrowed-query".to_owned(), None, None),
         EngineError::ProjectedSeveral { source_name, .. } => (
             "projected-several".to_owned(),
-            configured(source_name),
+            Some(source_name.clone()),
             None,
         ),
         EngineError::RelationsIncomplete { .. } => ("relations-incomplete".to_owned(), None, None),

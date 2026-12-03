@@ -395,6 +395,7 @@ pub trait TaskSource: Send + Sync {
     /// the engine matches such a location against each task's stored metadata instead. A
     /// source returning any location here **applies** every projected match it is handed, on
     /// the terms [`TaskQuery::projected_matches`](crate::TaskQuery::projected_matches) states.
+    // llmlint: ignore[invalid_states_unrepresentable] `MetadataKey` is a narrow write's key and requires a dot; a projection's key is any top-level key a `MetadataMatch` may name (`host` included), which is the plain string this is compared with, and each source validates its own projection configuration.
     fn projected_locations(&self) -> Vec<(String, Vec<String>)> {
         Vec::new()
     }

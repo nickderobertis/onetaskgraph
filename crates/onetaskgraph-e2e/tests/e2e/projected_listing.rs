@@ -16,7 +16,6 @@ use serde_json::{Value, json};
 use crate::common::{Sandbox, stderr, stdout};
 use crate::fixtures::document;
 
-/// The narrowing every case asks for.
 const NARROWING: &str = "orchestrator.follow-up/host=lima-hp";
 
 fn run(sandbox: &Sandbox, arguments: &[&str]) -> Value {
@@ -260,4 +259,50 @@ fn a_projected_match_on_an_array_or_an_object_is_refused_naming_its_location() {
             );
         }
     }
+}
+
+#[test]
+fn a_projected_listing_walks_its_pages_and_its_token_names_the_match_it_was_given() {
+    let sandbox = sandbox();
+    let narrowed = [
+        "task",
+        "list",
+        "--source",
+        "folder",
+        "--projected",
+        NARROWING,
+    ];
+    let first = run(&sandbox, &[&narrowed[..], &["--limit", "1"]].concat());
+    let token = first["next"].as_str().expect("a second page").to_owned();
+    let second = run(
+        &sandbox,
+        &[&narrowed[..], &["--limit", "1", "--page", &token]].concat(),
+    );
+    let mut walked = ids(&first["items"], "id");
+    walked.extend(ids(&second["items"], "id"));
+    walked.sort();
+    assert_eq!(walked, ["folder:A", "folder:D"], "{first:#}\n{second:#}");
+    assert!(second["next"].is_null(), "{second:#}");
+
+    // The token belongs to the match it was issued under: another value refuses it.
+    let output = sandbox
+        .command()
+        .args([
+            "--json",
+            "task",
+            "list",
+            "--source",
+            "folder",
+            "--projected",
+            "orchestrator.follow-up/host=shulgin",
+            "--limit",
+            "1",
+            "--page",
+            &token,
+        ])
+        .assert()
+        .get_output()
+        .clone();
+    assert_ne!(output.status.code(), Some(0), "{}", stdout(&output));
+    assert!(stderr(&output).contains("token"), "{}", stderr(&output));
 }

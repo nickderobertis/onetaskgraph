@@ -949,7 +949,7 @@ pub enum EngineError {
     )]
     ProjectedSeveral {
         /// The source whose task holds several values there.
-        source_name: String,
+        source_name: SourceName,
         /// Which task holds what, at which location, and what to do instead.
         message: String,
     },
@@ -2733,7 +2733,7 @@ impl Engine {
             .find_map(|(source, refused)| refused.get().map(|message| (source, message)))
         {
             return Err(EngineError::ProjectedSeveral {
-                source_name: source.name().to_string(),
+                source_name: source.name().clone(),
                 message: message.clone(),
             });
         }

@@ -21,7 +21,6 @@ use crate::fixtures::{GitHubBoardFields, github_projects_with_items};
 const HOST: &str = "lima-hp";
 /// Another host sharing the board.
 const OTHER: &str = "shulgin";
-/// The narrowing every case asks for.
 const NARROWING: &str = "orchestrator.follow-up/host=lima-hp";
 
 /// The five tickets, by board id:
@@ -325,8 +324,7 @@ fn comments_since_narrowed_by_a_projected_field_answers_the_tickets_the_field_na
 }
 
 impl Board {
-    /// Run one command expected to fail, answering its exit code, standard error and every
-    /// request the board was sent for it.
+    /// Run one command expected to fail, answering its exit code and its standard error.
     fn refused(&self, arguments: &[&str]) -> (Option<i32>, String) {
         let output = self
             .sandbox
