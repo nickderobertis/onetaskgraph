@@ -3480,6 +3480,170 @@ fn standalone_copies_remove_later_pages_private_addresses_and_preserve_similar_p
     }
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] Only folders of Markdown and an in-memory source; no network or credentials.
+#[test]
+fn a_private_address_ending_a_sentence_is_removed_and_its_punctuation_kept() {
+    // Each private location, followed by sentence punctuation and then a space or the end; and
+    // longer addresses that merely start with one, which name other records and stay.
+    let sentence = |task: &str, project: &str, document: &str, path: &str| {
+        format!(
+            "Ends {task}. Exclaims {project}! Asks {document}? Colon {path}: more. Several {task}?! \
+             and {path}...\nLonger: {task}.bak, {task}?q=2 and {path}.bak stay; end {path}."
+        )
+    };
+    let kept = |task: &str, path: &str| {
+        format!(
+            "Ends . Exclaims ! Asks ? Colon : more. Several ?! and ...\nLonger: {task}.bak, \
+             {task}?q=2 and {path}.bak stay; end ."
+        )
+    };
+
+    // A body copied alone, its private addresses another source's records.
+    let sandbox = Sandbox::new();
+    let (plans, _) = authored(&sandbox, "plans");
+    let (_, public) = store(&sandbox, "local-md", "public", None);
+    let mut data = crate::fixtures::dataset();
+    for collection in ["tasks", "projects", "documents"] {
+        for record in data[collection].as_array_mut().unwrap() {
+            let location = format!(
+                "https://private.example/{collection}/{}",
+                record["id"].as_str().unwrap()
+            );
+            record["url"] = json!(location);
+            record["location"] = json!({"url": location});
+        }
+    }
+    let path = "/srv/private/tasks/T-1.md";
+    data["tasks"][0]["location"] = json!({"path": path});
+    data["capabilities"] = json!({"max_page_size": 1, "documents": "native"});
+    let private = json!({"plugin": "in-memory", "config": data, "visibility": "private"});
+    configure(
+        &sandbox,
+        &[
+            ("plans", &plans),
+            ("private", &private),
+            ("public", &public),
+        ],
+    );
+    let task = "https://private.example/tasks/T-4";
+    let body = sentence(
+        task,
+        "https://private.example/projects/P-2",
+        "https://private.example/documents/D-3",
+        path,
+    );
+    std::fs::write(
+        root_of(&sandbox, "plans").join("tasks").join("S.md"),
+        format!("---\ntitle: Standalone\nstatus: todo\n---\n{body}\n"),
+    )
+    .unwrap();
+    let comment = sandbox.project().join("comment.md");
+    std::fs::write(&comment, &body).unwrap();
+    ok(
+        &sandbox,
+        &[
+            "task",
+            "comment",
+            "add",
+            "plans:S",
+            "--body-file",
+            &comment.display().to_string(),
+        ],
+    );
+    let report = outcomes(&ok(
+        &sandbox,
+        &[
+            "task",
+            "copy",
+            "plans:S",
+            "--to",
+            "public",
+            "--comments",
+            "--json",
+        ],
+    ));
+    let id = report["plans:S"]["destination"].as_str().unwrap();
+    assert_eq!(
+        shown(&sandbox, "task", id)["content"]
+            .as_str()
+            .unwrap()
+            .trim_end(),
+        kept(task, path),
+        "a task copied alone"
+    );
+    let comments: Value =
+        serde_json::from_str(&ok(&sandbox, &["task", "comment", "list", id, "--json"])).unwrap();
+    assert_eq!(
+        comments["comments"][0]["body"].as_str().unwrap().trim_end(),
+        kept(task, path),
+        "its carried comment: {comments}"
+    );
+
+    // A private plan copied whole, its private addresses its own records'.
+    let sandbox = Sandbox::new();
+    let (mut plans, target) = authored(&sandbox, "plans");
+    plans["visibility"] = json!("private");
+    let (_, public) = store(&sandbox, "local-md", "public", None);
+    configure(&sandbox, &[("plans", &plans), ("public", &public)]);
+    let project = shown(&sandbox, "project", "plans:P")["location"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let design = shown(&sandbox, "document", "plans:D")["location"]["path"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let body = sentence(&target, &project, &design, &target);
+    let referrer = root_of(&sandbox, "plans").join("tasks").join("U.md");
+    let held = std::fs::read_to_string(&referrer).unwrap();
+    std::fs::write(&referrer, format!("{}\n{body}\n", held.trim_end())).unwrap();
+    let comment = sandbox.project().join("comment.md");
+    std::fs::write(&comment, &body).unwrap();
+    ok(
+        &sandbox,
+        &[
+            "task",
+            "comment",
+            "add",
+            "plans:U",
+            "--body-file",
+            &comment.display().to_string(),
+        ],
+    );
+    let report = outcomes(&ok(
+        &sandbox,
+        &[
+            "project",
+            "copy",
+            "plans:P",
+            "--to",
+            "public",
+            "--comments",
+            "--json",
+        ],
+    ));
+    let id = report["plans:U"]["destination"].as_str().unwrap();
+    let content = shown(&sandbox, "task", id)["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let authored = content
+        .trim_end()
+        .strip_suffix(&kept(&target, &target))
+        .unwrap_or_else(|| panic!("a plan's task: {content}"));
+    assert!(
+        !authored.contains(&target),
+        "its own links name the counterpart: {content}"
+    );
+    let comments: Value =
+        serde_json::from_str(&ok(&sandbox, &["task", "comment", "list", id, "--json"])).unwrap();
+    assert_eq!(
+        comments["comments"][0]["body"].as_str().unwrap().trim_end(),
+        kept(&target, &target),
+        "its carried comment: {comments}"
+    );
+}
+
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The Linear workspace is a loopback fake; the source and destination are local Markdown.
 #[test]
 fn a_private_inventory_cursor_cycle_refuses_before_publication_and_a_retry_recovers() {

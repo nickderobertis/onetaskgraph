@@ -338,18 +338,48 @@ pub(super) fn without_private_links_keeping(
         out.replace_range(range, &text);
     }
     for location in locations {
-        while let Some(at) = out
+        while let Some((at, end)) = out
             .match_indices(location)
-            .map(|(at, _)| at)
-            .find(|at| super::delimited_at(&out, *at, location))
+            .find_map(|(at, _)| Some((at, private_address_at(&out, at, location)?)))
         {
-            let end = out[at + location.len()..]
-                .find(|c: char| stops_a_location(Some(c)))
-                .map_or(out.len(), |end| at + location.len() + end);
             out.replace_range(at..end, "");
         }
     }
     out
+}
+
+/// What may end a sentence straight after an address: see [`private_address_at`].
+const SENTENCE_PUNCTUATION: [char; 4] = ['.', '!', '?', ':'];
+
+/// Where the private `location` occurring at `at` ends, when it occurs there as a whole
+/// address to remove.
+///
+/// That is wider than reference rewriting's [`super::delimited_at`], which this screen does
+/// not change: there `.`, `!`, `?` and `:` continue a location, so one ending a sentence is
+/// never recognised. Here an address followed by any run of those and then whitespace or the
+/// end of the text is a whole address too — whether private material stays private must not
+/// hang on a full stop. The punctuation is kept. One continuing into a longer address
+/// (`t.md.bak`, `…/1?q=2`) is still a different string, left alone unless it is private too.
+fn private_address_at(content: &str, at: usize, location: &str) -> Option<usize> {
+    let after = at + location.len();
+    if super::delimited_at(content, at, location) {
+        // A fragment goes with the address it belongs to.
+        return Some(
+            content[after..]
+                .find(|c: char| stops_a_location(Some(c)))
+                .map_or(content.len(), |end| after + end),
+        );
+    }
+    if !content.is_char_boundary(at)
+        || !content[at..].starts_with(location)
+        || !stops_a_location(content[..at].chars().next_back())
+    {
+        return None;
+    }
+    let rest = &content[after..];
+    let unpunctuated = rest.trim_start_matches(SENTENCE_PUNCTUATION);
+    (unpunctuated.len() < rest.len() && unpunctuated.chars().next().is_none_or(char::is_whitespace))
+        .then_some(after)
 }
 
 /// The authored label, including inline formatting and escaped or nested brackets. An
