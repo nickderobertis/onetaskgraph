@@ -83,8 +83,8 @@
           "GITHUB_LIVE_SELECTION": "not-selected"
         }
       },
-      "dependsOn": ["onetaskgraph:build"],
-      "//": "The suite's stand-in journeys: every test of the crate with the GitHub lane not selected, so its two live journeys say so and skip whatever credential the environment holds, and nothing here opens a session. The credentialed asset journey runs in onetaskgraph-github-projects-e2e-live:test instead. Tagged test-in-coverage:crate: on Linux its coverage runs this same suite instrumented, with the credentials cleared, in place of it. Spawns target/debug/onetaskgraph, which onetaskgraph:build alone produces and this target depends on; it never builds the onetaskgraph package itself, so it cannot relink the file another spawner is running. scripts/check-workspace-config.sh holds the arrangement.",
+      "dependsOn": ["onetaskgraph:build", "onetaskgraph-github-projects:build"],
+      "//": "The suite's stand-in journeys: every test of the crate with the GitHub lane not selected, so its two live journeys say so and skip whatever credential the environment holds, and nothing here opens a session. The credentialed asset journey runs in onetaskgraph-github-projects-e2e-live:test instead. Tagged test-in-coverage:crate: on Linux its coverage runs this same suite instrumented, with the credentials cleared, in place of it. Its live_pair entry points spawn the plugin's `plugin` and `live` test binaries, which onetaskgraph-github-projects:build makes without running the plugin's live journey. Spawns target/debug/onetaskgraph, which onetaskgraph:build alone produces and this target depends on; it never builds the onetaskgraph package itself, so it cannot relink the file another spawner is running. scripts/check-workspace-config.sh holds the arrangement.",
       "outputs": ["{workspaceRoot}/target/debug/telemetry/onetaskgraph-github-projects-e2e/*.json"],
       "inputs": [
         "versionFreeNpm",
