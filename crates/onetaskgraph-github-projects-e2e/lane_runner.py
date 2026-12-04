@@ -26,11 +26,21 @@ MAX_INVOCATIONS = 100
 # (the lane-wiring fixture) moves it into its own sandbox, so a fixture run never replaces
 # the results a replayed `budgets` restored, which the CI report job reads.
 RESULTS_FILE = "target/budget-results/onetaskgraph-github-projects-e2e-budget-results.json"
+# The live-session budget's own, saved by onetaskgraph-github-projects-e2e-live:budgets: that
+# project is what the lane's inputs select, so an engine-only diff neither measures nor saves it.
+LIVE_RESULTS_FILE = "target/budget-results/onetaskgraph-github-projects-e2e-live-budget-results.json"
 
 
 class Selection(StrEnum):
     RUN = "run"
     NOT_SELECTED = "not-selected"
+
+
+class Scope(StrEnum):
+    """Which budgets of the suite's file one `budgets` invocation judges."""
+    ALL = "all"  # every budget, the live session's when it can be read
+    OFFLINE = "offline"  # the stand-in journeys' (onetaskgraph-github-projects-e2e:budgets)
+    LIVE = "live"  # the live session's (onetaskgraph-github-projects-e2e-live:budgets)
 
 
 def session_id(value: str) -> SessionId:
@@ -141,19 +151,25 @@ async def select(policy: str, command: list[str], root: Path) -> int:
     return (await execute([*command, *exclusions], root, environment=environment)).status
 
 
-async def budgets(root: Path, ids: list[str]) -> int:
+async def budgets(root: Path, ids: list[str], scope: Scope = Scope.ALL) -> int:
     try:
         selected = Selection(os.environ.get("GITHUB_LIVE_SELECTION", Selection.RUN.value))
     except ValueError as error:
         raise ValueError("invalid propagated GitHub live selection") from error
+    default_results = LIVE_RESULTS_FILE if scope is Scope.LIVE else RESULTS_FILE
     # Wall-clock figures the host's load moves are the uncached `budgets-host` target's alone.
     arguments = ["bun", "run", "onebudgetspec", "check",
                  "crates/onetaskgraph-github-projects-e2e/budgets.yaml",
                  "--exclude-label", HOST_LABEL,
-                 "--save-results", os.environ.get("GITHUB_BUDGET_RESULTS_FILE", RESULTS_FILE)]
+                 "--save-results", os.environ.get("GITHUB_BUDGET_RESULTS_FILE", default_results)]
     # Delegate ID validation and selection to the same checker. With no operands the
-    # gate still measures every budget; callers can ask about a specific recording.
+    # gate still measures every budget of its scope; callers can ask about a specific recording.
     arguments.extend(f"--id={budget}" for budget in ids)
+    if scope is Scope.OFFLINE:
+        arguments.extend(["--exclude-label", LIVE_LABEL])
+        return (await execute(arguments, root)).status
+    if scope is Scope.LIVE:
+        arguments.extend(["--label", LIVE_LABEL])
     if selected is Selection.NOT_SELECTED or not os.environ.get("GH_PROJECTS_TOKEN"):
         reason = "existing selection policy did not select the lane" if selected is Selection.NOT_SELECTED else "no GitHub credential was supplied"
         print(f"github-live-session-points unavailable: {reason}", flush=True)
@@ -166,10 +182,15 @@ async def main(arguments: list[str]) -> int:
     match arguments:
         case ["select", policy, command, *remaining]:
             return await select(policy, [command, *remaining], root)
+        case ["budgets", "--offline", *ids]:
+            return await budgets(root, ids, Scope.OFFLINE)
+        case ["budgets", "--live", *ids]:
+            return await budgets(root, ids, Scope.LIVE)
         case ["budgets", *ids]:
             return await budgets(root, ids)
         case _:
-            raise ValueError("expected select POLICY NX_COMMAND... or budgets [BUDGET_ID...]")
+            raise ValueError("expected select POLICY NX_COMMAND... or "
+                             "budgets [--offline | --live] [BUDGET_ID...]")
 
 
 if __name__ == "__main__":

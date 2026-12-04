@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # A live crate's tests, as its `test` target runs them.
 #
-#   scripts/live-crate-test.sh <crate> <test-binary> <test> [--also-build <package>]
+#   scripts/live-crate-test.sh <crate> <test-binary> <test> [--also-build <package> | --journey-only]
 #
 # Every test of the crate, ordinarily. With ONETASKGRAPH_TESTS_UNDER_COVERAGE=1 — which
 # scripts/ci-job.sh sets on Linux, where the instrumented run stands in for `test` —
@@ -17,6 +17,11 @@
 #
 # `--also-build <package>` builds that package's test binaries first, for a crate whose whole
 # suite runs them; the credentialed journey alone needs none of them.
+#
+# `--journey-only` runs the credentialed journey alone whatever the variable says, for a target
+# that holds nothing but that journey while another target runs the rest of its crate: the
+# GitHub e2e suite's asset journey is its own project (crates/onetaskgraph-github-projects-e2e/
+# live/project.json), so that the engine's inputs select only the suite's stand-in journeys.
 set -euo pipefail
 # read_lines, because bash 3.2 has no mapfile; tested before it is sourced, as 3.2 ends the shell
 # on a missing file.
@@ -29,15 +34,19 @@ fi
 . "$(dirname "$0")/read-lines.sh"
 
 usage() {
-  echo "usage: scripts/live-crate-test.sh <crate> <test-binary> <test> [--also-build <package>]" >&2
+  echo "usage: scripts/live-crate-test.sh <crate> <test-binary> <test> [--also-build <package> | --journey-only]" >&2
   echo "live-crate-test: next: name the crate, the test binary holding its credentialed journey, and that journey, as its project.json's test target does." >&2
   exit 2
 }
 
-[ "$#" -eq 3 ] || [ "$#" -eq 5 ] || usage
+[ "$#" -ge 3 ] && [ "$#" -le 5 ] || usage
 readonly CRATE="$1" BINARY="$2" JOURNEY="$3"
 also_build=""
-if [ "$#" -eq 5 ]; then
+journey_only=false
+if [ "$#" -eq 4 ]; then
+  [ "$4" = --journey-only ] || usage
+  journey_only=true
+elif [ "$#" -eq 5 ]; then
   [ "$4" = --also-build ] || usage
   also_build="$5"
 fi
@@ -57,7 +66,7 @@ run_journey() {
     echo "live-crate-test: next: name the crate as its directory under crates/ spells it." >&2
     exit 2
   fi
-  if grep -qF '"coverage:uninstrumented"' "$project"; then
+  if ! "$journey_only" && grep -qF '"coverage:uninstrumented"' "$project"; then
     run_whole_suite_journey_first
   fi
   # `--exact` with a name nothing holds runs no test and passes, so the journey is found first.
@@ -135,7 +144,8 @@ for kind, name in kinds:
 }
 
 # The variable's other reader is telemetry::under_coverage in onetaskgraph-e2e-support, whose
-# test holds these three arms to its reading.
+# test holds these three arms to its reading. It is read, and held to them, even where
+# `--journey-only` makes its answer the same.
 case "${ONETASKGRAPH_TESTS_UNDER_COVERAGE:-}" in
   1) run_journey ;;
   "") ;;
@@ -145,6 +155,10 @@ case "${ONETASKGRAPH_TESTS_UNDER_COVERAGE:-}" in
     exit 2
     ;;
 esac
+
+if "$journey_only"; then
+  run_journey
+fi
 
 if [ -n "$also_build" ]; then
   cargo test --quiet -p "$also_build" --all-features --locked --no-run
