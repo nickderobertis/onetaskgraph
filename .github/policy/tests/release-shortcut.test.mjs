@@ -288,15 +288,27 @@ test("the release coverage switch keeps functional and SDK tasks and omits only 
     }
   const omitted = normal.filter((task) => !release.includes(task));
   assert.ok(omitted.length > budgets.length);
+  // A test-in-coverage crate's `test` is in the plan only as its budget's dependency, which
+  // test-linux never runs, so it goes with that budget.
+  const budgetOnlyTests = omitted.filter(
+    (task) =>
+      task.endsWith(":test") &&
+      budgets.includes(task.replace(/:test$/, ":budgets")) &&
+      projectNamed(task.replace(/:test$/, "")).tags?.includes("test-in-coverage:crate"),
+  );
+  // And so does what that `test` names in its own `dependsOn` (the GitHub e2e suite's
+  // onetaskgraph-github-projects:build): nothing else selects it, and test-linux never runs it.
+  const budgetOnlyDependencies = budgetOnlyTests.flatMap((task) =>
+    (projectNamed(task.replace(/:test$/, "")).targets?.test?.dependsOn ?? []).filter(
+      (dependency) => typeof dependency === "string" && /^[^^:]+:[^:]+$/.test(dependency),
+    ),
+  );
   for (const task of omitted)
     assert.ok(
       budgets.includes(task) ||
         /:(coverage|coverage-build|test-uncovered)$/.test(task) ||
-        // A test-in-coverage crate's `test` is in the plan only as its budget's dependency,
-        // which test-linux never runs, so it goes with that budget.
-        (task.endsWith(":test") &&
-          budgets.includes(task.replace(/:test$/, ":budgets")) &&
-          projectNamed(task.replace(/:test$/, "")).tags?.includes("test-in-coverage:crate")),
+        budgetOnlyTests.includes(task) ||
+        budgetOnlyDependencies.includes(task),
       `${task}: functional work was omitted`,
     );
 });
