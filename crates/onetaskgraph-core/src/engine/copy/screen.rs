@@ -8,8 +8,9 @@
 //! requests spend nothing — a folder of Markdown — and the host's write-policy commands. It reads
 //! no item of a source that counts its requests and no destination's live visibility, and a
 //! write whose body holds no address reads no board at all; one whose body may hold one makes
-//! exactly the reads that copy's rewriting makes: the locations of the sources declared private,
-//! and the counterparts its references name.
+//! exactly the reads that copy's rewriting makes: the locations and ids of the sources declared
+//! private, and the counterparts its references name. So does one whose title or metadata may
+//! name a private record, which is refused as its copy refuses it.
 //!
 //! These declarations are the contract's one source: a consumer imports them from this crate
 //! rather than restating them. They are engine types, not schema roots — no command line
@@ -215,6 +216,26 @@ impl Engine {
                     let mut planned = self
                         .screened_plan(source, read, to.clone(), classification)
                         .await?;
+                    // A title or carried metadata value naming a private record is refused as
+                    // its copy refuses it, before the body is prepared.
+                    if let Some(refusal) =
+                        self.private_field_refusal(&planned, &mut running).await?
+                    {
+                        let EngineError::BoundaryRefused { reason, .. } = refusal else {
+                            return Err(refusal);
+                        };
+                        writes.push(ScreenedWrite {
+                            index,
+                            visibility: Some(self.declared(&to)),
+                            lands_on: Some(to),
+                            verdict: ScreenVerdict::Refused(BoundaryRefusal {
+                                surface: RefusedSurface::Metadata,
+                                terms: Vec::new(),
+                                reason,
+                            }),
+                        });
+                        continue;
+                    }
                     // The body a copy screens is the one it writes: its private addresses taken
                     // out and its references pointed where they land, by the copy's own steps.
                     self.prepare_public_body(&mut planned, &mut running).await?;

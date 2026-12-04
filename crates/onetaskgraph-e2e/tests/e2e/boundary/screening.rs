@@ -804,3 +804,287 @@ async fn a_value_that_passed_on_one_surface_is_checked_again_on_another() {
         "the value moved to another surface was checked"
     );
 }
+
+/// One record read through the binary.
+fn shown(store: &Store, kind: &str, id: &str) -> Value {
+    let answer: Value = serde_json::from_str(&store.ok(&[kind, "show", id, "--json"]))
+        .unwrap_or_else(|problem| panic!("{kind} show {id}: {problem}"));
+    answer["items"][0]["item"].clone()
+}
+
+/// What a screen answers of copying `item` alone to `site`, under a check passing everything.
+async fn screened_copy(store: &Store, item: &str) -> onetaskgraph_core::ScreenVerdict {
+    let engine = super::linked_engine(store).with_write_policy(std::sync::Arc::new(Judging {
+        verdict: |_| onetaskgraph_core::boundary::WriteVerdict::Pass,
+        checked: std::sync::Mutex::default(),
+    }));
+    let report = engine
+        .screen(&onetaskgraph_core::ScreenRequest {
+            destination: onetaskgraph_plugin_api::SourceName::new("site").expect("a name"),
+            writes: vec![onetaskgraph_core::PlannedWrite::Task {
+                item: item.parse().expect("a qualified id"),
+            }],
+        })
+        .await
+        .unwrap_or_else(|error| panic!("the screen of {item}: {error}"));
+    report.writes[0].verdict.clone()
+}
+
+#[tokio::test]
+async fn a_public_copy_whose_title_or_caller_metadata_names_a_private_record_is_refused_unwritten()
+{
+    let store = Store::new(Some(registered), json!({}));
+    store.record(
+        "vault",
+        "tasks",
+        "secret",
+        "title: Secret\nstatus: todo",
+        PLAIN,
+    );
+    let path = shown(&store, "task", "vault:secret")["location"]["path"]
+        .as_str()
+        .expect("a folder's record is at a path")
+        .to_owned();
+    store.record(
+        "vault",
+        "tasks",
+        "titled",
+        "title: Follow up vault:secret\nstatus: todo",
+        PLAIN,
+    );
+    store.record(
+        "vault",
+        "tasks",
+        "nested",
+        "title: Nested\nstatus: todo\nmetadata: {team.ref: {note: \"see vault:secret.\"}}",
+        PLAIN,
+    );
+    store.record(
+        "vault",
+        "tasks",
+        "listed",
+        &format!("title: Listed\nstatus: todo\nmetadata: {{team.refs: [plain, {path:?}]}}"),
+        PLAIN,
+    );
+    store.record(
+        "vault",
+        "tasks",
+        "reserved",
+        "title: Reserved\nstatus: todo\nmetadata: {onetaskgraph.note: [vault:secret]}",
+        PLAIN,
+    );
+    for (item, field) in [
+        ("vault:titled", "its title"),
+        ("vault:reserved", "its metadata key `onetaskgraph.note`"),
+        ("vault:nested", "its metadata key `team.ref`"),
+        ("vault:listed", "its metadata key `team.refs`"),
+    ] {
+        for dry in [&[][..], &["--dry-run"][..]] {
+            let mut arguments = vec!["task", "copy", item, "--to", "site"];
+            arguments.extend(dry);
+            let (kind, said) = store.refused(&arguments);
+            assert_eq!(kind, "boundary-refused", "{item} {dry:?}: {said}");
+            assert!(
+                said.contains(field) && said.contains("names a private record"),
+                "{item} {dry:?}: {said}"
+            );
+            assert!(
+                !said.contains("vault:secret") && !said.contains(&path),
+                "the diagnostic names the field, never the address: {said}"
+            );
+        }
+        assert_eq!(
+            super::files_under(&store, "site"),
+            Vec::<String>::new(),
+            "{item}: nothing is written"
+        );
+        match screened_copy(&store, item).await {
+            onetaskgraph_core::ScreenVerdict::Refused(refusal) => {
+                assert_eq!(
+                    refusal.surface,
+                    onetaskgraph_core::RefusedSurface::Metadata,
+                    "{item}"
+                );
+                assert!(refusal.reason.contains(field), "{item}: {refusal:?}");
+            }
+            other => panic!("{item}: the screen answered {other:?}"),
+        }
+    }
+    // A title and caller metadata naming only public ids are written as they were.
+    store.record(
+        "site",
+        "tasks",
+        "other",
+        "title: Other\nstatus: todo",
+        PLAIN,
+    );
+    store.record(
+        "vault",
+        "tasks",
+        "clean",
+        "title: Follow up site:other\nstatus: todo\nmetadata: {team.ref: {note: \"see site:other.\"}}",
+        PLAIN,
+    );
+    assert_eq!(
+        screened_copy(&store, "vault:clean").await,
+        onetaskgraph_core::ScreenVerdict::Admitted
+    );
+    let landed = landed_ids(&store.ok(&["task", "copy", "vault:clean", "--to", "site", "--json"]));
+    let copied = shown(&store, "task", &landed["vault:clean"]);
+    assert_eq!(copied["title"], "Follow up site:other");
+    assert_eq!(
+        copied["metadata"]["team.ref"],
+        json!({"note": "see site:other."})
+    );
+}
+
+#[test]
+fn a_public_copy_records_no_private_origin_and_every_lineage_reader_resolves_it_privately() {
+    let store = Store::laid(
+        Some(registered),
+        |sandbox| json!({"open": folder(sandbox, "open", "public")}),
+    );
+    store.record(
+        "vault",
+        "projects",
+        "proj",
+        "title: Proj\nstatus: todo",
+        PLAIN,
+    );
+    store.record(
+        "vault",
+        "tasks",
+        "origin",
+        "title: Origin\nstatus: todo\nproject: proj",
+        PLAIN,
+    );
+    let vault_root = store.folder("vault").display().to_string();
+    let landed =
+        landed_ids(&store.ok(&["project", "copy", "vault:proj", "--to", "site", "--json"]));
+    let (project, task) = (&landed["vault:proj"], &landed["vault:origin"]);
+    let leaks = |store: &Store| {
+        for (path, bytes) in tree(&store.folder("site")) {
+            let text = String::from_utf8_lossy(&bytes);
+            for private in [
+                "vault",
+                "onetaskgraph.origin",
+                "onetaskgraph.lineage",
+                &vault_root,
+            ] {
+                assert!(
+                    !text.contains(private),
+                    "{path} carries {private:?}:\n{text}"
+                );
+            }
+        }
+    };
+    leaks(&store);
+    let copies = &shown(&store, "task", "vault:origin")["metadata"]["onetaskgraph.copies"];
+    assert_eq!(
+        copies["site"],
+        json!(task),
+        "the link is kept privately: {copies}"
+    );
+
+    // Copied again, the same counterpart is updated.
+    let file = store.folder("vault").join("tasks").join("origin.md");
+    let held = std::fs::read_to_string(&file).expect("the private record");
+    std::fs::write(
+        &file,
+        held.replace("title: Origin", "title: Origin, revised"),
+    )
+    .expect("the private record edited");
+    let again = landed_ids(&store.ok(&["task", "copy", "vault:origin", "--to", "site", "--json"]));
+    assert_eq!(&again["vault:origin"], task);
+    assert_eq!(shown(&store, "task", task)["title"], "Origin, revised");
+    assert_eq!(
+        super::files_under(&store, "site").len(),
+        2,
+        "one project, one task"
+    );
+    leaks(&store);
+
+    // Located through the private link.
+    let located: Value = serde_json::from_str(&store.ok(&[
+        "task",
+        "locate",
+        "vault:origin",
+        "--to",
+        "site",
+        "--json",
+    ]))
+    .expect("JSON");
+    assert_eq!(
+        located["items"][0]["counterpart"]["id"],
+        json!(task),
+        "{located:#}"
+    );
+
+    // Its status projected back onto the private record, and a copy back updating it.
+    store.ok(&["task", "status", "set", task, "done"]);
+    let vault_files = super::files_under(&store, "vault").len();
+    store.ok(&[
+        "project",
+        "copy",
+        project,
+        "--to",
+        "vault",
+        "--update-fields",
+        "status",
+    ]);
+    assert_eq!(
+        shown(&store, "task", "vault:origin")["status"]["category"],
+        "done"
+    );
+    let back = landed_ids(&store.ok(&["task", "copy", task, "--to", "vault", "--json"]));
+    assert_eq!(back[task.as_str()], "vault:origin");
+    assert_eq!(
+        super::files_under(&store, "vault").len(),
+        vault_files,
+        "nothing new privately"
+    );
+
+    // A later private reference to it is written as its public counterpart.
+    store.record(
+        "vault",
+        "tasks",
+        "later",
+        "title: Later\nstatus: todo",
+        "After vault:origin.",
+    );
+    let later = landed_ids(&store.ok(&["task", "copy", "vault:later", "--to", "site", "--json"]));
+    assert_eq!(
+        shown(&store, "task", &later["vault:later"])["content"]
+            .as_str()
+            .expect("content")
+            .trim_end(),
+        format!("After {task}.")
+    );
+    leaks(&store);
+
+    // A private destination still records the origin.
+    let kept = landed_ids(&store.ok(&["task", "copy", "vault:origin", "--to", "plan", "--json"]));
+    assert_eq!(
+        shown(&store, "task", &kept["vault:origin"])["metadata"]["onetaskgraph.origin"],
+        "vault:origin"
+    );
+
+    // A public copy naming only public ids is written as it was.
+    let named = format!("See {task} and [it]({task}).");
+    store.record(
+        "site",
+        "tasks",
+        "shared",
+        &format!("title: About {task}\nstatus: todo\nmetadata: {{team.ref: [{task:?}]}}"),
+        &named,
+    );
+    let shared = landed_ids(&store.ok(&["task", "copy", "site:shared", "--to", "open", "--json"]));
+    let copied = shown(&store, "task", &shared["site:shared"]);
+    assert_eq!(copied["title"], format!("About {task}"));
+    assert_eq!(
+        copied["content"].as_str().expect("content").trim_end(),
+        named
+    );
+    assert_eq!(copied["metadata"]["team.ref"], json!([task]));
+    assert_eq!(copied["metadata"]["onetaskgraph.origin"], "site:shared");
+}

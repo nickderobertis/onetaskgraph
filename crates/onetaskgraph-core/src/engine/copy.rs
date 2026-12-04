@@ -1632,7 +1632,7 @@ impl Journal {
 #[derive(Default)]
 struct Running {
     /// The private addresses checked by this invocation, never persisted.
-    private_locations: Option<Vec<String>>,
+    private_inventory: Option<std::sync::Arc<privacy::PrivateInventory>>,
     /// Every item an edge of this command resolves to a destination id rather than writing as
     /// it was read: the ids named, what travels with them, and — for a member copy — each
     /// member the copy does not carry whose own recorded origin already names its
@@ -3834,12 +3834,17 @@ impl Engine {
         // Every public view too, before anything of any plan is written.
         for (_, _, _, projecting, _) in &mut plans {
             if projecting.lands() {
-                if projecting.could_address() && running.private_locations.is_none() {
-                    running.private_locations = Some(self.private_locations().await?);
-                }
+                let inventory = if projecting.could_address(self) {
+                    Some(self.inventory(running).await?)
+                } else {
+                    running.private_inventory.clone()
+                };
                 projecting.public_bodies(
                     self,
-                    running.private_locations.as_deref().unwrap_or_default(),
+                    inventory
+                        .as_deref()
+                        .map(privacy::PrivateInventory::addresses)
+                        .unwrap_or_default(),
                 )?;
             }
             self.preflight_projections(projecting).await?;
@@ -12221,6 +12226,50 @@ fn created_id(item: &Item, filed: Option<&NativeId>) -> NativeId {
     item.id().clone()
 }
 
+/// The reserved keys a copy never takes from the item it copies, because it settles each itself:
+/// the repositories, edges and deliveries it writes as fields, withholding any naming a private
+/// item from a public write; the origin and the lineage, which it records only where the
+/// provenance may go; and an intent to create, which is the copied item's own, never its
+/// counterpart's.
+const SETTLED_BY_THE_COPY: [&str; 7] = [
+    Repository::METADATA_KEY,
+    DependencyEdge::RECORDED_KEY,
+    TaskRef::DELIVERS_KEY,
+    TaskRef::DELIVERED_BY_KEY,
+    GlobalId::ORIGIN_KEY,
+    // The source's lineage is settled with its origin: a copy carries the root the source
+    // leads back to, and a copy that keeps the destination's origin keeps its lineage too.
+    GlobalId::LINEAGE_KEY,
+    MetadataKey::CREATING_KEY,
+];
+
+/// The reserved keys a copy keeps as the destination item holds them, never as its source does —
+/// together with [`record::KEYS`].
+const DESTINATIONS_OWN: [&str; 10] = [
+    MetadataKey::CREATE_KEY,
+    MetadataKey::COPIES_KEY,
+    MetadataKey::COPY_LOCATIONS_KEY,
+    MetadataKey::MEMBERS_KEY,
+    MetadataKey::MEMBER_OF_KEY,
+    MetadataKey::ASSETS_KEY,
+    MetadataKey::EDGES_ON_RECORD_KEY,
+    dependents::DEPENDED_ON_BY_KEY,
+    PublicProjections::KEY,
+    // A link names its endpoints; the copy is neither, so it never carries the source's
+    // and keeps whatever links the destination item holds of its own.
+    onetaskgraph_plugin_api::TaskLink::METADATA_KEY,
+];
+
+/// Whether a copy writes `key` of the item it copies as that item holds it: every key but those
+/// it settles itself or keeps as the destination holds them.
+fn carried_from_source(key: &str) -> bool {
+    !SETTLED_BY_THE_COPY
+        .into_iter()
+        .chain(DESTINATIONS_OWN)
+        .chain(record::KEYS)
+        .any(|reserved| reserved == key)
+}
+
 /// The metadata a copy carries: the caller's own keys untouched, the origin settled, and the
 /// destination's own store-kept keys — its `onetaskgraph.copies` link, and the
 /// `onetaskgraph.members` or `onetaskgraph.member_of` that ties it to its member projects or
@@ -12249,38 +12298,15 @@ fn carried(
     carried.remove(MetadataKey::TEMPLATE_KEY);
     carried.remove(ItemKind::METADATA_KEY);
     carried.extend(metadata.clone());
-    carried.remove(Repository::METADATA_KEY);
-    carried.remove(DependencyEdge::RECORDED_KEY);
-    carried.remove(TaskRef::DELIVERS_KEY);
-    carried.remove(TaskRef::DELIVERED_BY_KEY);
-    carried.remove(GlobalId::ORIGIN_KEY);
-    // An intent to create is the copied item's own, never its counterpart's.
-    carried.remove(MetadataKey::CREATING_KEY);
-    for kept in [
-        MetadataKey::CREATE_KEY,
-        MetadataKey::COPIES_KEY,
-        MetadataKey::COPY_LOCATIONS_KEY,
-        MetadataKey::MEMBERS_KEY,
-        MetadataKey::MEMBER_OF_KEY,
-        MetadataKey::ASSETS_KEY,
-        MetadataKey::EDGES_ON_RECORD_KEY,
-        dependents::DEPENDED_ON_BY_KEY,
-        PublicProjections::KEY,
-        // A link names its endpoints; the copy is neither, so it never carries the source's
-        // and keeps whatever links the destination item holds of its own.
-        onetaskgraph_plugin_api::TaskLink::METADATA_KEY,
-    ]
-    .into_iter()
-    .chain(record::KEYS)
-    {
+    for settled in SETTLED_BY_THE_COPY {
+        carried.remove(settled);
+    }
+    for kept in DESTINATIONS_OWN.into_iter().chain(record::KEYS) {
         carried.remove(kept);
         if let Some(held) = own.and_then(|own| own.get(kept)) {
             carried.insert(kept.to_owned(), held.clone());
         }
     }
-    // The source's lineage is settled with its origin: a copy carries the root the source
-    // leads back to, and a copy that keeps the destination's origin keeps its lineage too.
-    carried.remove(GlobalId::LINEAGE_KEY);
     let (held, lineage) = match origin {
         Origin::Records(id, lineage) => (Some(Value::String(id.to_string())), lineage.clone()),
         Origin::Keeps(held) => (
