@@ -12,7 +12,9 @@
 #   1. Real Nx over real repository states: a core-only diff does not select the GitHub
 #      Projects plugin's `test` target, a diff of that plugin's own source does, and a
 #      version-only diff selects it until the decision's own `--exclude` is applied — which
-#      is the whole reason the decision exists.
+#      is the whole reason the decision exists. And each CI test job's own plan, as
+#      scripts/ci-job.sh answers it, agrees: a core-only diff plans neither GitHub live
+#      contributor in any job, and a diff of the plugin plans both in test-linux.
 #   2. The decision's answers, each put to it as exactly that diff, so a manifest edit
 #      cannot be mistaken for a version bump — and neither can the same version
 #      substitution applied to a file the contract does not permit, which is the case that
@@ -914,11 +916,40 @@ $2
       return 1
     }
 
+    # The tasks one CI test job plans for the diff now in the tree, as scripts/ci-job.sh itself
+    # answers --select-only: Nx's affected set is not the whole of what a job runs, because the
+    # job adds the GitHub lane's main session beside its asset journey, so what is asserted here
+    # is the job's own plan. No credential is present and --select-only runs nothing.
+    job_plan() {
+      local job="$1" output
+      if ! output="$(cd "$REPO" && env -u GH_PROJECTS_TOKEN -u LINEAR_API_KEY \
+        -u ONETASKGRAPH_LIVE_REQUIRED -u ONETASKGRAPH_TESTS_UNDER_COVERAGE \
+        -u ONETASKGRAPH_SKIP_RUST_COVERAGE -u ONETASKGRAPH_CD_TIMINGS \
+        NX_BASE="$BASE" NX_HEAD=HEAD bash scripts/ci-job.sh "$job" --select-only 2>"$scratch/ci-job-stderr")"; then
+        fatal \
+          "scripts/ci-job.sh $job --select-only could not plan the diff: $(cat "$scratch/ci-job-stderr")" \
+          "run it with NX_BASE and NX_HEAD naming that diff and fix what it reports, then rerun"
+      fi
+      printf '%s\n' "$output" | sed -n "s/^ci-job: $job: selects //p" | tr ' ' '\n' | sed '/^$/d' | tr -d '\r'
+    }
+    # The two tasks that open the GitHub lane's sessions: the plugin's main journey and the e2e
+    # suite's credentialed asset journey, which is a project of its own so the engine never selects it.
+    readonly MAIN_SESSION="$PLUGIN:test"
+    readonly ASSET_SESSION="$PLUGIN-e2e-live:test"
+
     fixture_core_source
     selection="$(selected_test_projects)"
     if selects "$selection" "$PLUGIN"; then
       fail "a diff of the engine's own source selected $PLUGIN's test target, which reaches a real API. Selected: $(printf '%s' "$selection" | tr '\n' ' ')"
     fi
+    for job in test-linux test-macos test-windows; do
+      plan="$(job_plan "$job")"
+      for task in "$MAIN_SESSION" "$ASSET_SESSION"; do
+        if selects "$plan" "$task"; then
+          fail "$job's own plan for a diff of the engine's own source selects $task, which opens a GitHub live session the change cannot reach: Nx did not select it, so the job added it. Planned: $(printf '%s' "$plan" | tr '\n' ' ')"
+        fi
+      done
+    done
     reset_fixture
 
     fixture_plugin_source
@@ -926,6 +957,12 @@ $2
     if ! selects "$selection" "$PLUGIN"; then
       fail "a diff of $PLUGIN's own source did not select its test target, so narrowing what runs has narrowed what is checked. Selected: $(printf '%s' "$selection" | tr '\n' ' ')"
     fi
+    plan="$(job_plan test-linux)"
+    for task in "$MAIN_SESSION" "$ASSET_SESSION"; do
+      if ! selects "$plan" "$task"; then
+        fail "test-linux's own plan for a diff of $PLUGIN's own source does not select $task, so the lane that diff reaches would not run both of its contributors. Planned: $(printf '%s' "$plan" | tr '\n' ' ')"
+      fi
+    done
     reset_fixture
 
     # The version-only diff is why the decision exists: Cargo.lock is a global selection
