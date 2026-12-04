@@ -8,12 +8,17 @@
 #   2. Editing the engine outside it marks NO plugin affected. This is the return on the
 #      split, and it is the one that fails silently: an over-broad implicitDependencies
 #      entry, or a namedInputs glob reaching past its own crate, makes every engine commit
-#      run every plugin's tests and nothing complains.
+#      run every plugin's tests and nothing complains. Nor may any CI test job's own plan
+#      open a GitHub live session for it: scripts/ci-job.sh adds the plugin's main session
+#      beside the GitHub e2e suite's asset journey, so the plan each job prints is held here
+#      as well as Nx's set, and every e2e suite's stand-in journeys must still be in it.
 #   3. Editing one plugin marks that plugin and its dependents — never a sibling plugin,
 #      and never the e2e suite of a sibling plugin. Each hosted plugin's journeys live in a
 #      test-only e2e suite whose only graph edge is that plugin; the binary and the engine
 #      they also run on are named in the suite's own inputs instead, so editing either of
-#      those marks every suite, and editing one plugin marks its own suite alone.
+#      those marks every suite, and editing one plugin marks its own suite alone. The GitHub
+#      lane's own inputs — its plugin, its e2e suite's own files and scripts/live-crate-test.sh
+#      — each select both of its live contributors together in every CI test job's plan.
 #
 # The fourth is the scripts project's own, and it fails the same silent way:
 #
@@ -253,8 +258,27 @@ run_job() (
     -u ONETASKGRAPH_CD_TIMINGS -u ONETASKGRAPH_DISTRIBUTION_UNDER_RELATIVE_INTERPRETER "$@"
 )
 
-# Exercise each real CI job on an engine-only diff: both session contributors must
-# be selected without making the loopback suite wait behind the main session.
+# The GitHub live lane's two contributors: the plugin's own journey (the main session) and the
+# e2e suite's credentialed asset journey, a project of its own so that what selects it is the
+# lane's inputs and not the engine's. Every other task of the e2e suites is a stand-in journey,
+# which runs against loopback boards and no credential.
+readonly GITHUB_MAIN_SESSION=onetaskgraph-github-projects:test
+readonly GITHUB_ASSET_SESSION=onetaskgraph-github-projects-e2e-live:test
+
+# The tasks one job's plan names, one per line, from the line ci-job.sh ends a --select-only run with.
+plan_of() {
+  local job="$1" file="$2"
+  sed -n "s/^ci-job: $job: selects //p" "$file" | tr ' ' '\n' | sed '/^$/d'
+}
+
+# Where each job runs an e2e suite's stand-in journeys: under coverage on Linux, and as the
+# suite's own `test` elsewhere (scripts/ci-job.sh).
+stand_in_task() {
+  if [ "$1" = test-linux ]; then echo "$2:coverage"; else echo "$2:test"; fi
+}
+
+# Every real CI job on an engine-only diff: the engine's journeys run against stand-ins, and
+# neither live contributor is selected, so no session is opened for a change the lane cannot see.
 for job in test-linux test-macos test-windows; do
   if ! run_job "$job" --select-only > "$scratch/core-$job.txt"; then
     echo "check-affected-selection: $job could not plan the engine-only diff; run scripts/ci-job.sh $job --select-only with NX_BASE and NX_HEAD naming that diff, then fix its Nx error." >&2
@@ -283,16 +307,60 @@ for job in test-linux test-macos test-windows; do
       exit 1
     fi
   fi
-  for task in onetaskgraph-github-projects:test onetaskgraph-github-projects-e2e:test; do
-    if ! tr ' ' '\n' < "$scratch/core-$job.txt" | grep -qxF "$task" \
-      || ! tr ' ' '\n' < "$scratch/core-$job-inherited.txt" | grep -qxF "$task"; then
-      echo "check-affected-selection: $job must select $task beside its session contributor; restore contributor selection in scripts/ci-job.sh, then re-run this guard." >&2
+  plan="$(plan_of "$job" "$scratch/core-$job.txt")"
+  before=$failures
+  for task in "$GITHUB_MAIN_SESSION" "$GITHUB_ASSET_SESSION"; do
+    if selection_contains "$plan" "$task"; then
+      echo "check-affected-selection: editing the engine — $job selects $task, a GitHub live session the engine cannot reach; keep the engine and the binary out of that lane's inputs and narrow scripts/ci-job.sh's contributor selection to the lane's own inputs, then re-run this guard." >&2
       failures=$((failures + 1))
     fi
   done
+  for suite in $E2E_SUITES; do
+    task="$(stand_in_task "$job" "$suite")"
+    if ! selection_contains "$plan" "$task"; then
+      echo "check-affected-selection: editing the engine — $job does not select $task, so the engine's change is not driven through $suite's stand-in journeys; restore that suite's engine input, then re-run this guard." >&2
+      failures=$((failures + 1))
+    fi
+  done
+  report_on_failure "$job on an engine-only diff" "$plan" "$before"
 done
-# Run the real Linux job with disposable target commands, keeping CI and Nx real.
-# A failure of the newly selected producer must fail the job as well.
+reset_scratch
+
+# The GitHub live lane's own inputs: its plugin, its e2e suite's own files and the harness
+# scripts its sessions run through. Each selects both contributors together in the job that
+# holds the credentials, and no job selects one without the other: the asset journey waits for
+# the main session's record, and the session is billed as the pair.
+for lane_input in \
+  crates/onetaskgraph-github-projects/src/lib.rs \
+  scripts/live-crate-test.sh \
+  crates/onetaskgraph-github-projects-e2e/tests/live.rs; do
+  select_after_editing "$lane_input" > /dev/null
+  for job in test-linux test-macos test-windows; do
+    if ! run_job "$job" --select-only > "$scratch/lane-$job.txt"; then
+      echo "check-affected-selection: $job could not plan a diff of $lane_input; run scripts/ci-job.sh $job --select-only with NX_BASE and NX_HEAD naming that diff, then fix its Nx error." >&2
+      exit 1
+    fi
+    plan="$(plan_of "$job" "$scratch/lane-$job.txt")"
+    before=$failures
+    main=false asset=false
+    selection_contains "$plan" "$GITHUB_MAIN_SESSION" && main=true
+    selection_contains "$plan" "$GITHUB_ASSET_SESSION" && asset=true
+    if [ "$job" = test-linux ] && ! { "$main" && "$asset"; }; then
+      echo "check-affected-selection: editing $lane_input — test-linux, the job holding the GitHub credentials, must select both $GITHUB_MAIN_SESSION and $GITHUB_ASSET_SESSION; restore the lane's inputs or scripts/ci-job.sh's contributor selection, then re-run this guard." >&2
+      failures=$((failures + 1))
+    elif [ "$main" != "$asset" ]; then
+      echo "check-affected-selection: editing $lane_input — $job selects only one GitHub live contributor (main: $main, assets: $asset); the two are selected together or not at all, so restore scripts/ci-job.sh's contributor selection, then re-run this guard." >&2
+      failures=$((failures + 1))
+    fi
+    report_on_failure "$job on a diff of $lane_input" "$plan" "$before"
+  done
+  # The e2e suite's own files are the one lane input that does not reach the plugin, so they are
+  # where the job itself has to add the main session: the last diff stays for the runs below.
+  [ "$lane_input" = crates/onetaskgraph-github-projects-e2e/tests/live.rs ] || reset_scratch
+done
+# Run the real Linux job over that diff with disposable target commands, keeping CI and Nx
+# real: the asset journey is selected by the graph and the main session by the job, and a
+# failure of the main session the job added must fail the job as well.
 for outcome in success failure; do
   (cd "$scratch/repo" && python3 - "$outcome" <<'PYTARGETS'
 import json
@@ -319,19 +387,19 @@ PYTARGETS
   )
   status=0
   run_job test-linux \
-    > "$scratch/core-run-$outcome.txt" 2>&1 || status=$?
+    > "$scratch/lane-run-$outcome.txt" 2>&1 || status=$?
   if [ "$outcome" = success ]; then
     if [ "$status" -ne 0 ]; then
-      cat "$scratch/core-run-$outcome.txt" >&2
+      cat "$scratch/lane-run-$outcome.txt" >&2
       failures=$((failures + 1))
     fi
-    for task in onetaskgraph-github-projects:test onetaskgraph-github-projects-e2e:test; do
-      if ! sed -n 's/^ci-job: test-linux: ran //p' "$scratch/core-run-$outcome.txt" | tr ' ' '\n' | grep -qxF "$task"; then
+    for task in "$GITHUB_MAIN_SESSION" "$GITHUB_ASSET_SESSION"; do
+      if ! sed -n 's/^ci-job: test-linux: ran //p' "$scratch/lane-run-$outcome.txt" | tr ' ' '\n' | grep -qxF "$task"; then
         echo "check-affected-selection: Linux did not run $task; restore the run-many contributor expansion in scripts/ci-job.sh, then re-run this guard." >&2
         failures=$((failures + 1))
       fi
     done
-  elif [ "$status" -eq 0 ] || ! grep -qF "onetaskgraph-github-projects:test" "$scratch/core-run-$outcome.txt"; then
+  elif [ "$status" -eq 0 ] || ! grep -qF "$GITHUB_MAIN_SESSION" "$scratch/lane-run-$outcome.txt"; then
     echo "check-affected-selection: Linux accepted a failed main session; fix run_phase status propagation in scripts/ci-job.sh, then re-run this guard." >&2
     failures=$((failures + 1))
   fi
@@ -348,11 +416,11 @@ exec "$(dirname "$0")/nx.real" "$@"
 NXWRAPPER
 chmod +x "$scratch/repo/node_modules/.bin/nx"
 if run_job test-linux --select-only \
-  > "$scratch/core-replan.txt" 2>&1; then
+  > "$scratch/lane-replan.txt" 2>&1; then
   echo "check-affected-selection: Linux accepted failed replacement planning; return failure from run_phase when its second selected_tasks call fails, then re-run this guard." >&2
   failures=$((failures + 1))
 fi
-if ! grep -qF "induced replacement planning failure" "$scratch/core-replan.txt"; then
+if ! grep -qF "induced replacement planning failure" "$scratch/lane-replan.txt"; then
   echo "check-affected-selection: replacement planning refusal lost its cause; preserve Nx stderr in selected_tasks in scripts/ci-job.sh, then re-run this guard." >&2
   failures=$((failures + 1))
 fi

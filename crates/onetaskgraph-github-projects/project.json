@@ -121,6 +121,21 @@
         "{workspaceRoot}/target/debug/telemetry/github-live-session/*/assets.json"
       ]
     },
+    "build": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "cargo test --quiet -p onetaskgraph-github-projects --all-features --locked --no-run"
+      },
+      "cache": false,
+      "//": "This crate's test binaries, built and run by nothing here: onetaskgraph-github-projects-e2e's stand-in pairs spawn its `plugin` (the GitHub double) and `live` (the main entry point) binaries, so the suite's uninstrumented `test` depends on this rather than on `test`, which would open the main live session. The same units `test` builds, so neither relinks what the other runs. Uncached: its result is binaries, which no cache entry here holds.",
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ]
+    },
     "coverage": {
       "executor": "nx:run-commands",
       "options": {

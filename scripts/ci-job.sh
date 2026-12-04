@@ -76,8 +76,9 @@ case "$JOB" in
 1 run scripts:distribution-test -"
     ;;
   test-linux)
-    # And the live e2e suites' `test` runs only their credentialed journeys, coverage running
-    # the rest of them, as it does every tagged crate's (scripts/live-crate-test.sh). The live
+    # And the Linear e2e suite's `test` runs only its credentialed journey, coverage running the
+    # rest of it, as it does every tagged crate's (scripts/live-crate-test.sh); the GitHub e2e
+    # suite's credentialed journey is a project of its own and its stand-ins are coverage's. The live
     # crates' own suites (tagged coverage:uninstrumented) run every case uninstrumented in
     # `test` and contribute no coverage: the user's decision of 2026-10-30.
     export ONETASKGRAPH_TESTS_UNDER_COVERAGE=1
@@ -262,10 +263,15 @@ run_phase() {
   if ! plan="$(selected_tasks "$phase" "${arguments[@]}" | tr -d '\r')"; then
     return 1
   fi
-  # Assets wait for the main record inside their journey. Select its producer beside
-  # them, including Linux where budgets deliberately skip task dependencies.
+  # The GitHub live lane's two contributors run together or not at all. The asset journey is a
+  # project of its own (onetaskgraph-github-projects-e2e-live), which only the lane's own inputs
+  # select — the plugin, the e2e suite's own files and the live harness scripts — and never the
+  # engine or the binary, whose changes reach only the suite's stand-in journeys. Its journey
+  # waits for the main session's record, so wherever the graph selects it without the plugin's
+  # main session (a change to the suite's own files), that session is added beside it, including
+  # on Linux where budgets deliberately skip task dependencies. Nothing else adds a contributor.
   if [[ ",$targets," == *",test,"* ]] \
-    && grep -qxF "onetaskgraph-github-projects-e2e:test" <<<"$plan" \
+    && grep -qxF "onetaskgraph-github-projects-e2e-live:test" <<<"$plan" \
     && ! grep -qxF "onetaskgraph-github-projects:test" <<<"$plan"; then
     projects="$(printf '%s\n' "$plan" | sed -n 's/:test$//p; s/:budgets$//p' | sort -u | paste -sd, -)"
     arguments=(run-many -t "${target_words[@]}" "--projects=$projects,onetaskgraph-github-projects")

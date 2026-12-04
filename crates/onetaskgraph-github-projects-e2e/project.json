@@ -2,8 +2,8 @@
   "$schema": "../../node_modules/nx/schemas/project-schema.json",
   "name": "onetaskgraph-github-projects-e2e",
   "projectType": "application",
-  "tags": ["lang:rust", "layer:e2e"],
-  "//": "A test-only member holding only tests/, which spawn the binary onetaskgraph:build made. Its implicitDependencies are the plugin crate it exercises, so a change to that plugin selects it and a change to a sibling plugin does not; the binary, the engine and the shared harness it also exercises are named in its own `default` named input instead, which Nx treats as touching this project when they change without the graph edge that would make every plugin's change select it through them. scripts/check-nx-graph.sh reconciles both halves against the Cargo graph, and scripts/check-affected-selection.sh proves the selection against real Nx.",
+  "tags": ["lang:rust", "layer:e2e", "test-in-coverage:crate"],
+  "//": "A test-only member holding only tests/, which spawn the binary onetaskgraph:build made. Its implicitDependencies are the plugin crate it exercises, so a change to that plugin selects it and a change to a sibling plugin does not; the binary, the engine and the shared harness it also exercises are named in its own `default` named input instead, which Nx treats as touching this project when they change without the graph edge that would make every plugin's change select it through them. What those inputs select is the suite's stand-in journeys and nothing credentialed: its `test` and `coverage` run every journey against loopback boards with the GitHub lane not selected, and the credentialed asset journey is the project at live/project.json (onetaskgraph-github-projects-e2e-live), which the plugin crate (with the live crates it depends on), this suite's own files and scripts/live-crate-test.sh select and the engine, the binary and the shared harness do not. scripts/check-nx-graph.sh reconciles both halves against the Cargo graph, and scripts/check-affected-selection.sh proves the selection against real Nx and each CI job's plan.",
   "implicitDependencies": [
     "onetaskgraph-github-projects",
     "onetaskgraph-plugin-api",
@@ -47,9 +47,7 @@
     },
     "check": {
       "executor": "nx:noop",
-      "//": "llmlint: ignore-block[external_service_suite_stays_out_of_the_affected_tier] AGENTS.md requires hosted live journeys to be ordinary required tests selected by their plugin diff: an advisory lane let an invalid GitHub query merge. This node explicitly owes a credential-and-nomination-gated live asset copy under Session::open, so the domain check must include its ordinary test target.",
-      "dependsOn": ["format-check", "lint", "typecheck", "test", "coverage", "budgets"],
-      "// end": "llmlint: ignore-end[external_service_suite_stays_out_of_the_affected_tier]"
+      "dependsOn": ["format-check", "lint", "typecheck", "test", "coverage", "budgets"]
     },
     "format": {
       "executor": "nx:run-commands",
@@ -79,63 +77,25 @@
     },
     "test": {
       "executor": "nx:run-commands",
-      "// live": "llmlint: ignore-block[external_service_suite_stays_out_of_the_affected_tier] This node requires the credentialed asset journey as an ordinary test under the existing Session admission and allowance preconditions. Repository policy deliberately makes hosted journeys required under affected selection, because an advisory lane allowed a refused query to merge.",
       "options": {
-        "command": "bash scripts/live-crate-test.sh onetaskgraph-github-projects-e2e live disposable_task_and_document_asset_copies --also-build onetaskgraph-github-projects"
+        "command": "cargo test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked",
+        "env": {
+          "GITHUB_LIVE_SELECTION": "not-selected"
+        }
       },
-      "// end": "llmlint: ignore-end[external_service_suite_stays_out_of_the_affected_tier]",
-      "// live order": "The asset journey waits for the main record internally, so loopback tests run beside the main session. CI selects both contributors; budgets waits on both.",
-      "dependsOn": ["onetaskgraph:build"],
-      "//": "Spawns target/debug/onetaskgraph, which onetaskgraph:build alone produces and this target depends on; it never builds the onetaskgraph package itself, so it cannot relink the file another spawner is running. scripts/check-workspace-config.sh holds the arrangement.",
-      "outputs": [
-        "{workspaceRoot}/target/debug/telemetry/onetaskgraph-github-projects-e2e/*.json",
-        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/main.json",
-        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/assets.json"
-      ],
+      "dependsOn": ["onetaskgraph:build", "onetaskgraph-github-projects:build"],
+      "//": "The suite's stand-in journeys: every test of the crate with the GitHub lane not selected, so its two live journeys say so and skip whatever credential the environment holds, and nothing here opens a session. The credentialed asset journey runs in onetaskgraph-github-projects-e2e-live:test instead. Tagged test-in-coverage:crate: on Linux its coverage runs this same suite instrumented, with the credentials cleared, in place of it. Its live_pair entry points spawn the plugin's `plugin` and `live` test binaries, which onetaskgraph-github-projects:build makes without running the plugin's live journey. Spawns target/debug/onetaskgraph, which onetaskgraph:build alone produces and this target depends on; it never builds the onetaskgraph package itself, so it cannot relink the file another spawner is running. scripts/check-workspace-config.sh holds the arrangement.",
+      "outputs": ["{workspaceRoot}/target/debug/telemetry/onetaskgraph-github-projects-e2e/*.json"],
       "inputs": [
         "versionFreeNpm",
         "{workspaceRoot}/.tool-versions",
         "default",
         "^default",
         {
-          "env": "GH_PROJECTS_TOKEN"
-        },
-        {
-          "env": "GH_PROJECTS_OWNER"
-        },
-        {
-          "env": "GH_PROJECTS_NUMBER"
-        },
-        {
-          "env": "GH_PROJECTS_REPOSITORY"
-        },
-        {
-          "env": "ONETASKGRAPH_LIVE_REQUIRED"
-        },
-        {
-          "env": "GITHUB_LIVE_SELECTION"
-        },
-        {
-          "env": "GITHUB_LIVE_SESSION_ID"
-        },
-        {
-          "env": "GITHUB_LIVE_SESSION_DIR"
-        },
-        {
-          "env": "GITHUB_LIVE_SOURCE_REVISION"
-        },
-        "{workspaceRoot}/scripts/live-crate-test.sh",
-        {
           "env": "ONETASKGRAPH_TESTS_UNDER_COVERAGE"
         },
         {
           "runtime": "node -p process.platform"
-        },
-        {
-          "env": "GITHUB_RUN_ID"
-        },
-        {
-          "env": "GITHUB_RUN_ATTEMPT"
         }
       ]
     },
@@ -172,11 +132,9 @@
     },
     "budgets": {
       "executor": "nx:run-commands",
-      "// live dependency": "llmlint: ignore-block[external_service_suite_stays_out_of_the_affected_tier] This task requires report-only whole-session pricing after both domain tests; the explicit main dependency joins the same Nx task once and prevents reporting before both current records exist.",
-      "dependsOn": ["test", "onetaskgraph-github-projects:test"],
-      "// live dependency end": "llmlint: ignore-end[external_service_suite_stays_out_of_the_affected_tier]",
+      "dependsOn": ["test"],
       "options": {
-        "command": "python3 crates/onetaskgraph-github-projects-e2e/lane_runner.py budgets"
+        "command": "python3 crates/onetaskgraph-github-projects-e2e/lane_runner.py budgets --offline"
       },
       "cache": true,
       "inputs": [
@@ -186,25 +144,7 @@
           "dependentTasksOutputFiles": "**/telemetry/onetaskgraph-github-projects-e2e/*.json"
         },
         {
-          "env": "GITHUB_LIVE_SELECTION"
-        },
-        {
-          "env": "GITHUB_LIVE_SESSION_ID"
-        },
-        {
-          "env": "GITHUB_LIVE_SESSION_DIR"
-        },
-        {
-          "env": "GITHUB_LIVE_SOURCE_REVISION"
-        },
-        {
-          "env": "GH_PROJECTS_TOKEN"
-        },
-        {
           "env": "GITHUB_BUDGET_RESULTS_FILE"
-        },
-        {
-          "dependentTasksOutputFiles": "**/telemetry/github-live-session/**/*.json"
         },
         {
           "runtime": "node -p process.platform"
@@ -212,7 +152,7 @@
         "versionFreeNpm",
         "{workspaceRoot}/.tool-versions"
       ],
-      "//": "Reports the current complete main/assets pair and ordinary offline telemetry through onebudgetspec. Current identity inputs prevent stale-session cache reuse. Credentialless or explicitly not-selected runs print live measurement unavailable and retain offline budgets.",
+      "//": "Reports every budget of budgets.yaml but the live session's, over the telemetry this suite's stand-in journeys recorded, through onebudgetspec. The live-session budget is onetaskgraph-github-projects-e2e-live:budgets', which waits on both live contributors, so nothing here depends on the plugin's main session.",
       "outputs": [
         "{workspaceRoot}/target/budget-results/onetaskgraph-github-projects-e2e-budget-results.json"
       ]

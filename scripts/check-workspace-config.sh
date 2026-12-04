@@ -35,6 +35,9 @@ project_files = sorted(
         Path("scripts/project.json"),
         Path("screenshots/project.json"),
         Path("pool-maintenance/project.json"),
+        # The GitHub e2e suite's credentialed asset journey, a project of its own inside that
+        # crate's directory so the engine's inputs never select it (AGENTS.md).
+        Path("crates/onetaskgraph-github-projects-e2e/live/project.json"),
         Path(".github/cache-policy/project.json"),
         Path(".github/nx-policy/project.json"),
         Path(".github/reporting/project.json"),

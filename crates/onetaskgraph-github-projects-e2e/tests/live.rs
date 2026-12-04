@@ -1375,6 +1375,8 @@ fn malformed_live_demand_is_refused_before_admission() {
             "--exact",
             "--nocapture",
         ])
+        // Selected, so the demand is read whatever selection the suite's own run was given.
+        .env("GITHUB_LIVE_SELECTION", "run")
         .env(
             "ONETASKGRAPH_LIVE_REQUIRED",
             std::ffi::OsString::from_vec(vec![0xff]),
@@ -1606,6 +1608,9 @@ fn credentialless_asset_entry_point_never_writes_live_evidence() {
             "--exact",
             "--nocapture",
         ])
+        // Selected, so what keeps the session shut is the missing credential alone, whatever
+        // selection the suite's own run was given.
+        .env("GITHUB_LIVE_SELECTION", "run")
         .env("ONETASKGRAPH_LIVE_REQUIRED", "0")
         .env("GITHUB_LIVE_SESSION_DIR", &directory)
         .env("GITHUB_LIVE_SESSION_ID", "credentialless-test")
@@ -1620,7 +1625,9 @@ fn credentialless_asset_entry_point_never_writes_live_evidence() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("live asset journey did not run"));
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("live asset journey did not run"), "{said}");
+    assert!(!said.contains("did not select the lane"), "{said}");
     assert!(!directory.join("assets.json").exists());
 }
 

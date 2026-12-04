@@ -1,0 +1,146 @@
+{
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "name": "onetaskgraph-github-projects-e2e-live",
+  "projectType": "application",
+  "tags": ["layer:live-lane"],
+  "//": "The GitHub live lane's second contributor: the e2e suite's credentialed asset journey and the live-session budget that prices it beside the plugin's main session, and nothing else. It is a project of its own so that what selects it is the lane's own inputs — the plugin crate and the live harness crates through implicitDependencies, and the e2e suite's own files and scripts/live-crate-test.sh as {workspaceRoot} inputs — and never the engine, the binary or the shared harness, which select only the suite's stand-in journeys in onetaskgraph-github-projects-e2e. It names no edge to that suite, because the suite's engine inputs would reach it through one. scripts/ci-job.sh adds onetaskgraph-github-projects:test wherever this project's test is selected without it, and scripts/check-affected-selection.sh proves both directions against real Nx and each CI job's plan.",
+  "implicitDependencies": [
+    "onetaskgraph-github-projects",
+    "onetaskgraph-live",
+    "onetaskgraph-github-live"
+  ],
+  "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "{workspaceRoot}/crates/onetaskgraph-github-projects-e2e/**/*",
+      "!{workspaceRoot}/crates/onetaskgraph-github-projects-e2e/Cargo.toml",
+      "{workspaceRoot}/scripts/live-crate-test.sh",
+      "sharedGlobals"
+    ]
+  },
+  "// live": "llmlint: ignore-block[external_service_suite_stays_out_of_the_affected_tier] This project is the edge AGENTS.md requires a hosted live journey to sit behind: an ordinary required test selected only by its lane's own inputs (the plugin, the e2e suite's own files and the live harness scripts), because an advisory lane once let a refused query merge.",
+  "targets": {
+    "test": {
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "bash scripts/live-crate-test.sh onetaskgraph-github-projects-e2e live disposable_task_and_document_asset_copies --journey-only"
+      },
+      "dependsOn": ["onetaskgraph:build"],
+      "//": "The credentialed asset journey alone, on every platform; without a credential it skips. It waits for the main session's record inside the journey, so it runs beside onetaskgraph-github-projects:test rather than after it. Spawns target/debug/onetaskgraph, which onetaskgraph:build alone produces.",
+      "outputs": [
+        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/main.json",
+        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/assets.json"
+      ],
+      "inputs": [
+        "versionFreeNpm",
+        "{workspaceRoot}/.tool-versions",
+        "default",
+        "^default",
+        {
+          "env": "GH_PROJECTS_TOKEN"
+        },
+        {
+          "env": "GH_PROJECTS_OWNER"
+        },
+        {
+          "env": "GH_PROJECTS_NUMBER"
+        },
+        {
+          "env": "GH_PROJECTS_REPOSITORY"
+        },
+        {
+          "env": "ONETASKGRAPH_LIVE_REQUIRED"
+        },
+        {
+          "env": "GITHUB_LIVE_SELECTION"
+        },
+        {
+          "env": "GITHUB_LIVE_SESSION_ID"
+        },
+        {
+          "env": "GITHUB_LIVE_SESSION_DIR"
+        },
+        {
+          "env": "GITHUB_LIVE_SOURCE_REVISION"
+        },
+        {
+          "env": "ONETASKGRAPH_TESTS_UNDER_COVERAGE"
+        },
+        {
+          "runtime": "node -p process.platform"
+        },
+        {
+          "env": "GITHUB_RUN_ID"
+        },
+        {
+          "env": "GITHUB_RUN_ATTEMPT"
+        }
+      ]
+    },
+    "budgets": {
+      "executor": "nx:run-commands",
+      "//": "The live-session budget alone, priced over the current main/assets pair once both contributors have run; the explicit main dependency joins the same Nx task once. Credentialless or explicitly not-selected runs print the measurement unavailable and save an empty report.",
+      "dependsOn": ["test", "onetaskgraph-github-projects:test"],
+      "options": {
+        "command": "python3 crates/onetaskgraph-github-projects-e2e/lane_runner.py budgets --live"
+      },
+      "cache": true,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "env": "GITHUB_LIVE_SELECTION"
+        },
+        {
+          "env": "GITHUB_LIVE_SESSION_ID"
+        },
+        {
+          "env": "GITHUB_LIVE_SESSION_DIR"
+        },
+        {
+          "env": "GITHUB_LIVE_SOURCE_REVISION"
+        },
+        {
+          "env": "GH_PROJECTS_TOKEN"
+        },
+        {
+          "env": "GITHUB_BUDGET_RESULTS_FILE"
+        },
+        {
+          "dependentTasksOutputFiles": "**/telemetry/github-live-session/**/*.json"
+        },
+        {
+          "runtime": "node -p process.platform"
+        },
+        "versionFreeNpm",
+        "{workspaceRoot}/.tool-versions"
+      ],
+      "outputs": [
+        "{workspaceRoot}/target/budget-results/onetaskgraph-github-projects-e2e-live-budget-results.json"
+      ]
+    },
+    "check": {
+      "executor": "nx:noop",
+      "dependsOn": ["test", "budgets"]
+    },
+    "bootstrap": {
+      "executor": "nx:noop"
+    },
+    "format": {
+      "executor": "nx:noop"
+    },
+    "format-check": {
+      "executor": "nx:noop"
+    },
+    "lint": {
+      "executor": "nx:noop"
+    },
+    "typecheck": {
+      "executor": "nx:noop"
+    },
+    "coverage": {
+      "executor": "nx:noop"
+    }
+  },
+  "// live end": "llmlint: ignore-end[external_service_suite_stays_out_of_the_affected_tier]"
+}

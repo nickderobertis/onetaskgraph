@@ -93,7 +93,7 @@ fn real_nx_orders_both_contributions_and_keeps_one_main_task() {
             "nx",
             "run-many",
             "-p",
-            "onetaskgraph-github-projects,onetaskgraph-github-projects-e2e",
+            "onetaskgraph-github-projects,onetaskgraph-github-projects-e2e,onetaskgraph-github-projects-e2e-live",
             "-t",
             "test,budgets",
         ])
@@ -121,17 +121,23 @@ fn real_nx_orders_both_contributions_and_keeps_one_main_task() {
             .count(),
         1
     );
-    // The suite's loopback binaries run beside the plugin's main session: its test target does
-    // not wait on the plugin's, and the asset journey itself waits for the main record before it
-    // makes a request. Budgets, which report the session, still wait on both.
+    // The asset journey runs beside the plugin's main session: its test target does not wait
+    // on the plugin's, and the journey itself waits for the main record before it makes a
+    // request. Neither does the suite's own test, which runs its stand-in journeys alone.
+    // Budgets, which report the session, still wait on both contributors.
     let dependencies = &graph["tasks"]["dependencies"];
-    assert!(
-        !dependencies["onetaskgraph-github-projects-e2e:test"]
-            .as_array()
-            .unwrap()
-            .contains(&json!("onetaskgraph-github-projects:test")),
-        "the suite's loopback binaries must not wait behind the plugin's main session"
-    );
+    for task in [
+        "onetaskgraph-github-projects-e2e-live:test",
+        "onetaskgraph-github-projects-e2e:test",
+    ] {
+        assert!(
+            !dependencies[task]
+                .as_array()
+                .unwrap()
+                .contains(&json!("onetaskgraph-github-projects:test")),
+            "{task} must not wait behind the plugin's main session"
+        );
+    }
     let project: Value = serde_json::from_slice(
         &std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("project.json"))
             .unwrap(),
@@ -144,26 +150,34 @@ fn real_nx_orders_both_contributions_and_keeps_one_main_task() {
             .contains(&json!("onetaskgraph-github-projects:coverage")),
         "the instrumented pair needs the plugin's compiled fixture and main binaries first"
     );
-    let budgets = dependencies["onetaskgraph-github-projects-e2e:budgets"]
+    let budgets = dependencies["onetaskgraph-github-projects-e2e-live:budgets"]
         .as_array()
         .unwrap();
-    assert!(budgets.contains(&json!("onetaskgraph-github-projects-e2e:test")));
+    assert!(budgets.contains(&json!("onetaskgraph-github-projects-e2e-live:test")));
     assert!(budgets.contains(&json!("onetaskgraph-github-projects:test")));
-    for name in [
-        "onetaskgraph-github-projects",
-        "onetaskgraph-github-projects-e2e",
-    ] {
-        let project: Value = serde_json::from_slice(
-            &std::fs::read(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                    .parent()
-                    .unwrap()
-                    .join(name)
-                    .join("project.json"),
-            )
-            .unwrap(),
-        )
+    // The suite's own budgets report its stand-in journeys alone, so they reach no live session:
+    // otherwise every change selecting the suite, the engine's included, would open the lane.
+    let offline = dependencies["onetaskgraph-github-projects-e2e:budgets"]
+        .as_array()
         .unwrap();
+    assert_eq!(
+        offline,
+        &vec![json!("onetaskgraph-github-projects-e2e:test")]
+    );
+    let crates = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap();
+    for (name, file) in [
+        (
+            "onetaskgraph-github-projects",
+            crates.join("onetaskgraph-github-projects/project.json"),
+        ),
+        (
+            "onetaskgraph-github-projects-e2e-live",
+            crates.join("onetaskgraph-github-projects-e2e/live/project.json"),
+        ),
+    ] {
+        let project: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         let inputs = project["targets"]["test"]["inputs"].as_array().unwrap();
         for identity in [
             "GITHUB_LIVE_SESSION_ID",
@@ -279,6 +293,77 @@ fn budget_adapter_uses_the_real_checker_and_never_substitutes_missing_live_evide
             .contains("invalid propagated GitHub live selection")
     );
     assert!(!String::from_utf8_lossy(&output.stdout).contains("budget github-asset"));
+}
+
+/// The suite's two budgets targets split one file: `--offline` (the suite's own, which the
+/// engine's changes select) never judges the live session, and `--live` (the asset journey's
+/// project, which only the lane's own inputs select) judges nothing else.
+#[test]
+fn each_budget_scope_judges_only_its_own_side_of_the_live_session() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.subdirectory("budget-scopes");
+    std::fs::create_dir_all(&root).unwrap();
+    let results = root.join("budget-results.json");
+    let runner = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lane_runner.py");
+    let run = |scope: &str, ids: &[&str], credential: bool| {
+        let mut command = std::process::Command::new("python3");
+        command
+            .arg(&runner)
+            .args(["budgets", scope])
+            .args(ids)
+            .env("GITHUB_ASSET_TELEMETRY_DIR", root.join("missing-offline"))
+            .env("GITHUB_BUDGET_RESULTS_FILE", &results)
+            .env("GITHUB_LIVE_SESSION_DIR", root.join("missing-live"))
+            .env("GITHUB_LIVE_SESSION_ID", "scope-fixture")
+            .env("GITHUB_LIVE_SOURCE_REVISION", "a".repeat(40))
+            .env("GITHUB_LIVE_SELECTION", "run")
+            .env_remove("GH_PROJECTS_TOKEN");
+        if credential {
+            command.env("GH_PROJECTS_TOKEN", "fixture-token");
+        }
+        let _ = std::fs::remove_file(&results);
+        let output = command.output().unwrap();
+        let saved: Value =
+            serde_json::from_slice(&std::fs::read(&results).unwrap_or_else(|error| {
+                panic!("no results saved at {}: {error}", results.display())
+            }))
+            .unwrap();
+        let judged: Vec<String> = saved["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|result| result["id"].as_str().unwrap().to_owned())
+            .collect();
+        (output, judged)
+    };
+    // Selected and credentialed, the offline scope still leaves the live session out.
+    let (output, judged) = run(
+        "--offline",
+        &[
+            "github-asset-requests-per-new-asset",
+            "github-live-session-points",
+        ],
+        true,
+    );
+    assert_eq!(judged, ["github-asset-requests-per-new-asset"]);
+    let said = String::from_utf8_lossy(&output.stdout);
+    assert!(!said.contains("github-live-session-points"), "{said}");
+    // The live scope judges the session alone, and never substitutes missing evidence for it.
+    let (output, judged) = run("--live", &[], true);
+    assert!(!output.status.success());
+    assert_eq!(judged, ["github-live-session-points"]);
+    // Without a credential it says so, judges nothing and passes, saving an empty report.
+    let (output, judged) = run("--live", &[], false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(judged.is_empty(), "{judged:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("github-live-session-points unavailable: no GitHub credential was supplied")
+    );
 }
 
 #[test]

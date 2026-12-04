@@ -239,7 +239,27 @@ test("Nx's own hash file details retain every original cached target's file inpu
       if (id === "workspace:coverage-clear") continue;
       assert.ok(current[id], `${id}: original task still runs`);
       const details = current[id];
-      if (/^(onetaskgraph[^:]*|sdk-[^:]+):(test|test-uncovered|coverage)$/.test(id))
+      // #3961 split this one deliberately: the credentialed asset journey it ran moved, as its
+      // own project, behind the GitHub lane's own inputs, and the suite runs its stand-ins.
+      if (id === "onetaskgraph-github-projects-e2e:test") {
+        assert.equal(
+          current["onetaskgraph-github-projects-e2e-live:test"].definition.options.command,
+          task.definition.options.command.replace(
+            "--also-build onetaskgraph-github-projects",
+            "--journey-only",
+          ),
+          `${id}: its credentialed journey runs, unchanged, as the live project's test`,
+        );
+        assert.deepEqual(
+          details.definition.options,
+          {
+            command:
+              "cargo test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked",
+            env: { GITHUB_LIVE_SELECTION: "not-selected" },
+          },
+          `${id}: runs the whole suite with the lane not selected`,
+        );
+      } else if (/^(onetaskgraph[^:]*|sdk-[^:]+):(test|test-uncovered|coverage)$/.test(id))
         assert.deepEqual(
           details.definition.options,
           task.definition.options,
@@ -252,6 +272,10 @@ test("Nx's own hash file details retain every original cached target's file inpu
         `${id}: only the approved Rust coverage target becomes uncached`,
       );
       const covered = new Set(details.inputs.files);
+      // What the split suite's credentialed journey read is read where that journey moved.
+      if (id === "onetaskgraph-github-projects-e2e:test")
+        for (const file of current["onetaskgraph-github-projects-e2e-live:test"].inputs.files)
+          covered.add(file);
       // A task outside the Rust crates reads no Cargo file unless a digest above names it, which
       // is the narrowing; the test below proves each closure against cargo's own answer.
       const cargoFile = (file) => /(^|\/)Cargo\.(toml|lock)$/.test(file);
@@ -823,7 +847,7 @@ test("raw text readers invalidate on formatting the semantic digest intentionall
 
 test("both GitHub Projects targets include run and attempt nonces on every OS", () => {
   const dir = fixture("github-nonces", "HEAD", true);
-  const ids = ["onetaskgraph-github-projects:test", "onetaskgraph-github-projects-e2e:test"];
+  const ids = ["onetaskgraph-github-projects:test", "onetaskgraph-github-projects-e2e-live:test"];
   const initial = hashes(dir, ids);
   for (const [key, value] of [
     ["GITHUB_RUN_ID", "1002"],

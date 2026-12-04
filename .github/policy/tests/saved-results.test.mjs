@@ -57,6 +57,10 @@ const SAVING = {
     file: "crates/onetaskgraph-github-projects-e2e/project.json",
     cached: true,
   },
+  "onetaskgraph-github-projects-e2e-live": {
+    file: "crates/onetaskgraph-github-projects-e2e/live/project.json",
+    cached: true,
+  },
   "onetaskgraph-linear-e2e": {
     file: "crates/onetaskgraph-linear-e2e/project.json",
     cached: true,
@@ -138,6 +142,8 @@ test("every target test-linux runs saves its own file, and Nx restores it where 
     const programs = {
       "report-job": ".github/reporting/check_budgets.py",
       "onetaskgraph-github-projects-e2e": "crates/onetaskgraph-github-projects-e2e/lane_runner.py",
+      "onetaskgraph-github-projects-e2e-live":
+        "crates/onetaskgraph-github-projects-e2e/lane_runner.py",
     };
     const text = programs[name] ? read(programs[name]) : command(target);
     assert.ok(text.includes(results(name)), `${name}:budgets saves ${results(name)}`);
