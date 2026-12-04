@@ -239,7 +239,27 @@ test("Nx's own hash file details retain every original cached target's file inpu
       if (id === "workspace:coverage-clear") continue;
       assert.ok(current[id], `${id}: original task still runs`);
       const details = current[id];
-      if (/^(onetaskgraph[^:]*|sdk-[^:]+):(test|test-uncovered|coverage)$/.test(id))
+      // #3961 split this one deliberately: the credentialed asset journey it ran moved, as its
+      // own project, behind the GitHub lane's own inputs, and the suite runs its stand-ins.
+      if (id === "onetaskgraph-github-projects-e2e:test") {
+        assert.equal(
+          current["onetaskgraph-github-projects-e2e-live:test"].definition.options.command,
+          task.definition.options.command.replace(
+            "--also-build onetaskgraph-github-projects",
+            "--journey-only",
+          ),
+          `${id}: its credentialed journey runs, unchanged, as the live project's test`,
+        );
+        assert.deepEqual(
+          details.definition.options,
+          {
+            command:
+              "cargo test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked",
+            env: { GITHUB_LIVE_SELECTION: "not-selected" },
+          },
+          `${id}: runs the whole suite with the lane not selected`,
+        );
+      } else if (/^(onetaskgraph[^:]*|sdk-[^:]+):(test|test-uncovered|coverage)$/.test(id))
         assert.deepEqual(
           details.definition.options,
           task.definition.options,
