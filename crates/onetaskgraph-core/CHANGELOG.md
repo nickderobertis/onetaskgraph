@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.0...onetaskgraph-core-v0.18.1) - 2026-12-04
+
+### Fixed
+
+- *(copy)* screen private qualified ids and every exposed field of a public copy ([#4140](https://github.com/nickderobertis/onetaskgraph/pull/4140))
+- *(copy)* remove a private address a public copy names at the end of a sentence ([#4137](https://github.com/nickderobertis/onetaskgraph/pull/4137))
+
 ## [0.18.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.17.6...onetaskgraph-core-v0.18.0) - 2026-12-04
 
 ### Added
