@@ -161,6 +161,14 @@ NOT_METHODS = {
         "not a message: §4.21 says the engine answers it for a hosted source by the trait's "
         "default, no type mirrored"
     ),
+    "projected_locations": (
+        "not a message: §4.5 says the engine answers it for a hosted source by the trait's "
+        "default, no location, and matches a projected location against stored metadata"
+    ),
+    "projected_fields": (
+        "not a message: §4.5 says the engine answers it for a hosted source by the trait's "
+        "default, no value"
+    ),
     "update_tasks": (
         "not a message: §4.21 says the engine answers it for a hosted source by the trait's "
         "default, one `update_task` per update"

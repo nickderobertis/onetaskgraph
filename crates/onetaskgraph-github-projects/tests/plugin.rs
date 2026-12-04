@@ -5487,6 +5487,7 @@ async fn every_predicate_a_task_query_carries_is_applied() {
             commented_since: None,
             metadata: Vec::new(),
             origin: None,
+            projected: Vec::new(),
         };
     let none = LabelFilter::default();
 
@@ -5579,6 +5580,7 @@ async fn every_predicate_a_task_query_carries_is_applied() {
                 commented_since: None,
                 metadata: Vec::new(),
                 origin: None,
+                projected: Vec::new(),
             },
         ),
     ] {
@@ -17212,6 +17214,55 @@ async fn comment_activity_is_answered_by_the_board_scoped_search_and_each_candid
         fixture.comment_reads(),
         ["I_fresh", "I_foreign", "I_retitled"],
         "comments read for the search's candidates on this board, and for no other issue"
+    );
+}
+
+#[tokio::test]
+async fn task_details_after_a_comment_activity_read_ask_github_only_for_the_tasks_it_did_not_hold()
+{
+    let fixture = comment_activity_board();
+    let source = source(&fixture);
+    selected_tasks(source.as_ref(), &commented_since(Vec::new())).await;
+    let documents = fixture.documents().len();
+    let comment_reads = fixture.comment_reads().len();
+
+    // `I_fresh` and `I_foreign` were candidates, their first pages held; `I_stale` was not.
+    let read = source
+        .get_task_details(
+            &[native("I_fresh"), native("I_stale"), native("I_foreign")],
+            Some(&page(100)),
+        )
+        .await;
+    let answered: Vec<(String, usize)> = read
+        .into_iter()
+        .map(|detail| {
+            let detail = detail.expect("read").expect("held");
+            let comments = detail
+                .comments
+                .expect("asked for")
+                .expect("read")
+                .expect("an issue's comments");
+            (detail.task.id.0, comments.items.len())
+        })
+        .collect();
+    assert_eq!(
+        answered,
+        [
+            ("I_fresh".to_owned(), 1),
+            ("I_stale".to_owned(), 1),
+            ("I_foreign".to_owned(), 2),
+        ],
+        "each answer in the order asked, the unheld one between the held"
+    );
+    assert_eq!(
+        fixture.documents().len() - documents,
+        1,
+        "one request, for the task no earlier read held"
+    );
+    assert_eq!(
+        fixture.comment_reads()[comment_reads..],
+        ["I_stale".to_owned()],
+        "only the unheld task's comments read again"
     );
 }
 

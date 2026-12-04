@@ -32,7 +32,7 @@ use super::boundary::{Exposure, Held};
 use super::copy::readings;
 use super::delivery::qualified_task;
 use super::{Engine, EngineError, Filters, PriorityCondition, PriorityGuard, Qualified};
-use super::{TaskUpdated, shape_tasks};
+use super::{TaskUpdated, shape_tasks, split_projected};
 use crate::GlobalId;
 
 /// The one version of every batch document this module reads and answers.
@@ -583,7 +583,7 @@ impl Engine {
                 &ProjectFilter::Any,
                 &[],
                 None,
-                &metadata,
+                &split_projected(&metadata, &[], &[]),
                 query.origin.as_ref(),
             );
             searches.push(Search {

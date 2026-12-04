@@ -7,7 +7,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import AwareDatetime, BaseModel, Field, RootModel
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, JsonValue, RootModel
 
 
 class GlobalId(RootModel[str]):
@@ -32,6 +32,108 @@ class AuthorKind(StrEnum):
     AuthorKindPerson = "person"
     AuthorKindBot = "bot"
     AuthorKindUnknown = "unknown"
+
+
+class StatusCategory(StrEnum):
+    StatusCategoryDraft = "draft"
+    StatusCategoryBacklog = "backlog"
+    StatusCategoryTodo = "todo"
+    StatusCategoryQueued = "queued"
+    StatusCategoryInProgress = "in-progress"
+    StatusCategoryInReview = "in-review"
+    StatusCategoryDone = "done"
+    StatusCategoryCancelled = "cancelled"
+    StatusCategoryUnknown = "unknown"
+
+
+class Priority(StrEnum):
+    PriorityNone = "none"
+    PriorityUrgent = "urgent"
+    PriorityHigh = "high"
+    PriorityMedium = "medium"
+    PriorityLow = "low"
+
+
+class Label(BaseModel):
+    id: Annotated[NativeId, Field(description="The source's own opaque identifier.")]
+    name: Annotated[str, Field(description="What a user filtering across sources actually types.")]
+    color: Annotated[
+        str | None,
+        Field(description="The source's own colour for the label, when it has one."),
+    ] = None
+
+
+class Location1(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    url: str
+
+
+class Location2(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+    path: str
+
+
+class Location(RootModel[Location1 | Location2]):
+    root: Annotated[
+        Location1 | Location2,
+        Field(
+            description='Where an entity is, in the one form a consumer can act on without knowing the backend.\n\nExternally tagged with exactly two variants, so the JSON is `{"url": "https://…"}` or\n`{"path": "/home/…"}` and a consumer tells them apart by which key is present. A reader\nhanded one of these knows what to *do* with it — open a link, or print a path and read\nthe file out — which is what a bare string could not have said.\n\nIt carries no third case on purpose. `None` on the field is the third case, and it\nmeans the source did not say where the entity is, which is not the same as saying it is\nnowhere.\n\nThis does **not** redefine, replace or derive from the `url` field of [`Task`],\n[`Project`] or [`Document`]: a source that reports a web URL there goes on reporting\nit, and every existing consumer sees exactly what it saw.'
+        ),
+    ]
+
+
+class Repository(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            description="A repository identified by its normalized origin, without a URL scheme or `.git` suffix."
+        ),
+    ]
+
+
+class TaskRef(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            description="One task named by another task's [`Task::delivers`] or [`Task::delivered_by`].\n\nA string with one of two spellings, decided the way a [`DependencyEndpoint`] decides it:\none holding a colon is `<source>:<native>` and names a task of any source, and one\nwithout is a bare native id naming a task of the source that holds the list. So a\nnative id holding a colon cannot be named bare, exactly as it cannot in\n`onetaskgraph.depends_on`."
+        ),
+    ]
+
+
+class Classification(StrEnum):
+    ClassificationPublic = "public"
+    ClassificationPrivate = "private"
+
+
+class ProjectedField(BaseModel):
+    key: Annotated[
+        str,
+        Field(
+            description="The top-level metadata key the field projects, e.g. `orchestrator.follow-up`."
+        ),
+    ]
+    path: Annotated[
+        list[str],
+        Field(
+            description="The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value."
+        ),
+    ]
+    text: Annotated[
+        str | None,
+        Field(
+            description="The field's text now, a person's edit of it included, or `None` when it holds nothing."
+        ),
+    ] = None
+    shortened: Annotated[
+        bool,
+        Field(
+            description="Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds."
+        ),
+    ]
 
 
 class CommentActivity(BaseModel):
@@ -63,9 +165,127 @@ class CommentActivity(BaseModel):
     body: Annotated[str, Field(description="What it says, byte for byte.")]
 
 
+class Status(BaseModel):
+    category: Annotated[
+        StatusCategory,
+        Field(description="The normalised value filters compare against."),
+    ]
+    name: Annotated[str, Field(description="The source's own label for this status.")]
+
+
+class Task(BaseModel):
+    id: Annotated[NativeId, Field(description="The source's own opaque identifier.")]
+    key: Annotated[
+        str | None,
+        Field(
+            description="The short handle the backend shows people, beside [`id`](Self::id) and never\ninstead of it — a Linear issue's `ENG-123`, a GitHub issue's `1043`.\n\n**It is human-facing and it may change.** A Linear issue moved between teams gets a\nnew identifier and a GitHub issue transferred between repositories gets a new\nnumber, so nothing stores this in place of [`id`](Self::id) and nothing matches on\nit: `id` is what everything stores and matches on, and this is what a person says\nout loud.\n\nAbsent by default, so a source that predates this field — and every source with no\nseparate handle of its own — reads as `None`, which means *this backend has no\nshort handle for this task* rather than *the handle is the id*. A source never\ncopies [`id`](Self::id) here.\n\n**Read-only.** A source derives it on a read and never stores one it is handed: a\ntask arriving on an [`ItemWrite`](crate::ItemWrite) may still hold its source's key,\nand a destination ignores it."
+        ),
+    ] = None
+    title: Annotated[str, Field(description="The one-line summary a user recognises the task by.")]
+    content: Annotated[
+        str | None, Field(description="The long-form body, when the source has one.")
+    ] = None
+    status: Annotated[Status, Field(description="The source's status, normalised and preserved.")]
+    priority: Annotated[
+        Priority,
+        Field(
+            description="The task's priority; `none` means none is set, and a source that cannot hold one\nreports `none`.\n\nDefaulted when a document omits it, so a task written before this field existed —\nand every task of a plugin that predates it — reads as [`Priority::None`]. Always\nwritten, so a reader never has to tell an absent member from a `none` one. Whether a\nsource can hold one at all is [`Capabilities::priority`](crate::Capabilities::priority),\nand the engine never hands a source declaring it cannot a priority other than `none`."
+        ),
+    ] = Priority.PriorityNone
+    labels: Annotated[
+        list[Label],
+        Field(
+            description="Inline rather than by id: a source returning a task already knows them."
+        ),
+    ]
+    project: Annotated[
+        NativeId | None,
+        Field(description="`None` is a first-class case — an orphan task — not an edge case."),
+    ] = None
+    url: Annotated[str | None, Field(description="Where a human can open this task.")] = None
+    location: Annotated[
+        Location | None,
+        Field(
+            description="Where this task is, when the source says (see [`Location`]).\n\nAbsent by default, so a source that predates this field — and every source that\nsimply does not say — reads as `None`, which means *the source did not say where\nthis is* rather than *this is nowhere*. It neither replaces nor derives from\n[`url`](Self::url), which goes on meaning exactly what it always did."
+        ),
+    ] = None
+    created_at: Annotated[
+        AwareDatetime | None,
+        Field(description="When the source says the task was created."),
+    ] = None
+    updated_at: Annotated[
+        AwareDatetime | None,
+        Field(description="When the source says the task last changed."),
+    ] = None
+    metadata: Annotated[
+        dict[str, JsonValue],
+        Field(
+            description="Caller-defined attributes, preserving their JSON types.\n\nKeys are free-form, with two reserved prefixes: `onetaskgraph.` belongs to this\nproduct — [`Repository::METADATA_KEY`] and [`DependencyEdge::RECORDED_KEY`] are\nthe two every source honours, and [`ItemKind::METADATA_KEY`] is one plugin's —\nand `onepipeline.` belongs to that consumer. Every other key is the caller's, and\na source returns it exactly as it holds it."
+        ),
+    ] = {}
+    repositories: Annotated[
+        list[Repository],
+        Field(
+            description="Normalized repository origins this task concerns, in source order and without\nrepeats.",
+            validate_default=True,
+        ),
+    ] = []
+    delivers: Annotated[
+        list[TaskRef],
+        Field(
+            description="The tasks this one delivers: finishing this task finishes them.\n\nEach entry is a [`TaskRef`] — `<source>:<native>` names a task of any source, and a\nbare native id names a task of the source holding this one — with no repeats and\nnever this task itself. Empty by default, and left out of the wire when empty, so a\nreader written before the field existed reads exactly what it read before.",
+            validate_default=True,
+        ),
+    ] = []
+    delivered_by: Annotated[
+        list[TaskRef],
+        Field(
+            description="Every task that delivers this one, by qualified id: the reverse of [`Self::delivers`].\n\n**Owned by the store, not by a source record and not by a copy.** The engine keeps it\nin step whenever it writes a task's `delivers`, through\n[`TaskSource::set_delivered_by`](crate::TaskSource::set_delivered_by); a source holds\nand reports it, and a copy keeps the destination's own rather than taking the\nsource's. Empty by default and left out of the wire when empty, as `delivers` is.",
+            validate_default=True,
+        ),
+    ] = []
+    version: Annotated[
+        str | None,
+        Field(
+            description="The task's change token: an opaque value its source gives so a reader can tell whether\nthe task changed without reading it whole.\n\n**Two equal versions of one task from one source mean nothing in it has changed** — its\ntitle, body, status, priority, labels, project fields, metadata, edges and comments,\ncomments added, edited and deleted included. A source that cannot promise all of that\nfor a task leaves this absent, which means *always read it*. What each plugin keys its\ntoken on, and which change kinds it covers, is stated per plugin in\n`docs/plugin-protocol.md` §4.13d.\n\nOpaque to every caller: nothing compares one but for equality, and the one reader that\nlooks inside is the source that gave it, through\n[`TaskSource::order_versions`](crate::TaskSource::order_versions). Absent by default and left out of the wire when absent, so a source written\nbefore it existed is read as giving none.\n\n**Read-only.** A source derives it on a read and never stores one it is handed: a task\narriving on an [`ItemWrite`](crate::ItemWrite) may still hold its source's token, and a\ndestination ignores it."
+        ),
+    ] = None
+    classification: Annotated[
+        Classification,
+        Field(
+            description="Who may read this task, as it was declared (see [`Classification`]).\n\nDefaulted and left out of the wire while `public`, so a task written before this\nfield existed reads as public and a reader written before it reads what it always\nread. It is the *declared* classification: the engine tightens it by the task's own\nrepositories — any private or unknown one makes the task private — before it decides\nwhere the task may be written, and nothing written here can loosen that. The project\na task is filed under never tightens it: a task's visibility is its own."
+        ),
+    ] = Classification.ClassificationPublic
+    assignees: Annotated[
+        list[str] | None,
+        Field(
+            description="Every person the task is assigned to, as its source names a person — a GitHub login, a\nLinear display name, the string as given in a folder or in memory — in the order the\nsource holds them; empty means unassigned.\n\n**Present only for a source that opted in** with `config.assignees: true`\n([`Capabilities::assignees`](crate::Capabilities::assignees) `native`): every other\nsource leaves it absent, and it is left out of the wire when absent, so a task of a\nsource that has not opted in reads, and is written, exactly as it was before the field\nexisted. On a write, absent leaves the item's assignees as they are, and present\nreplaces them with exactly the people it names — the engine never hands a source more\nthan one."
+        ),
+    ] = None
+
+
+class CommentedTask(BaseModel):
+    item: Annotated[
+        GlobalId,
+        Field(description="The task, qualified, equal to its comments' `item`."),
+    ]
+    task: Annotated[
+        Task,
+        Field(
+            description="The task exactly as the listing read it, `metadata` and `version` included."
+        ),
+    ]
+    projected: Annotated[
+        list[ProjectedField],
+        Field(
+            description="The current board value of each metadata location the source projects, one per\nconfigured projection, in configuration order; empty for a source projecting nothing."
+        ),
+    ]
+
+
 class CommentsSince(BaseModel):
     schema_version: Annotated[
-        int, Field(description="The version of this document's shape: `1`.", ge=0)
+        int, Field(description="The version of this document's shape: `2`.", ge=0)
     ]
     watermark: Annotated[
         AwareDatetime,
@@ -77,5 +297,11 @@ class CommentsSince(BaseModel):
         list[CommentActivity],
         Field(
             description="Every comment made or edited at or after the instant on a matching task, oldest first by\nwhen it last changed."
+        ),
+    ]
+    tasks: Annotated[
+        list[CommentedTask],
+        Field(
+            description="Every task a comment of `comments` is on, exactly once, in the order its first comment\nappears in `comments`: the task as this listing read it."
         ),
     ]

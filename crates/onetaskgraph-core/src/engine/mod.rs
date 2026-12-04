@@ -54,6 +54,7 @@ mod update;
 
 use std::collections::BTreeMap;
 use std::num::NonZeroU32;
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use chrono::{DateTime, Utc};
@@ -100,7 +101,8 @@ pub use comment::{
     CommentList, CommentWritten, DeletedComment, DocumentDetail, TaskDetail, TaskDetails,
 };
 pub use comments_since::{
-    COMMENTS_SINCE_SCHEMA_VERSION, CommentActivity, CommentsSince, CommentsSinceRequest,
+    COMMENTS_SINCE_SCHEMA_VERSION, CommentActivity, CommentedTask, CommentsSince,
+    CommentsSinceRequest, ProjectedField,
 };
 pub use copy::MirrorTarget;
 pub(crate) use copy::spent_between;
@@ -147,6 +149,14 @@ pub struct Qualified<T> {
     pub id: GlobalId,
     /// The item as its source reported it, unchanged.
     pub item: T,
+    /// What each field the source projects a metadata location onto held when the listing
+    /// that answered this task read it, one per projection in configuration order. Present on
+    /// every task a listing narrowed by a projected field answers — `[]` from a source
+    /// projecting nothing — and on every task a projecting source's listing answers; left out
+    /// of every other item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // llmlint: ignore[invalid_states_unrepresentable] Absent and empty are two answers, not one: `None` is an item whose projections nobody asked for (a project, a search hit, a listing of a source projecting nothing that named no projected field), and `Some([])` a task a projected narrowing was asked of on a source projecting nothing. Folding them would print `[]` on every item of every listing, or drop the member a narrowed listing states it carries.
+    pub projected: Option<Vec<ProjectedField>>,
 }
 
 /// One dependency edge with both ends qualified.
@@ -293,6 +303,12 @@ pub struct TaskRequest {
     /// The copy origin to keep: a task matches when it was copied from this item. `None`
     /// means unfiltered.
     pub origin: Option<GlobalId>,
+    /// Projected field values to keep: a task matches when, for every one, the field its source
+    /// projects that match's metadata location onto holds its value now, a person's edit
+    /// included. On a source projecting no field for a location, the task's stored metadata is
+    /// matched instead, exactly as [`metadata`](Self::metadata) matches it. Empty means
+    /// unfiltered.
+    pub projected: Vec<MetadataMatch>,
     /// With a [`ProjectSelector::Qualified`] project, whether the tasks of every member
     /// project that project names at `onetaskgraph.members` are read beside its own, each
     /// under its own source. Ignored for any other selector.
@@ -922,6 +938,20 @@ pub enum EngineError {
     UnnarrowedQuery {
         /// The query's key.
         key: String,
+    },
+
+    /// A projected match named a location whose stored value is an array or an object, on a
+    /// source projecting no field there: a projected match is defined for a single value.
+    #[error(
+        "source {source_name} cannot be narrowed by that projected match: {message}; nothing \
+         was answered\n\
+         next: narrow by --metadata instead, or name a location holding a single string"
+    )]
+    ProjectedSeveral {
+        /// The source whose task holds several values there.
+        source_name: SourceName,
+        /// Which task holds what, at which location, and what to do instead.
+        message: String,
     },
 
     /// `task relations --complete` read an item whose children were not read whole.
@@ -2343,6 +2373,42 @@ impl Engine {
         Self::assembled(sources, selection, &system_clock())
     }
 
+    /// [`new`](Self::new), with each ready source `caches` names put behind a local cache at
+    /// that location, exactly as a configuration turning `sources.<name>.cache.enabled` on puts
+    /// a source it builds — for a caller holding a source it did not resolve from a
+    /// configuration document, the engine's own tests among them.
+    #[must_use]
+    pub fn new_cached(
+        sources: Vec<ConfiguredSource>,
+        selection: Vec<SourceName>,
+        caches: Vec<(SourceName, crate::cache::CacheLocation)>,
+    ) -> Self {
+        let located: BTreeMap<SourceName, crate::cache::CacheLocation> =
+            caches.into_iter().collect();
+        let mut held = BTreeMap::new();
+        let sources = sources
+            .into_iter()
+            .map(|source| match source {
+                ConfiguredSource::Ready(source) => match located.get(source.name()) {
+                    Some(location) => {
+                        let name = source.name().clone();
+                        ConfiguredSource::Ready(source.wrapped(|inner| {
+                            let (cached, cache) =
+                                crate::cache::CachedSource::new(inner, location.clone());
+                            held.insert(name, cache);
+                            Box::new(cached) as Box<dyn onetaskgraph_plugin_api::TaskSource>
+                        }))
+                    }
+                    None => ConfiguredSource::Ready(source),
+                },
+                unavailable @ ConfiguredSource::Unavailable(_) => unavailable,
+            })
+            .collect();
+        let mut engine = Self::assembled(sources, selection, &system_clock());
+        engine.caches = held;
+        engine
+    }
+
     /// An engine over `sources`, each ready one behind the rate-limit memory on `clock` — the
     /// one place every source is put there, so every call to it passes through.
     fn assembled(
@@ -2561,8 +2627,10 @@ impl Engine {
     /// # Errors
     ///
     /// Returns [`EngineError`] when the request names a source nothing configures, or
-    /// carries a page token this engine did not issue. One source failing is not an
-    /// error: it lands in the response's `errors`.
+    /// carries a page token this engine did not issue, and
+    /// [`EngineError::ProjectedSeveral`] when a projected match matched against stored
+    /// metadata names a location a task holds an array or an object at. One source failing is
+    /// not an error: it lands in the response's `errors`.
     pub async fn tasks(
         &self,
         request: &TaskRequest,
@@ -2604,6 +2672,7 @@ impl Engine {
                 &request.metadata,
                 &request.origin,
                 &members,
+                &request.projected,
             ),
         );
         let states = resumption(
@@ -2627,12 +2696,17 @@ impl Engine {
                     &project_filter(&selector(source.name())),
                     &request.priorities,
                     request.commented_since,
-                    &request.metadata,
+                    &split_projected(
+                        &request.metadata,
+                        &request.projected,
+                        &source.source().projected_locations(),
+                    ),
                     request.origin.as_ref(),
                 )
             })
             .collect();
         let counters: Vec<AtomicU32> = ready.iter().map(|_| AtomicU32::new(0)).collect();
+        let refusals: Vec<OnceLock<String>> = ready.iter().map(|_| OnceLock::new()).collect();
         let outcomes: Vec<Outcomes> = shapes.iter().map(|shape| shape.outcomes.clone()).collect();
 
         let walks = ready
@@ -2645,18 +2719,47 @@ impl Engine {
                     &starts[index],
                     budget,
                     &counters[index],
+                    &refusals[index],
                 )
             })
             .collect();
 
-        let streams = answer.collect(&ready, join_all(walks).await, &counters, outcomes);
+        let walked = join_all(walks).await;
+        // A projected match the request itself cannot mean refuses the whole listing rather
+        // than one source of it: no source failed, so there is no partial answer to give.
+        if let Some((source, message)) = ready
+            .iter()
+            .zip(&refusals)
+            .find_map(|(source, refused)| refused.get().map(|message| (source, message)))
+        {
+            return Err(EngineError::ProjectedSeveral {
+                source_name: source.name().clone(),
+                message: message.clone(),
+            });
+        }
+        let streams = answer.collect(&ready, walked, &counters, outcomes);
         answer.finish(
             streams,
             budget,
             owed(&states),
             &query,
             |name, task: Task| {
-                delivery::qualified_task(GlobalId::new(name.clone(), task.id.clone()), task)
+                // What the listing's own read found in each projected field, asked of the
+                // source that made it — answered from that read, never by another. A listing
+                // that asked for no projected field, of a source projecting none, carries no
+                // `projected` member, so its answer is the one it was before projections.
+                let source = self.ready().find(|source| source.name() == name);
+                let projects =
+                    source.is_some_and(|source| !source.source().projected_locations().is_empty());
+                let projected = (projects || !request.projected.is_empty()).then(|| {
+                    source
+                        .map(|source| source.source().projected_fields(&task.id))
+                        .unwrap_or_default()
+                });
+                let mut qualified =
+                    delivery::qualified_task(GlobalId::new(name.clone(), task.id.clone()), task);
+                qualified.projected = projected;
+                qualified
             },
         )
     }
@@ -2895,6 +2998,7 @@ impl Engine {
             |name, project: Project| Qualified {
                 id: GlobalId::new(name.clone(), project.id.clone()),
                 item: project,
+                projected: None,
             },
         )
     }
@@ -3013,6 +3117,7 @@ impl Engine {
             |name, document: Document| Qualified {
                 id: GlobalId::new(name.clone(), document.id.clone()),
                 item: document,
+                projected: None,
             },
         )
     }
@@ -3056,6 +3161,7 @@ impl Engine {
             |name, label: Label| Qualified {
                 id: GlobalId::new(name.clone(), label.id.clone()),
                 item: label,
+                projected: None,
             },
         )
     }
@@ -3155,6 +3261,7 @@ impl Engine {
                 Found::Project(project) => SearchHit::Project(Qualified {
                     id: GlobalId::new(name.clone(), project.id.clone()),
                     item: project,
+                    projected: None,
                 }),
             },
         )
@@ -3204,6 +3311,7 @@ impl Engine {
         answer.one(source, found, |project| Qualified {
             id: qualified,
             item: project,
+            projected: None,
         })
     }
 
@@ -3235,6 +3343,7 @@ impl Engine {
         answer.one(source, found, |document| Qualified {
             id: qualified,
             item: document,
+            projected: None,
         })
     }
 
@@ -4063,6 +4172,45 @@ fn searches_natively(capabilities: &Capabilities, fields: TextFields) -> bool {
     }
 }
 
+/// A task request's metadata matches beside its projected ones, as one source answers them.
+struct MetadataAsked {
+    /// Matched against each task's stored metadata: the request's own `metadata`.
+    stored: Vec<MetadataMatch>,
+    /// Each projected match whose location the source projects nothing for, matched against
+    /// each task's stored metadata with the same meaning — by the engine itself, never pushed
+    /// down, because a stored array or object there is refused rather than read as no match,
+    /// and a source applying it natively would drop such a task unseen.
+    projected_stored: Vec<MetadataMatch>,
+    /// Handed to the source to apply against the fields it projects.
+    projected: Vec<MetadataMatch>,
+}
+
+/// Which of `projected` one source applies against its own fields — those at a location it
+/// names among `locations` — with every other one matched by the engine against stored
+/// metadata, which means the same on a source projecting nothing.
+fn split_projected(
+    metadata: &[MetadataMatch],
+    projected: &[MetadataMatch],
+    locations: &[(String, Vec<String>)],
+) -> MetadataAsked {
+    let mut asked = MetadataAsked {
+        stored: metadata.to_vec(),
+        projected_stored: Vec::new(),
+        projected: Vec::new(),
+    };
+    for wanted in projected {
+        if locations
+            .iter()
+            .any(|(key, path)| key == wanted.key() && path.as_slice() == wanted.path())
+        {
+            asked.projected.push(wanted.clone());
+        } else {
+            asked.projected_stored.push(wanted.clone());
+        }
+    }
+    asked
+}
+
 /// Split a task query between the source and the engine.
 fn shape_tasks(
     capabilities: &Capabilities,
@@ -4070,9 +4218,10 @@ fn shape_tasks(
     project: &ProjectFilter,
     priorities: &[Priority],
     commented_since: Option<DateTime<Utc>>,
-    metadata: &[MetadataMatch],
+    asked: &MetadataAsked,
     origin: Option<&GlobalId>,
 ) -> TaskShape {
+    let metadata = asked.stored.as_slice();
     let mut pushed = TaskQuery::default();
     let mut local = LocalTasks::default();
     let mut outcomes = Outcomes::default();
@@ -4121,6 +4270,15 @@ fn shape_tasks(
             local.metadata = metadata.to_vec();
             outcomes.record(Predicate::Metadata, Outcome::AppliedLocally);
         }
+    }
+    if !asked.projected_stored.is_empty() {
+        local.projected.clone_from(&asked.projected_stored);
+        outcomes.record(Predicate::Projected, Outcome::AppliedLocally);
+    }
+    if !asked.projected.is_empty() {
+        // Only ever a location the source names among its projections, which it applies.
+        pushed.projected.clone_from(&asked.projected);
+        outcomes.record(Predicate::Projected, Outcome::PushedDown);
     }
     if let Some(origin) = origin {
         if capabilities.filter_by_origin.is_native() {
@@ -4362,7 +4520,7 @@ fn shape_hits(capabilities: &Capabilities, filters: &Filters, stream: StreamKind
                 &ProjectFilter::Any,
                 &[],
                 None,
-                &[],
+                &split_projected(&[], &[], &[]),
                 None,
             );
             HitShape {
@@ -4403,6 +4561,7 @@ async fn fetch_tasks(
     start: &Resume,
     budget: u32,
     calls: &AtomicU32,
+    refused: &OnceLock<String>,
 ) -> Result<Fetched<Task>, SourceError> {
     let compensating = shape.local != LocalTasks::default();
     walk(
@@ -4414,6 +4573,12 @@ async fn fetch_tasks(
             calls.fetch_add(1, Ordering::Relaxed);
             let request = PageRequest { cursor, limit };
             let page = source.source().query_tasks(&shape.pushed, &request).await?;
+            // Before anything narrows the page, so a task the narrowing would drop is still
+            // refused: a projected match is defined for a single value alone.
+            if let Some(message) = page.items.iter().find_map(|task| shape.local.refusal(task)) {
+                let _ = refused.set(message.clone());
+                return Err(SourceError::Refused { message });
+            }
             match shape.local.commented_since {
                 None => Ok(page),
                 Some(since) => comment::commented_since(source, &shape.local, page, since).await,

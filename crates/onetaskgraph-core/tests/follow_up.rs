@@ -56,6 +56,7 @@ fn listing(sources: &[&str], limit: u32) -> TaskRequest {
         origin: None,
         include_members: false,
         paging: page(limit),
+        projected: Vec::new(),
     }
 }
 
@@ -356,6 +357,7 @@ fn since(source: &str, at: &str) -> CommentsSinceRequest {
         statuses: Vec::new(),
         items: Vec::new(),
         page_size: NonZeroU32::new(1).expect("a page"),
+        projected: Vec::new(),
     }
 }
 

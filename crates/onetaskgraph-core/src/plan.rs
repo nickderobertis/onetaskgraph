@@ -174,6 +174,12 @@ pub enum Predicate {
     Metadata,
     /// Filter by copy origin: the qualified id an item was copied from.
     Origin,
+    /// Filter by what the field a source projects a metadata location onto holds now.
+    ///
+    /// Pushed down to a source projecting that location, which applies it; a location a
+    /// source projects nothing for is matched by the engine against stored metadata, and
+    /// reported applied locally. A listing holding both is reported pushed down.
+    Projected,
     /// Search titles.
     SearchTitle,
     /// Search bodies.

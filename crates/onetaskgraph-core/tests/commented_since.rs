@@ -87,6 +87,7 @@ fn request(sources: &[&str], statuses: Vec<StatusCategory>) -> TaskRequest {
             limit: std::num::NonZeroU32::new(1).expect("not zero"),
             token: None,
         },
+        projected: Vec::new(),
     }
 }
 

@@ -139,6 +139,7 @@ fn everything() -> TaskQuery {
         commented_since: None,
         metadata: Vec::new(),
         origin: None,
+        projected: Vec::new(),
     }
 }
 
@@ -806,6 +807,7 @@ async fn a_predicate_crosses_the_wire_and_the_hosted_source_applies_it() {
         commented_since: None,
         metadata: Vec::new(),
         origin: None,
+        projected: Vec::new(),
     };
 
     let kept: Vec<String> = there

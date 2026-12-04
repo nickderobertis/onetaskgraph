@@ -27,6 +27,7 @@ class Predicate(StrEnum):
     PredicateCommentedSince = "commented-since"
     PredicateMetadata = "metadata"
     PredicateOrigin = "origin"
+    PredicateProjected = "projected"
     PredicateSearchTitle = "search-title"
     PredicateSearchContent = "search-content"
     PredicateProject = "project"

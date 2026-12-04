@@ -341,7 +341,7 @@ def test_comments_since_all_pages_and_a_show_with_dependencies(client: Client) -
     added = run(client.task_comment_add("plan:a", body="Since.\n", author="ci-helper[bot]"))
     listed = run(client.task_comments("plan", "2020-01-01T00:00:00Z"))
     assert isinstance(listed, CommentsSince)
-    assert listed.schema_version == 1
+    assert listed.schema_version == 2
     [listed_activity] = listed.comments
     activity = CommentActivity.model_validate(listed_activity.model_dump(mode="json"))
     assert activity.model_dump(mode="json")["id"] == added.model_dump(mode="json")["id"]
@@ -361,3 +361,31 @@ def test_comments_since_all_pages_and_a_show_with_dependencies(client: Client) -
     assert [edge.model_dump(mode="json") for edge in shown.depends_on] == [
         edge.model_dump(mode="json") for edge in deps.items
     ]
+
+
+def test_a_projected_match_narrows_task_list_and_task_comments(client: Client) -> None:
+    """On a source projecting nothing, `projected` holds each task's stored metadata."""
+    run(client.task_comment_add("plan:a", body="Mine.\n"))
+    run(client.task_comment_add("plan:b", body="Not mine.\n"))
+
+    mine = run(
+        client.task_comments(
+            "plan", "2020-01-01T00:00:00Z", projected=["orchestrator.team=followup"]
+        )
+    )
+    assert [task.item.root for task in mine.tasks] == ["plan:a"]
+    assert {comment.item.root for comment in mine.comments} == {"plan:a"}
+    assert mine.tasks[0].projected == []
+    theirs = run(
+        client.task_comments("plan", "2020-01-01T00:00:00Z", projected=["orchestrator.team=other"])
+    )
+    assert theirs.comments == []
+    assert theirs.tasks == []
+
+    listed = run(
+        client.task_list(source=["plan"], all=True, projected=["orchestrator.team=followup"])
+    )
+    assert [task.id.root for task in listed.items] == ["plan:a"]
+    assert listed.items[0].projected == []
+    none = run(client.task_list(source=["plan"], all=True, projected=["orchestrator.team=other"]))
+    assert none.items == []

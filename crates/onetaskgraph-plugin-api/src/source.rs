@@ -386,6 +386,31 @@ pub trait TaskSource: Send + Sync {
         std::time::Duration::ZERO
     }
 
+    /// The metadata locations this source projects onto a field a person can edit, as
+    /// `(key, path)`, in configuration order — the locations a
+    /// [`TaskQuery::projected`](crate::TaskQuery::projected) match is handed to it for, and
+    /// those [`projected_fields`](Self::projected_fields) reports.
+    ///
+    /// Defaulted to none: a source projecting nothing is never handed a projected match, and
+    /// the engine matches such a location against each task's stored metadata instead. A
+    /// source returning any location here **applies** every projected match it is handed, on
+    /// the terms [`TaskQuery::projected_matches`](crate::TaskQuery::projected_matches) states.
+    // llmlint: ignore[invalid_states_unrepresentable] `MetadataKey` is a narrow write's key and requires a dot; a projection's key is any top-level key a `MetadataMatch` may name (`host` included), which is the plain string this is compared with, and each source validates its own projection configuration.
+    fn projected_locations(&self) -> Vec<(String, Vec<String>)> {
+        Vec::new()
+    }
+
+    /// What each field this source projects held when its latest read of task `task` found it:
+    /// one entry per [`projected_locations`](Self::projected_locations) entry, in that order.
+    ///
+    /// Answered from the reads this source has already made and never by a read of its own, so
+    /// a listing that asks it for each task it returned costs nothing more. Empty for a source
+    /// projecting nothing, and for a task it has not read.
+    fn projected_fields(&self, task: &NativeId) -> Vec<crate::ProjectedField> {
+        let _ = task;
+        Vec::new()
+    }
+
     /// The time this source's backend last stated on an answer — a hosted service's `Date` —
     /// or `None` for a source that states none, whose time is the engine's own clock's.
     ///

@@ -1099,6 +1099,8 @@ function pinFlags(method: string, pin: unknown): string[] {
 export type TaskCommentsOptions = {
   // `<KEY>[/<SEGMENT>...]=<VALUE>`, as `taskList` takes it.
   metadata?: string[];
+  // `<KEY>[/<SEGMENT>...]=<VALUE>`, as `taskList` takes `projected`.
+  projected?: string[];
   statuses?: StatusCategory[];
   // Qualified ids, each of the source listed.
   items?: string[];
@@ -1108,6 +1110,7 @@ export type TaskCommentsOptions = {
 // tests/client.test.ts can reconcile it against the flags `task comments --help` reports.
 export const taskCommentsOptionFlags: Readonly<Record<keyof TaskCommentsOptions, string>> = {
   metadata: "--metadata",
+  projected: "--projected",
   statuses: "--status",
   items: "--item",
 };
@@ -1130,7 +1133,12 @@ export function taskCommentsFlags(since: string, options: unknown): string[] {
     );
   }
   const args = ["--since", stringOption(method, "since", since)];
-  const names: readonly (keyof TaskCommentsOptions)[] = ["metadata", "statuses", "items"];
+  const names: readonly (keyof TaskCommentsOptions)[] = [
+    "metadata",
+    "projected",
+    "statuses",
+    "items",
+  ];
   for (const name of names) {
     for (const value of stringList(method, name, options[name])) {
       args.push(taskCommentsOptionFlags[name], value);
@@ -1389,6 +1397,10 @@ export class OnetaskgraphClient {
       // `<KEY>[/<SEGMENT>...]=<VALUE>`: keep tasks holding that string at that metadata key and
       // nested path. Every one must hold.
       metadata?: string[];
+      // `<KEY>[/<SEGMENT>...]=<VALUE>`: keep tasks whose projected field — a GitHub board's
+      // `metadata_fields` text field — holds that value now; on a source projecting nothing
+      // there, the stored metadata is matched, as `metadata` matches it. Every one must hold.
+      projected?: string[];
       // A qualified id, `<source>:<id>`: keep tasks copied from exactly that item.
       origin?: string;
       // With a qualified `project`, read every member project it names beside it.
@@ -1414,6 +1426,9 @@ export class OnetaskgraphClient {
     }
     for (const match of stringList("taskList", "metadata", options.metadata)) {
       args.push("--metadata", match);
+    }
+    for (const match of stringList("taskList", "projected", options.projected)) {
+      args.push("--projected", match);
     }
     if (options.origin !== undefined) {
       args.push("--origin", stringOption("taskList", "origin", options.origin));

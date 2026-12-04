@@ -2604,7 +2604,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
     "type": "object",
     "properties": {
       "schema_version": {
-        "description": "The version of this document's shape: `1`.",
+        "description": "The version of this document's shape: `2`.",
         "type": "integer",
         "format": "uint32",
         "minimum": 0
@@ -2620,12 +2620,20 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "items": {
           "$ref": "#/$defs/CommentActivity"
         }
+      },
+      "tasks": {
+        "description": "Every task a comment of `comments` is on, exactly once, in the order its first comment\nappears in `comments`: the task as this listing read it.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/CommentedTask"
+        }
       }
     },
     "required": [
       "schema_version",
       "watermark",
-      "comments"
+      "comments",
+      "tasks"
     ],
     "$defs": {
       "CommentActivity": {
@@ -2713,6 +2721,391 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "type": "string",
             "const": "unknown"
           }
+        ]
+      },
+      "CommentedTask": {
+        "description": "One task of a [`CommentsSince`] answer: a task a comment of it is on.",
+        "type": "object",
+        "properties": {
+          "item": {
+            "description": "The task, qualified, equal to its comments' `item`.",
+            "$ref": "#/$defs/GlobalId"
+          },
+          "task": {
+            "description": "The task exactly as the listing read it, `metadata` and `version` included.",
+            "$ref": "#/$defs/Task"
+          },
+          "projected": {
+            "description": "The current board value of each metadata location the source projects, one per\nconfigured projection, in configuration order; empty for a source projecting nothing.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
+          }
+        },
+        "required": [
+          "item",
+          "task",
+          "projected"
+        ]
+      },
+      "Task": {
+        "description": "One unit of work as a source reports it.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The source's own opaque identifier.",
+            "$ref": "#/$defs/NativeId"
+          },
+          "key": {
+            "description": "The short handle the backend shows people, beside [`id`](Self::id) and never\ninstead of it — a Linear issue's `ENG-123`, a GitHub issue's `1043`.\n\n**It is human-facing and it may change.** A Linear issue moved between teams gets a\nnew identifier and a GitHub issue transferred between repositories gets a new\nnumber, so nothing stores this in place of [`id`](Self::id) and nothing matches on\nit: `id` is what everything stores and matches on, and this is what a person says\nout loud.\n\nAbsent by default, so a source that predates this field — and every source with no\nseparate handle of its own — reads as `None`, which means *this backend has no\nshort handle for this task* rather than *the handle is the id*. A source never\ncopies [`id`](Self::id) here.\n\n**Read-only.** A source derives it on a read and never stores one it is handed: a\ntask arriving on an [`ItemWrite`](crate::ItemWrite) may still hold its source's key,\nand a destination ignores it.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "title": {
+            "description": "The one-line summary a user recognises the task by.",
+            "type": "string"
+          },
+          "content": {
+            "description": "The long-form body, when the source has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "status": {
+            "description": "The source's status, normalised and preserved.",
+            "$ref": "#/$defs/Status"
+          },
+          "priority": {
+            "description": "The task's priority; `none` means none is set, and a source that cannot hold one\nreports `none`.\n\nDefaulted when a document omits it, so a task written before this field existed —\nand every task of a plugin that predates it — reads as [`Priority::None`]. Always\nwritten, so a reader never has to tell an absent member from a `none` one. Whether a\nsource can hold one at all is [`Capabilities::priority`](crate::Capabilities::priority),\nand the engine never hands a source declaring it cannot a priority other than `none`.",
+            "$ref": "#/$defs/Priority",
+            "default": "none"
+          },
+          "labels": {
+            "description": "Inline rather than by id: a source returning a task already knows them.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Label"
+            }
+          },
+          "project": {
+            "description": "`None` is a first-class case — an orphan task — not an edge case.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/NativeId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "url": {
+            "description": "Where a human can open this task.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "location": {
+            "description": "Where this task is, when the source says (see [`Location`]).\n\nAbsent by default, so a source that predates this field — and every source that\nsimply does not say — reads as `None`, which means *the source did not say where\nthis is* rather than *this is nowhere*. It neither replaces nor derives from\n[`url`](Self::url), which goes on meaning exactly what it always did.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Location"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "created_at": {
+            "description": "When the source says the task was created.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updated_at": {
+            "description": "When the source says the task last changed.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "metadata": {
+            "description": "Caller-defined attributes, preserving their JSON types.\n\nKeys are free-form, with two reserved prefixes: `onetaskgraph.` belongs to this\nproduct — [`Repository::METADATA_KEY`] and [`DependencyEdge::RECORDED_KEY`] are\nthe two every source honours, and [`ItemKind::METADATA_KEY`] is one plugin's —\nand `onepipeline.` belongs to that consumer. Every other key is the caller's, and\na source returns it exactly as it holds it.",
+            "type": "object",
+            "additionalProperties": true,
+            "default": {}
+          },
+          "repositories": {
+            "description": "Normalized repository origins this task concerns, in source order and without\nrepeats.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/Repository"
+            },
+            "default": []
+          },
+          "delivers": {
+            "description": "The tasks this one delivers: finishing this task finishes them.\n\nEach entry is a [`TaskRef`] — `<source>:<native>` names a task of any source, and a\nbare native id names a task of the source holding this one — with no repeats and\nnever this task itself. Empty by default, and left out of the wire when empty, so a\nreader written before the field existed reads exactly what it read before.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TaskRef"
+            },
+            "default": []
+          },
+          "delivered_by": {
+            "description": "Every task that delivers this one, by qualified id: the reverse of [`Self::delivers`].\n\n**Owned by the store, not by a source record and not by a copy.** The engine keeps it\nin step whenever it writes a task's `delivers`, through\n[`TaskSource::set_delivered_by`](crate::TaskSource::set_delivered_by); a source holds\nand reports it, and a copy keeps the destination's own rather than taking the\nsource's. Empty by default and left out of the wire when empty, as `delivers` is.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TaskRef"
+            },
+            "default": []
+          },
+          "version": {
+            "description": "The task's change token: an opaque value its source gives so a reader can tell whether\nthe task changed without reading it whole.\n\n**Two equal versions of one task from one source mean nothing in it has changed** — its\ntitle, body, status, priority, labels, project fields, metadata, edges and comments,\ncomments added, edited and deleted included. A source that cannot promise all of that\nfor a task leaves this absent, which means *always read it*. What each plugin keys its\ntoken on, and which change kinds it covers, is stated per plugin in\n`docs/plugin-protocol.md` §4.13d.\n\nOpaque to every caller: nothing compares one but for equality, and the one reader that\nlooks inside is the source that gave it, through\n[`TaskSource::order_versions`](crate::TaskSource::order_versions). Absent by default and left out of the wire when absent, so a source written\nbefore it existed is read as giving none.\n\n**Read-only.** A source derives it on a read and never stores one it is handed: a task\narriving on an [`ItemWrite`](crate::ItemWrite) may still hold its source's token, and a\ndestination ignores it.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "classification": {
+            "description": "Who may read this task, as it was declared (see [`Classification`]).\n\nDefaulted and left out of the wire while `public`, so a task written before this\nfield existed reads as public and a reader written before it reads what it always\nread. It is the *declared* classification: the engine tightens it by the task's own\nrepositories — any private or unknown one makes the task private — before it decides\nwhere the task may be written, and nothing written here can loosen that. The project\na task is filed under never tightens it: a task's visibility is its own.",
+            "$ref": "#/$defs/Classification",
+            "default": "public"
+          },
+          "assignees": {
+            "description": "Every person the task is assigned to, as its source names a person — a GitHub login, a\nLinear display name, the string as given in a folder or in memory — in the order the\nsource holds them; empty means unassigned.\n\n**Present only for a source that opted in** with `config.assignees: true`\n([`Capabilities::assignees`](crate::Capabilities::assignees) `native`): every other\nsource leaves it absent, and it is left out of the wire when absent, so a task of a\nsource that has not opted in reads, and is written, exactly as it was before the field\nexisted. On a write, absent leaves the item's assignees as they are, and present\nreplaces them with exactly the people it names — the engine never hands a source more\nthan one.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "status",
+          "labels"
+        ]
+      },
+      "Status": {
+        "description": "A source's status, kept in both normalised and original form.\n\n`category` is what every filter compares against; `name` is the source's own\nwording, preserved so display never flattens \"In Review\" into \"In Progress\".",
+        "type": "object",
+        "properties": {
+          "category": {
+            "description": "The normalised value filters compare against.",
+            "$ref": "#/$defs/StatusCategory"
+          },
+          "name": {
+            "description": "The source's own label for this status.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "category",
+          "name"
+        ]
+      },
+      "StatusCategory": {
+        "description": "The normalised status vocabulary shared across every source.",
+        "oneOf": [
+          {
+            "description": "Written down but not yet committed to as work.",
+            "type": "string",
+            "const": "draft"
+          },
+          {
+            "description": "Known about, not yet accepted as ready to work.",
+            "type": "string",
+            "const": "backlog"
+          },
+          {
+            "description": "Accepted and ready to be picked up, and nothing has claimed it.",
+            "type": "string",
+            "const": "todo"
+          },
+          {
+            "description": "Claimed by work that will do it, and not yet started.",
+            "type": "string",
+            "const": "queued"
+          },
+          {
+            "description": "Being worked on.",
+            "type": "string",
+            "const": "in-progress"
+          },
+          {
+            "description": "Done and waiting on a reviewer before it is finished.\n\nNo source ships a default name for it: a source writes and reads it only at the name its\n`status_mapping` gives it, so a board with no review column reads exactly as before.",
+            "type": "string",
+            "const": "in-review"
+          },
+          {
+            "description": "Finished.",
+            "type": "string",
+            "const": "done"
+          },
+          {
+            "description": "Abandoned.",
+            "type": "string",
+            "const": "cancelled"
+          },
+          {
+            "description": "The source reported a status this vocabulary cannot place.",
+            "type": "string",
+            "const": "unknown"
+          }
+        ]
+      },
+      "Priority": {
+        "description": "How much a task matters, in the one vocabulary every source is normalised into.\n\nFive values, most pressing first after [`None`](Self::None): Linear's own priority has\nexactly these, and a source whose backend has none of its own maps its representation\nonto them. `none` is a value rather than an absent field, because \"no priority is set\" is\nsomething a person sets — writing `none` clears a priority — and a reader tells it apart\nfrom nothing by the value alone.",
+        "oneOf": [
+          {
+            "description": "No priority is set.",
+            "type": "string",
+            "const": "none"
+          },
+          {
+            "description": "Drop everything for it.",
+            "type": "string",
+            "const": "urgent"
+          },
+          {
+            "description": "Next, before the rest.",
+            "type": "string",
+            "const": "high"
+          },
+          {
+            "description": "In its turn.",
+            "type": "string",
+            "const": "medium"
+          },
+          {
+            "description": "When there is nothing more pressing.",
+            "type": "string",
+            "const": "low"
+          }
+        ]
+      },
+      "Label": {
+        "description": "A tag a source attaches to work.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The source's own opaque identifier.",
+            "$ref": "#/$defs/NativeId"
+          },
+          "name": {
+            "description": "What a user filtering across sources actually types.",
+            "type": "string"
+          },
+          "color": {
+            "description": "The source's own colour for the label, when it has one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "name"
+        ]
+      },
+      "Location": {
+        "description": "Where an entity is, in the one form a consumer can act on without knowing the backend.\n\nExternally tagged with exactly two variants, so the JSON is `{\"url\": \"https://…\"}` or\n`{\"path\": \"/home/…\"}` and a consumer tells them apart by which key is present. A reader\nhanded one of these knows what to *do* with it — open a link, or print a path and read\nthe file out — which is what a bare string could not have said.\n\nIt carries no third case on purpose. `None` on the field is the third case, and it\nmeans the source did not say where the entity is, which is not the same as saying it is\nnowhere.\n\nThis does **not** redefine, replace or derive from the `url` field of [`Task`],\n[`Project`] or [`Document`]: a source that reports a web URL there goes on reporting\nit, and every existing consumer sees exactly what it saw.",
+        "oneOf": [
+          {
+            "description": "The entity lives at an external website, and this is a link a reader can open.",
+            "type": "object",
+            "properties": {
+              "url": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "url"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "description": "The entity is a file on the machine the source runs on, and this is that file's\nabsolute path, so a reader can print the path or read the contents out.",
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "path"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      },
+      "Repository": {
+        "description": "A repository identified by its normalized origin, without a URL scheme or `.git` suffix.",
+        "type": "string"
+      },
+      "TaskRef": {
+        "description": "One task named by another task's [`Task::delivers`] or [`Task::delivered_by`].\n\nA string with one of two spellings, decided the way a [`DependencyEndpoint`] decides it:\none holding a colon is `<source>:<native>` and names a task of any source, and one\nwithout is a bare native id naming a task of the source that holds the list. So a\nnative id holding a colon cannot be named bare, exactly as it cannot in\n`onetaskgraph.depends_on`.",
+        "type": "string"
+      },
+      "Classification": {
+        "description": "Who may read an item: anybody, or only those who may read where it is kept.\n\nTwo values, ordered so the stricter is the greater: [`strictest`](Self::strictest) of\nany two is the one an item they both describe carries. Nothing combines them any other\nway, which is what makes an explicit `public` unable to loosen a private repository, or\na document's private project — a classification only ever tightens. A task's project\nnever tightens the task.\n\nIt is recorded on the item and travels with it. A source whose backend has no notion of\nits own records it under [`Self::METADATA_KEY`], exactly as it records\n[`Repository::METADATA_KEY`], and only while it is `private`: an item without it is\npublic, so every item written before this existed reads as it did.",
+        "oneOf": [
+          {
+            "description": "Anybody who may read the destination may read it.",
+            "type": "string",
+            "const": "public"
+          },
+          {
+            "description": "It may be written only to a destination verified private, and nothing of it may\nreach a public one.",
+            "type": "string",
+            "const": "private"
+          }
+        ]
+      },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
         ]
       }
     }
@@ -7411,6 +7804,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Document"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -7606,6 +8009,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "PageToken": {
         "description": "The engine's own resume token: one plugin cursor per source stream, opaque to the\ncaller exactly as a plugin's cursor is opaque to the engine.\n\nRendered as lower-case hex, which is not obfuscation — the inside is not a secret —\nbut the one property a token a person copies off a terminal has to have: it survives\na shell. The document underneath holds a plugin's own cursor, and a cursor may hold\nanything at all, so a token spelled as the raw JSON would carry quotes, braces and\nspaces straight into the next command line. Hex has no character a shell reads.\n\n# What a token is and is not checked for\n\nBoth ways in go through [`parse`](Self::parse) — including deserialising one — and\nwhat that establishes is **structural**: the string is hex, the bytes are this\nengine's own resume document, and every state in it is well formed. It does not, and\ncannot, establish that this engine is the one that wrote it. A token is not a\ncredential and carries nothing secret; forging one buys a caller nothing they could\nnot have asked for outright, since every cursor inside is handed straight back to the\nsource that issued it and is validated there.\n\nWhat a forged token *could* do is name a stream this configuration has no source for,\nor resume further into a page than the engine ever pages. Both are refused where the\ntoken meets the query it is resuming, by\n[`Engine`](crate::Engine) — see `EngineError::Token` — because only the engine knows\nwhich sources are configured and what page ceiling each declares.",
         "type": "string"
@@ -7720,6 +8156,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -9714,6 +10155,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Task"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -10053,6 +10504,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "type": "string",
             "const": "private"
           }
+        ]
+      },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
         ]
       }
     }
@@ -15217,6 +15701,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "const": "origin"
       },
       {
+        "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+        "type": "string",
+        "const": "projected"
+      },
+      {
         "description": "Search titles.",
         "type": "string",
         "const": "search-title"
@@ -16673,6 +17162,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
       "item": {
         "description": "The item as its source reported it, unchanged.",
         "$ref": "#/$defs/Document"
+      },
+      "projected": {
+        "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/$defs/ProjectedField"
+        }
       }
     },
     "required": [
@@ -16867,6 +17366,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "private"
           }
         ]
+      },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
       }
     }
   },
@@ -17003,6 +17535,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
       "item": {
         "description": "The item as its source reported it, unchanged.",
         "$ref": "#/$defs/Label"
+      },
+      "projected": {
+        "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/$defs/ProjectedField"
+        }
       }
     },
     "required": [
@@ -17042,6 +17584,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
       "NativeId": {
         "description": "A source's own opaque identifier for one item.\n\nDeliberately unvalidated: a native id is whatever the upstream system says it\nis, colons included. The engine parses a qualified id by splitting on the\n*first* colon precisely so this stays true.",
         "type": "string"
+      },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
       }
     }
   },
@@ -17058,6 +17633,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
       "item": {
         "description": "The item as its source reported it, unchanged.",
         "$ref": "#/$defs/Project"
+      },
+      "projected": {
+        "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/$defs/ProjectedField"
+        }
       }
     },
     "required": [
@@ -17314,6 +17899,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "private"
           }
         ]
+      },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
       }
     }
   },
@@ -17330,6 +17948,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
       "item": {
         "description": "The item as its source reported it, unchanged.",
         "$ref": "#/$defs/Task"
+      },
+      "projected": {
+        "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/$defs/ProjectedField"
+        }
       }
     },
     "required": [
@@ -17670,6 +18298,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "private"
           }
         ]
+      },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
       }
     }
   },
@@ -17787,6 +18448,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
+          },
+          {
             "description": "Search titles.",
             "type": "string",
             "const": "search-title"
@@ -17876,6 +18542,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Document"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -18071,6 +18747,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "PageToken": {
         "description": "The engine's own resume token: one plugin cursor per source stream, opaque to the\ncaller exactly as a plugin's cursor is opaque to the engine.\n\nRendered as lower-case hex, which is not obfuscation — the inside is not a secret —\nbut the one property a token a person copies off a terminal has to have: it survives\na shell. The document underneath holds a plugin's own cursor, and a cursor may hold\nanything at all, so a token spelled as the raw JSON would carry quotes, braces and\nspaces straight into the next command line. Hex has no character a shell reads.\n\n# What a token is and is not checked for\n\nBoth ways in go through [`parse`](Self::parse) — including deserialising one — and\nwhat that establishes is **structural**: the string is hex, the bytes are this\nengine's own resume document, and every state in it is well formed. It does not, and\ncannot, establish that this engine is the one that wrote it. A token is not a\ncredential and carries nothing secret; forging one buys a caller nothing they could\nnot have asked for outright, since every cursor inside is handed straight back to the\nsource that issued it and is validated there.\n\nWhat a forged token *could* do is name a stream this configuration has no source for,\nor resume further into a page than the engine ever pages. Both are refused where the\ntoken meets the query it is resuming, by\n[`Engine`](crate::Engine) — see `EngineError::Token` — because only the engine knows\nwhich sources are configured and what page ceiling each declares.",
         "type": "string"
@@ -18185,6 +18894,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -18664,6 +19378,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "origin"
           },
           {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
+          },
+          {
             "description": "Search titles.",
             "type": "string",
             "const": "search-title"
@@ -18961,6 +19680,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Label"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -19000,6 +19729,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
       "NativeId": {
         "description": "A source's own opaque identifier for one item.\n\nDeliberately unvalidated: a native id is whatever the upstream system says it\nis, colons included. The engine parses a qualified id by splitting on the\n*first* colon precisely so this stays true.",
         "type": "string"
+      },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
       },
       "PageToken": {
         "description": "The engine's own resume token: one plugin cursor per source stream, opaque to the\ncaller exactly as a plugin's cursor is opaque to the engine.\n\nRendered as lower-case hex, which is not obfuscation — the inside is not a secret —\nbut the one property a token a person copies off a terminal has to have: it survives\na shell. The document underneath holds a plugin's own cursor, and a cursor may hold\nanything at all, so a token spelled as the raw JSON would carry quotes, braces and\nspaces straight into the next command line. Hex has no character a shell reads.\n\n# What a token is and is not checked for\n\nBoth ways in go through [`parse`](Self::parse) — including deserialising one — and\nwhat that establishes is **structural**: the string is hex, the bytes are this\nengine's own resume document, and every state in it is well formed. It does not, and\ncannot, establish that this engine is the one that wrote it. A token is not a\ncredential and carries nothing secret; forging one buys a caller nothing they could\nnot have asked for outright, since every cursor inside is handed straight back to the\nsource that issued it and is validated there.\n\nWhat a forged token *could* do is name a stream this configuration has no source for,\nor resume further into a page than the engine ever pages. Both are refused where the\ntoken meets the query it is resuming, by\n[`Engine`](crate::Engine) — see `EngineError::Token` — because only the engine knows\nwhich sources are configured and what page ceiling each declares.",
@@ -19115,6 +19877,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -19424,6 +20191,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Project"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -19681,6 +20458,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "PageToken": {
         "description": "The engine's own resume token: one plugin cursor per source stream, opaque to the\ncaller exactly as a plugin's cursor is opaque to the engine.\n\nRendered as lower-case hex, which is not obfuscation — the inside is not a secret —\nbut the one property a token a person copies off a terminal has to have: it survives\na shell. The document underneath holds a plugin's own cursor, and a cursor may hold\nanything at all, so a token spelled as the raw JSON would carry quotes, braces and\nspaces straight into the next command line. Hex has no character a shell reads.\n\n# What a token is and is not checked for\n\nBoth ways in go through [`parse`](Self::parse) — including deserialising one — and\nwhat that establishes is **structural**: the string is hex, the bytes are this\nengine's own resume document, and every state in it is well formed. It does not, and\ncannot, establish that this engine is the one that wrote it. A token is not a\ncredential and carries nothing secret; forging one buys a caller nothing they could\nnot have asked for outright, since every cursor inside is handed straight back to the\nsource that issued it and is validated there.\n\nWhat a forged token *could* do is name a stream this configuration has no source for,\nor resume further into a page than the engine ever pages. Both are refused where the\ntoken meets the query it is resuming, by\n[`Engine`](crate::Engine) — see `EngineError::Token` — because only the engine knows\nwhich sources are configured and what page ceiling each declares.",
         "type": "string"
@@ -19795,6 +20605,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -20209,6 +21024,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Task"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -20550,6 +21375,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "PageToken": {
         "description": "The engine's own resume token: one plugin cursor per source stream, opaque to the\ncaller exactly as a plugin's cursor is opaque to the engine.\n\nRendered as lower-case hex, which is not obfuscation — the inside is not a secret —\nbut the one property a token a person copies off a terminal has to have: it survives\na shell. The document underneath holds a plugin's own cursor, and a cursor may hold\nanything at all, so a token spelled as the raw JSON would carry quotes, braces and\nspaces straight into the next command line. Hex has no character a shell reads.\n\n# What a token is and is not checked for\n\nBoth ways in go through [`parse`](Self::parse) — including deserialising one — and\nwhat that establishes is **structural**: the string is hex, the bytes are this\nengine's own resume document, and every state in it is well formed. It does not, and\ncannot, establish that this engine is the one that wrote it. A token is not a\ncredential and carries nothing secret; forging one buys a caller nothing they could\nnot have asked for outright, since every cursor inside is handed straight back to the\nsource that issued it and is validated there.\n\nWhat a forged token *could* do is name a stream this configuration has no source for,\nor resume further into a page than the engine ever pages. Both are refused where the\ntoken meets the query it is resuming, by\n[`Engine`](crate::Engine) — see `EngineError::Token` — because only the engine knows\nwhich sources are configured and what page ceiling each declares.",
         "type": "string"
@@ -20664,6 +21522,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -21319,6 +22182,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "Qualified": {
         "description": "One item, under the qualified id the engine addresses it by.\n\nA plugin only ever deals in its own [`NativeId`]; qualifying one is the engine's job,\nso this type is the engine's and a plugin never constructs one.",
         "type": "object",
@@ -21330,6 +22226,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Task"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -21447,6 +22353,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Project"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -21568,6 +22484,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -23049,6 +23970,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "Qualified": {
         "description": "One item, under the qualified id the engine addresses it by.\n\nA plugin only ever deals in its own [`NativeId`]; qualifying one is the engine's job,\nso this type is the engine's and a plugin never constructs one.",
         "type": "object",
@@ -23060,6 +24014,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Task"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -23177,6 +24141,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Project"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -24459,6 +25433,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -27865,6 +28844,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Task"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -28206,6 +29195,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "PageToken": {
         "description": "The engine's own resume token: one plugin cursor per source stream, opaque to the\ncaller exactly as a plugin's cursor is opaque to the engine.\n\nRendered as lower-case hex, which is not obfuscation — the inside is not a secret —\nbut the one property a token a person copies off a terminal has to have: it survives\na shell. The document underneath holds a plugin's own cursor, and a cursor may hold\nanything at all, so a token spelled as the raw JSON would carry quotes, braces and\nspaces straight into the next command line. Hex has no character a shell reads.\n\n# What a token is and is not checked for\n\nBoth ways in go through [`parse`](Self::parse) — including deserialising one — and\nwhat that establishes is **structural**: the string is hex, the bytes are this\nengine's own resume document, and every state in it is well formed. It does not, and\ncannot, establish that this engine is the one that wrote it. A token is not a\ncredential and carries nothing secret; forging one buys a caller nothing they could\nnot have asked for outright, since every cursor inside is handed straight back to the\nsource that issued it and is validated there.\n\nWhat a forged token *could* do is name a stream this configuration has no source for,\nor resume further into a page than the engine ever pages. Both are refused where the\ntoken meets the query it is resuming, by\n[`Engine`](crate::Engine) — see `EngineError::Token` — because only the engine knows\nwhich sources are configured and what page ceiling each declares.",
         "type": "string"
@@ -28320,6 +29342,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -29063,6 +30090,16 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "item": {
             "description": "The item as its source reported it, unchanged.",
             "$ref": "#/$defs/Task"
+          },
+          "projected": {
+            "description": "What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item.",
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/$defs/ProjectedField"
+            }
           }
         },
         "required": [
@@ -29404,6 +30441,39 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           }
         ]
       },
+      "ProjectedField": {
+        "description": "What the field a source projects one metadata location onto holds now, as that source's\nown read of the item found it.\n\nA source that projects a location onto a field a person can edit — a board text field —\nreports the field's text rather than the metadata it was written from, so a reader sees a\nperson's edit of the field and never only what was last written to it.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The top-level metadata key the field projects, e.g. `orchestrator.follow-up`.",
+            "type": "string"
+          },
+          "path": {
+            "description": "The object keys walked inside that key's value, outermost first, e.g. `[\"host\"]`; empty\nfor the key's own value.",
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "text": {
+            "description": "The field's text now, a person's edit of it included, or `None` when it holds nothing.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "shortened": {
+            "description": "Whether that text ends in the projection's \"… N more lines in this item's metadata\"\nline, because the value was longer than the field holds.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "key",
+          "path",
+          "shortened"
+        ]
+      },
       "PageToken": {
         "description": "The engine's own resume token: one plugin cursor per source stream, opaque to the\ncaller exactly as a plugin's cursor is opaque to the engine.\n\nRendered as lower-case hex, which is not obfuscation — the inside is not a secret —\nbut the one property a token a person copies off a terminal has to have: it survives\na shell. The document underneath holds a plugin's own cursor, and a cursor may hold\nanything at all, so a token spelled as the raw JSON would carry quotes, braces and\nspaces straight into the next command line. Hex has no character a shell reads.\n\n# What a token is and is not checked for\n\nBoth ways in go through [`parse`](Self::parse) — including deserialising one — and\nwhat that establishes is **structural**: the string is hex, the bytes are this\nengine's own resume document, and every state in it is well formed. It does not, and\ncannot, establish that this engine is the one that wrote it. A token is not a\ncredential and carries nothing secret; forging one buys a caller nothing they could\nnot have asked for outright, since every cursor inside is handed straight back to the\nsource that issued it and is validated there.\n\nWhat a forged token *could* do is name a stream this configuration has no source for,\nor resume further into a page than the engine ever pages. Both are refused where the\ntoken meets the query it is resuming, by\n[`Engine`](crate::Engine) — see `EngineError::Token` — because only the engine knows\nwhich sources are configured and what page ceiling each declares.",
         "type": "string"
@@ -29518,6 +30588,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "Filter by copy origin: the qualified id an item was copied from.",
             "type": "string",
             "const": "origin"
+          },
+          {
+            "description": "Filter by what the field a source projects a metadata location onto holds now.\n\nPushed down to a source projecting that location, which applies it; a location a\nsource projects nothing for is matched by the engine against stored metadata, and\nreported applied locally. A listing holding both is reported pushed down.",
+            "type": "string",
+            "const": "projected"
           },
           {
             "description": "Search titles.",
@@ -30665,6 +31740,14 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "string",
           "null"
         ]
+      },
+      "projected": {
+        "description": "Projected field values to keep: a task matches when, for **every** one of these, the\nfield this source projects that match's metadata location onto holds its value now —\nthe field's text equal to it exactly, a person's edit of the field included. Empty means\nunfiltered.\n\nHanded only to a source whose\n[`TaskSource::projected_locations`](crate::TaskSource::projected_locations) names every\nlocation here, which applies it natively: the engine matches a location a source\nprojects nothing for against the task's stored metadata instead, as\n[`metadata`](Self::metadata), so no other source is ever handed one. Defaulted when\nabsent and left out of the wire when empty, so a plugin written before there were\nprojected matches reads exactly the query it read before.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/MetadataMatch"
+        },
+        "default": []
       }
     },
     "required": [

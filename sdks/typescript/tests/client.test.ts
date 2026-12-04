@@ -2966,8 +2966,11 @@ test("a held copy, a repositories update and a comments listing drive the real b
     const listed = await client.taskComments("work", "2020-01-01T00:00:00Z", {
       items: ["work:T-1"],
     });
-    expect(listed.schema_version).toBe(1);
+    expect(listed.schema_version).toBe(2);
     expect(listed.comments.map((comment) => comment.author_kind)).toEqual(["bot"]);
+    // The task each comment is on, once, as the listing read it.
+    expect(listed.tasks.map((task) => task.item)).toEqual(["work:T-1"]);
+    expect(listed.tasks[0]?.projected).toEqual([]);
     expect(listed.comments[0]?.item).toBe("work:T-1");
     expect(typeof listed.watermark).toBe("string");
     const none = await client.taskComments("work", "2020-01-01T00:00:00Z", { statuses: ["done"] });
@@ -2976,6 +2979,35 @@ test("a held copy, a repositories update and a comments listing drive the real b
       metadata: ["myapp.kept=1"],
     });
     expect(kept.comments).toEqual([]);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("a projected match narrows taskList and taskComments through the real binary", async () => {
+  const root = metadataFolder();
+  try {
+    const client = new OnetaskgraphClient({ binaryPath: binary, cwd: root });
+    await client.taskMetadataSet("work:T-1", "myapp.host", '"lima-hp"');
+    await client.taskCommentAdd("work:T-1", { body: "A question.\n" });
+
+    // On a source projecting nothing, a projected match holds each task's stored metadata.
+    const mine = await client.taskComments("work", "2020-01-01T00:00:00Z", {
+      projected: ["myapp.host=lima-hp"],
+    });
+    expect(mine.tasks.map((task) => task.item)).toEqual(["work:T-1"]);
+    expect(mine.tasks[0]?.projected).toEqual([]);
+    const theirs = await client.taskComments("work", "2020-01-01T00:00:00Z", {
+      projected: ["myapp.host=shulgin"],
+    });
+    expect(theirs.comments).toEqual([]);
+    expect(theirs.tasks).toEqual([]);
+
+    const listed = await client.taskList({ sources: ["work"], projected: ["myapp.host=lima-hp"] });
+    expect(listed.items.map((item) => item.id)).toEqual(["work:T-1"]);
+    expect(listed.items[0]?.projected).toEqual([]);
+    const none = await client.taskList({ sources: ["work"], projected: ["myapp.host=shulgin"] });
+    expect(none.items).toEqual([]);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -2998,6 +3030,7 @@ test("taskComments sends exactly the flags the binary's task comments reports, n
   const sent = new Set(
     taskCommentsFlags("2026-01-01T00:00:00Z", {
       metadata: ["myapp.a=1"],
+      projected: ["myapp.a=1"],
       statuses: ["done"],
       items: ["work:T-1"],
     }).filter((argument) => argument.startsWith("--")),

@@ -4623,6 +4623,7 @@ impl Engine {
             commented_since: None,
             metadata: Vec::new(),
             origin: None,
+            projected: Vec::new(),
             include_members: members,
             paging: Paging {
                 limit: PROJECT_PAGE,

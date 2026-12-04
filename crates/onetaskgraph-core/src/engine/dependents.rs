@@ -328,6 +328,7 @@ impl Engine {
                 commented_since: None,
                 metadata: vec![naming(dependent)],
                 origin: None,
+                projected: Vec::new(),
                 include_members: false,
                 paging: Paging {
                     limit: super::copy::PROJECT_PAGE,

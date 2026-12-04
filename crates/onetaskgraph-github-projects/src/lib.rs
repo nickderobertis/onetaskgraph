@@ -164,7 +164,8 @@
 //! | `orphan_tasks` | **Supported and proven.** A task issue with no `parent` is in no project. |
 //! | `filter_by_label` | **Supported and proven,** over the issue's own labels. |
 //! | `filter_by_status` | **Supported and proven,** over the board's `Status` option and the issue's open or closed state, through this instance's own `status_mapping` for the item's kind — a task query by the task half, a project query by the project half, `unknown` included. |
-//! | `filter_by_metadata` | **Supported, and asked of GitHub** — through the body and never through a projected `metadata_fields` text field, which is the board's to filter on and not this source's to read. A query naming metadata values is one board-scoped issue search with each value a quoted phrase `in:body` — GitHub's index covers the metadata comment at the end of the body, which is where caller metadata lives — and every candidate is confirmed against its own parsed metadata comment, so only an item holding that string at that key and path is returned. **A value with no letter or digit is refused** — the empty string, whitespace or punctuation alone — before any request, as a `SourceError::Refused` (wire kind `refused`) naming the value: GitHub's index holds words, so no bounded query can find such a value, and this source neither reads the whole board for it nor answers it as empty. |
+//! | `filter_by_metadata` | **Supported, and asked of GitHub** — through the body and never through a projected `metadata_fields` text field: a `metadata` match is held to the stored metadata, and a field a person edits is a `projected` match's to read (below). A query naming metadata values is one board-scoped issue search with each value a quoted phrase `in:body` — GitHub's index covers the metadata comment at the end of the body, which is where caller metadata lives — and every candidate is confirmed against its own parsed metadata comment, so only an item holding that string at that key and path is returned. **A value with no letter or digit is refused** — the empty string, whitespace or punctuation alone — before any request, as a `SourceError::Refused` (wire kind `refused`) naming the value: GitHub's index holds words, so no bounded query can find such a value, and this source neither reads the whole board for it nor answers it as empty. |
+//! | `TaskQuery::projected` | **Applied, and asked of GitHub**, for every location a `metadata_fields` entry projects (`TaskSource::projected_locations`). With no comment activity asked, the board's own field filter answers it — `ProjectV2.items(query:)` with `<field>:"<value>"`, the field lowercased and each space written `-`, then the `no:<field>` bucket, which holds an item GitHub's field index left out — and never a page of the whole board; a value holding a quote or a line break, which that filter cannot spell, reads the board whole instead. With comment activity asked, the issue search above names the candidates and the match is decided over each one's field values in process, so only the matching ones have their comments read. Either way every item is confirmed against its own field text, exactly; a location whose stored value is an array or an object is refused, naming it. `TaskSource::projected_fields` answers what the latest read found in each field, with no read of its own. |
 //! | `filter_by_origin` | **Supported, and asked of GitHub without enumerating the board.** The union of three reads, each confirmed by an exact match against the item's own origin field: the board's field filter over the `onetaskgraph.origin` text field, the issue search for the id as a phrase in the body where a write of this release mirrors it, and this process's own writes. See *Where a read-after-write guarantee comes from* for the window the three leave. |
 //! | `reconcile_status` | **Supported,** and proven by `onetaskgraph-github-projects-e2e`'s `status_reconcile.rs`: the board's own `ProjectV2.items(query:)` filter, `is:closed`, read page by page and never the unfiltered items, each candidate confirmed from its own item node — a closed task whose card is not at the option the mapping gives its closure's category. |
 //! | `complete_by_issue` | **Supported,** and proven by `status_complete.rs` there and in the engine's suite: each issue a reference names read in one aliased request per fifty — its repository, its number, its first page of board memberships with each card's `Status` read by name — and nothing else of the board. |
@@ -1566,6 +1567,39 @@ pub mod graphql {
         relationship_events_variable!(),
         r#"){
       openItems:repositoryOwner(login:$owner){
+        ... on ProjectV2Owner{projectV2(number:$number){id
+          fields(first:$nestedFirst){nodes{
+            ... on ProjectV2SingleSelectField{__typename id name options{id name}}
+            ... on ProjectV2Field{__typename id name dataType}
+          }pageInfo{hasNextPage}}
+          items(first:$first,after:$after,query:$filter){nodes{id updatedAt "#,
+        board_item_values!(),
+        board_item_content!(),
+        r#"} pageInfo{hasNextPage endCursor}}
+        }}
+      }
+    }"#
+    );
+
+    /// The board's items one projected text field's filter answers — what a task listing
+    /// narrowed by a projected value reads, and nothing else of the board.
+    ///
+    /// **`ProjectV2.items(query:)` narrowed by `$filter`**, which this source binds to the
+    /// field's own filter, `<field>:"<value>"` — the field's name lowercased with each space
+    /// written `-`, and the value quoted — and then to the `no:<field>` bucket. Spike
+    /// `spike-field-filtered-listing` measured both on the real board: the filter matches the
+    /// whole value case-insensitively (`host:SHULGIN` matched `shulgin`), and an item whose
+    /// value the field index had left out was counted under `no:host` for hours, so the bucket
+    /// is read beside the filter. Every item either answers is confirmed against its own field
+    /// text, exactly, before it is kept.
+    ///
+    /// The root is aliased `fieldItems`, so nothing counting the board's whole reads counts
+    /// this one among them.
+    pub const FIELD_ITEMS: &str = concat!(
+        r#"query($owner:String!,$number:Int!,$first:Int!,$after:String,$filter:String!,$nestedFirst:Int!,$duplicates:Boolean!"#,
+        relationship_events_variable!(),
+        r#"){
+      fieldItems:repositoryOwner(login:$owner){
         ... on ProjectV2Owner{projectV2(number:$number){id
           fields(first:$nestedFirst){nodes{
             ... on ProjectV2SingleSelectField{__typename id name options{id name}}
@@ -3022,7 +3056,7 @@ pub mod graphql {
     /// `documents_are_all_inventoried` reads this file back and fails naming any `pub
     /// const` here that this list omits, so the two cannot part — which is the same guard
     /// `CATEGORIES` carries, in the one shape available to a set of `&str` constants.
-    pub const DOCUMENTS: [(&str, &str); 71] = [
+    pub const DOCUMENTS: [(&str, &str); 72] = [
         (USER_IDS, "looking up the people an assignee write names"),
         (
             ISSUE_RELATIONS,
@@ -3058,6 +3092,10 @@ pub mod graphql {
         (ORIGIN_LOOKUP, "looking up the items copied from one origin"),
         (CLOSED_ITEMS, "reading the board's closed items"),
         (OPEN_ITEMS, "reading the board's open items"),
+        (
+            FIELD_ITEMS,
+            "reading the board's items by a projected field",
+        ),
         (CLOSE_ISSUE, "closing an issue as a duplicate"),
         (
             ISSUES_BY_REFERENCE,
@@ -4201,6 +4239,25 @@ fn field_text(value: &ProjectedValue) -> String {
         lines[..fits].join("\n"),
         elided(lines.len() - fits)
     )
+}
+
+/// Whether a projected field's `text` ends in the line [`field_text`] writes in place of what
+/// did not fit: `… N more line(s) in this item's metadata`.
+fn is_shortened(text: &str) -> bool {
+    let last = text.rsplit('\n').next().unwrap_or(text);
+    last.strip_prefix("\u{2026} ")
+        .and_then(|rest| {
+            rest.strip_suffix(" more lines in this item's metadata")
+                .or_else(|| rest.strip_suffix(" more line in this item's metadata"))
+        })
+        .is_some_and(|count| !count.is_empty() && count.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+/// The name a board's own `items(query:)` filter calls a field by: lowercased, each space
+/// written `-` — spike `spike-field-filtered-listing` measured `"owning runs":` matching nothing
+/// where `owning-runs:` matched.
+fn field_filter_name(field: &str) -> String {
+    field.to_lowercase().replace(' ', "-")
 }
 
 /// What one item's `Priority` field says, read through this instance's mapping.
@@ -8251,6 +8308,7 @@ impl GitHubProjectsSource {
                 if item.kind == BoardKind::Work(ItemKind::Task) {
                     let task = item.task()?;
                     if task_matches(&task, query, &query.project)
+                        && self.projected_holds(&item, query)?
                         && self.commented_since(&item, query.commented_since).await?
                     {
                         tasks.push(task);
@@ -8283,6 +8341,7 @@ impl GitHubProjectsSource {
                 if item.kind == BoardKind::Work(ItemKind::Task) {
                     let task = item.task()?;
                     if task_matches(&task, query, &query.project)
+                        && self.projected_holds(&item, query)?
                         && self.commented_since(&item, query.commented_since).await?
                     {
                         tasks.push(task);
@@ -8658,6 +8717,126 @@ impl GitHubProjectsSource {
         Ok(board)
     }
 
+    /// The candidates for a task query narrowed by a projected value and by no comment activity
+    /// or origin: the board's items its first match's field filter answers, beside those the
+    /// same field's `no:` bucket answers — see [`graphql::FIELD_ITEMS`] — each read held for
+    /// the command on the terms every narrowed answer is held on, and completed with this
+    /// process's own writes. A value GitHub's filter syntax cannot quote — one holding a `"`
+    /// or a line feed — is answered by the whole board instead. Every candidate is confirmed
+    /// afterwards by [`Self::projected_holds`], so neither read can widen the answer.
+    async fn projected_candidates(&self, query: &TaskQuery) -> Result<Vec<Resolved>, SourceError> {
+        let Some((wanted, projection)) = query
+            .projected
+            .iter()
+            .find_map(|wanted| self.projection_at(wanted).map(|found| (wanted, found)))
+        else {
+            return Ok(self.board().await?.items);
+        };
+        if wanted.value().contains(['"', '\n', '\r']) {
+            return Ok(self.board().await?.items);
+        }
+        let name = field_filter_name(&projection.field);
+        let mut found: Vec<Resolved> = Vec::new();
+        for filter in [
+            format!("{name}:\"{}\"", wanted.value()),
+            format!("no:{name}"),
+        ] {
+            let key = format!("items {filter}");
+            let cached = self.narrowed_cache()?.get(&key).cloned();
+            let read = match cached {
+                Some(read) => read,
+                None => {
+                    let read = self
+                        .read_filtered_items(graphql::FIELD_ITEMS, "/fieldItems/projectV2", &filter)
+                        .await?;
+                    self.narrowed_cache()?.insert(key, read.clone());
+                    read
+                }
+            };
+            for item in read {
+                if !found.iter().any(|held| held.id == item.id) {
+                    found.push(item);
+                }
+            }
+        }
+        self.with_own_writes(found)
+    }
+
+    /// The projection of this source at `wanted`'s metadata location, if it has one.
+    fn projection_at(
+        &self,
+        wanted: &onetaskgraph_plugin_api::MetadataMatch,
+    ) -> Option<&MetadataField> {
+        self.metadata_fields
+            .iter()
+            .find(|projection| *projection.key == *wanted.key() && projection.path == wanted.path())
+    }
+
+    /// The task issue `id` with the first comment page a comment-activity read of this command
+    /// held for it — taken, so it answers once — or `None` when nothing is held for it, or its
+    /// issue was not resolved beside it.
+    fn held_detail(&self, id: &NativeId) -> Option<Result<Option<TaskDetailRead>, SourceError>> {
+        let item = self.resolved_cache().ok()?.get(id).cloned()?;
+        if item.kind != BoardKind::Work(ItemKind::Task) || item.content_kind != ContentKind::Issue {
+            return None;
+        }
+        let first = self.held_comments().ok()?.remove(id)?;
+        Some(item.task().map(|task| {
+            Some(TaskDetailRead {
+                task,
+                comments: Some(Ok(Some(first))),
+            })
+        }))
+    }
+
+    /// Whether `item` satisfies every projected match of `query`: the field projecting each
+    /// match's location holds text equal to its value, exactly — so a looser match GitHub's
+    /// case-insensitive filter let through is left out here. A location this source projects
+    /// nothing for is matched against the item's stored metadata, as the engine would.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a match naming a location whose stored value is an array or an object, naming
+    /// it: such a projection is several lines, and one value names no one of them.
+    fn projected_holds(&self, item: &Resolved, query: &TaskQuery) -> Result<bool, SourceError> {
+        for wanted in &query.projected {
+            let Some(projection) = self.projection_at(wanted) else {
+                if !wanted.holds(&item.slot) {
+                    return Ok(false);
+                }
+                continue;
+            };
+            // Decided on the stored value's own shape, not on whether it reads as a projection:
+            // an array or object holding a value other than a string — which only a hand edit
+            // of the slot can leave — is several lines all the same, and refused alike.
+            let stored = projection
+                .path
+                .iter()
+                .fold(item.slot.get(&*projection.key), |held, step| {
+                    held.and_then(|held| held.get(step.as_str()))
+                });
+            if stored.is_some_and(|held| held.is_array() || held.is_object()) {
+                return Err(SourceError::Refused {
+                    message: format!(
+                        "source {} projects metadata key {:?} at path {} onto its board text \
+                         field {:?} as several lines, because item {} holds an array or an \
+                         object there, and a projected match is defined for a single value; \
+                         next: narrow by --metadata instead, or project a single string",
+                        self.name,
+                        &*projection.key,
+                        projection.spelled_path(),
+                        &*projection.field,
+                        item.id
+                    ),
+                });
+            }
+            if item.projected.get(&*projection.field).map(String::as_str) != Some(wanted.value()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
     /// Every open item of this board, drafts included, read through the board's own `is:open`
     /// filter page by page — never its unfiltered `items`, and with no issue search beside it —
     /// held for the command under [`OPEN_ITEMS_KEY`] on the terms every narrowed answer is
@@ -8700,19 +8879,31 @@ impl GitHubProjectsSource {
     /// Every page of [`graphql::OPEN_ITEMS`], resolved; the board's own fields are held for
     /// the writes that follow, as a reconcile holds them.
     async fn read_open_items(&self) -> Result<Vec<Resolved>, SourceError> {
+        self.read_filtered_items(graphql::OPEN_ITEMS, "/openItems/projectV2", OPEN_QUALIFIER)
+            .await
+    }
+
+    /// Every page of `document` — a read of the board's `items(query:)` under `filter`, its
+    /// board at `root` — resolved; the board's own fields are held for the writes that follow.
+    async fn read_filtered_items(
+        &self,
+        document: &str,
+        root: &str,
+        filter: &str,
+    ) -> Result<Vec<Resolved>, SourceError> {
         let mut after: Option<String> = None;
         let mut found = Vec::new();
         loop {
             let data = self
                 .graphql(
-                    graphql::OPEN_ITEMS,
+                    document,
                     json!({"owner":self.owner,"number":self.project_number,
-                           "first":MAX_PAGE_SIZE,"after":after,"filter":OPEN_QUALIFIER,
+                           "first":MAX_PAGE_SIZE,"after":after,"filter":filter,
                            "nestedFirst":NESTED_PAGE_SIZE,"duplicates":true}),
                 )
                 .await?;
             let board = data
-                .pointer("/openItems/projectV2")
+                .pointer(root)
                 .filter(|value| !value.is_null())
                 .ok_or_else(|| SourceError::Refused {
                     message: format!(
@@ -15400,6 +15591,38 @@ impl TaskSource for GitHubProjectsSource {
     fn comment_consistency_window(&self) -> std::time::Duration {
         COMMENT_SEARCH_LAG
     }
+    /// Each `metadata_fields` entry's key and path, in configuration order.
+    fn projected_locations(&self) -> Vec<(String, Vec<String>)> {
+        self.metadata_fields
+            .iter()
+            .map(|projection| (projection.key.to_string(), projection.path.clone()))
+            .collect()
+    }
+    /// What each projected text field held on this process's latest read of `task`, from that
+    /// read's own record — never a read of its own.
+    fn projected_fields(&self, task: &NativeId) -> Vec<onetaskgraph_plugin_api::ProjectedField> {
+        let held = self
+            .resolved_cache
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(task)
+            .map(|item| item.projected.clone());
+        let Some(held) = held else {
+            return Vec::new();
+        };
+        self.metadata_fields
+            .iter()
+            .map(|projection| {
+                let text = held.get(&*projection.field).cloned();
+                onetaskgraph_plugin_api::ProjectedField {
+                    key: projection.key.to_string(),
+                    path: projection.path.clone(),
+                    shortened: text.as_deref().is_some_and(is_shortened),
+                    text,
+                }
+            })
+            .collect()
+    }
     /// The `Date` of the last answer GitHub gave this source.
     fn served_at(&self) -> Option<DateTime<Utc>> {
         *self
@@ -15831,8 +16054,12 @@ impl TaskSource for GitHubProjectsSource {
         // a status filter naming none of those three asks every issue search it sends for open
         // issues alone; each candidate's category is still confirmed from its own item below.
         let open_only = open_only(query);
+        // A projected value with no comment activity is asked of the board's own field filter
+        // below; with comment activity, the issue search keeps reading what it always read and
+        // each candidate's field is confirmed in process.
         if query.origin.is_none()
             && !matches!(query.project, ProjectFilter::Is(_))
+            && (query.projected.is_empty() || query.commented_since.is_some())
             && let Some(also) = search_qualifiers(query)
         {
             return self.search_tasks(query, page, &also).await;
@@ -15861,6 +16088,11 @@ impl TaskSource for GitHubProjectsSource {
                 // Answered by where these items came from; see `task_matches`.
                 &ProjectFilter::Any,
             ),
+            (ProjectFilter::Any | ProjectFilter::Orphans, None)
+                if !query.projected.is_empty() && query.origin.is_none() =>
+            {
+                (self.projected_candidates(query).await?, &query.project)
+            }
             (ProjectFilter::Any | ProjectFilter::Orphans, since) => {
                 match (self.narrowed(query).await?, since) {
                     (Some(narrowed), _) => (narrowed, &query.project),
@@ -15893,6 +16125,7 @@ impl TaskSource for GitHubProjectsSource {
         {
             let task = item.task()?;
             if task_matches(&task, query, membership)
+                && self.projected_holds(item, query)?
                 && self.commented_since(item, query.commented_since).await?
             {
                 tasks.push(task);
@@ -16850,11 +17083,43 @@ impl TaskSource for GitHubProjectsSource {
         {
             return ids.iter().map(|_| Err(error.clone())).collect();
         }
-        match (ids, comments) {
+        // A first page of comments a comment-activity read of this command already read, beside
+        // the issue that read resolved, is that read's answer — taken, so it answers once — and
+        // only the rest are asked of GitHub: a listing's comments are then read once, not twice.
+        let mut answers: Vec<Option<Result<Option<TaskDetailRead>, SourceError>>> =
+            ids.iter().map(|_| None).collect();
+        if let Some(page) = comments
+            && page.cursor.is_none()
+            && page.limit >= MAX_PAGE_SIZE
+        {
+            for (at, id) in ids.iter().enumerate() {
+                answers[at] = self.held_detail(id);
+            }
+        }
+        let unheld: Vec<NativeId> = ids
+            .iter()
+            .zip(&answers)
+            .filter(|(_, answer)| answer.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut read = match (unheld.as_slice(), comments) {
+            ([], _) => Vec::new(),
             ([id], Some(page)) => vec![self.issue_detail(id, page).await],
             ([id], None) => vec![self.task_read(id).await],
-            _ => self.issue_details(ids, comments).await,
+            _ => self.issue_details(&unheld, comments).await,
         }
+        .into_iter();
+        answers
+            .into_iter()
+            .map(|answer| match answer {
+                Some(answer) => answer,
+                None => read.next().unwrap_or_else(|| {
+                    Err(SourceError::Malformed {
+                        message: "GitHub answered fewer issues than were asked for".into(),
+                    })
+                }),
+            })
+            .collect()
     }
 
     /// Every id's task with the first page of its comments and its `blockedBy`, as a copy reads

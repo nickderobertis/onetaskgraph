@@ -2241,6 +2241,53 @@ impl GitHubBoardFields {
     }
     // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
 
+    /// Write `text` into the text field called `name` on the board item whose content is `id` —
+    /// or clear it, for `None` — as a person editing the card on the board would, which moves
+    /// the board item's `updatedAt` and not the issue's.
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] A control of the loopback board's private item state, beside `text_of`, for the reason `with_text_field` above states.
+    pub fn set_text_of(&self, id: &str, name: &str, text: Option<&str>) {
+        let mut board = self.board.lock().unwrap();
+        let field = board
+            .text_fields
+            .iter()
+            .find(|field| field["name"] == name)
+            .and_then(|field| field["id"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| panic!("the board has a text field called {name}"));
+        let item = board.find(&json!(id));
+        match text {
+            Some(text) => item["texts"][field.as_str()] = json!(text),
+            None => {
+                if let Some(texts) = item["texts"].as_object_mut() {
+                    texts.remove(&field);
+                }
+            }
+        }
+        let card = item["item"].clone();
+        board.touch_item(&card);
+    }
+
+    /// Have the board's own field filter leave the item whose content is `id` out of the text
+    /// field called `name`'s index, answering it under `no:<field>` whatever the field holds —
+    /// as spike `spike-field-filtered-listing` watched GitHub do for over seven hours.
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] A control of the loopback board's private item state, beside `text_of`, for the reason `with_text_field` above states.
+    pub fn omit_from_field_index(&self, id: &str, name: &str) {
+        let mut board = self.board.lock().unwrap();
+        let field = board
+            .text_fields
+            .iter()
+            .find(|field| field["name"] == name)
+            .and_then(|field| field["id"].as_str().map(str::to_owned))
+            .unwrap_or_else(|| panic!("the board has a text field called {name}"));
+        let item = board.find(&json!(id));
+        if !item["field_index_omits"].is_array() {
+            item["field_index_omits"] = json!([]);
+        }
+        item["field_index_omits"]
+            .as_array_mut()
+            .expect("an array")
+            .push(json!(field));
+    }
+
     /// The board's fields as its own field list answers them.
     // llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] A read of the loopback board's private field list, for the reason `with_text_field` above states.
     #[must_use]
@@ -3571,6 +3618,87 @@ impl GitHubBoard {
             .collect();
         json!({"openItems":{"projectV2":{"id":"PVT-board","fields":self.fields(),
             "items":{"nodes":nodes,"pageInfo":{"hasNextPage":end < open.len(),
+                                                "endCursor":end.to_string()}}}}})
+    }
+
+    /// The items of this board one text field's own filter answers, as spike
+    /// `spike-field-filtered-listing` measured GitHub answering `ProjectV2.items(query:)`:
+    /// `<field>:"<value>"` — the field named lowercased with each space written `-` — keeps the
+    /// items whose field holds the whole value, compared ignoring case, and `no:<field>` those
+    /// holding nothing. An item [`GitHubBoardFields::omit_from_field_index`] names is answered
+    /// under `no:<field>` whatever its field holds, as the field index left one out for hours;
+    /// any other spelling of a field — `"owning runs":` among them — matches nothing.
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] One more read the loopback GitHub board answers, beside its `CLOSED_ITEMS` and `OPEN_ITEMS` filters: AGENTS.md puts every loopback server in this shared harness, once, for the reason recorded on `GitHubBoard` itself.
+    fn field_items(&self, variables: &Value) -> Value {
+        assert_eq!(variables["owner"], "fixture-owner");
+        assert_eq!(variables["number"], 7);
+        let filter = variables["filter"].as_str().expect("a filter").to_owned();
+        let offset = match &variables["after"] {
+            Value::Null => 0,
+            Value::String(cursor) => cursor.parse::<usize>().expect("numeric after cursor"),
+            other => panic!("GraphQL after must be null or a numeric string: {other}"),
+        };
+        let first = usize::try_from(variables["first"].as_u64().expect("GraphQL first"))
+            .expect("GraphQL first fits usize");
+        let named = |name: &str| {
+            self.text_fields
+                .iter()
+                .find(|field| {
+                    field["name"]
+                        .as_str()
+                        .is_some_and(|held| held.to_lowercase().replace(' ', "-") == name)
+                })
+                .and_then(|field| field["id"].as_str().map(str::to_owned))
+        };
+        let omitted = |item: &Value, field: &str| {
+            item["field_index_omits"]
+                .as_array()
+                .is_some_and(|omits| omits.iter().any(|held| held == field))
+        };
+        // Which items the filter keeps: none, for a filter naming no field of this board.
+        let keeps: Box<dyn Fn(&Value) -> bool> = if let Some(name) = filter.strip_prefix("no:") {
+            match named(name) {
+                Some(field) => Box::new(move |item: &Value| {
+                    item["texts"][field.as_str()]
+                        .as_str()
+                        .is_none_or(str::is_empty)
+                        || omitted(item, &field)
+                }),
+                None => Box::new(|_: &Value| false),
+            }
+        } else {
+            let (name, value) = filter
+                .split_once(':')
+                .unwrap_or_else(|| panic!("a field filter, not {filter:?}"));
+            let value = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or(value)
+                .to_lowercase();
+            match named(name) {
+                Some(field) => Box::new(move |item: &Value| {
+                    !omitted(item, &field)
+                        && item["texts"][field.as_str()]
+                            .as_str()
+                            .is_some_and(|text| text.to_lowercase() == value)
+                }),
+                None => Box::new(|_: &Value| false),
+            }
+        };
+        let visible = self.items.len().saturating_sub(self.lagging_reads);
+        let kept: Vec<&Value> = self.items[..visible]
+            .iter()
+            .filter(|item| Self::on_board(item))
+            .filter(|item| keeps(item))
+            .collect();
+        let end = (offset + first).min(kept.len());
+        let tallies = self.tallies();
+        let nodes: Vec<Value> = kept[offset.min(end)..end]
+            .iter()
+            .map(|item| self.rendered_counted(item, Some(&tallies)))
+            .collect();
+        json!({"fieldItems":{"projectV2":{"id":"PVT-board","fields":self.fields(),
+            "items":{"nodes":nodes,"pageInfo":{"hasNextPage":end < kept.len(),
                                                 "endCursor":end.to_string()}}}}})
     }
 
@@ -6245,6 +6373,10 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
     }
     if query == onetaskgraph_github_projects::graphql::OPEN_ITEMS {
         return board.open_items(variables);
+    }
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] The loopback board's dispatch of one more of the plugin's own documents, in the one dispatcher every GitHub document goes through here, beside `CLOSED_ITEMS` and `OPEN_ITEMS`.
+    if query == onetaskgraph_github_projects::graphql::FIELD_ITEMS {
+        return board.field_items(variables);
     }
     if query == onetaskgraph_github_projects::graphql::ISSUES_BY_REFERENCE {
         return board.issues_by_reference(variables);

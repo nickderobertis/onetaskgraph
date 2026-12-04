@@ -122,6 +122,7 @@ async fn listed(engine: &Engine, source: &str) -> Vec<String> {
                 limit: NonZeroU32::new(50).expect("a non-zero limit"),
                 token: None,
             },
+            projected: Vec::new(),
         })
         .await
         .expect("the list verb answers");
@@ -675,6 +676,7 @@ async fn a_rust_caller_asking_what_only_a_task_copy_can_do_of_another_is_refused
             limit: NonZeroU32::new(50).expect("a non-zero limit"),
             token: None,
         },
+        projected: Vec::new(),
     };
     for (request, refusal) in [
         (
@@ -1630,6 +1632,7 @@ async fn held(engine: &Engine, source: &str) -> Vec<String> {
             origin: None,
             include_members: false,
             paging: paging(),
+            projected: Vec::new(),
         })
         .await
         .expect("the task list answers");
@@ -5015,6 +5018,7 @@ async fn a_destination_never_keeps_the_change_token_a_copied_task_arrives_with()
                     limit: NonZeroU32::new(50).expect("a non-zero limit"),
                     token: None,
                 },
+                projected: Vec::new(),
             })
             .await
             .expect("the list verb answers")

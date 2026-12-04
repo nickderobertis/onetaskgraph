@@ -762,13 +762,13 @@ def test_a_sweep_leaving_an_identifier_unfixable_answers_its_report_on_exit_one(
 def test_a_complete_sweep_reports_projects_and_documents_by_their_own_kind(
     binary: Path, tmp_path: Path
 ) -> None:
-    """A sweep covers every record kind: the report's types name each, at bundle version 74."""
+    """A sweep covers every record kind: the report's types name each, from bundle version 74."""
     import subprocess
 
     emitted = json.loads(
         subprocess.run([str(binary), "schema"], check=True, capture_output=True, text=True).stdout
     )
-    assert emitted["version"] == 74
+    assert emitted["version"] >= 74
     assert [kind.value for kind in SweepKind] == ["task", "project", "document"]
     assert [reach.value for reach in SweepReach] == ["read", "searched", "unsupported", "uncovered"]
     assert {"projects", "documents"} <= {entry.value for entry in Uncovered}

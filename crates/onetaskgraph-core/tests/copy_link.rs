@@ -573,6 +573,7 @@ async fn held(engine: &Engine, source: &str) -> Vec<String> {
                 limit: std::num::NonZeroU32::new(50).expect("a non-zero limit"),
                 token: None,
             },
+            projected: Vec::new(),
         })
         .await
         .expect("the list verb answers");

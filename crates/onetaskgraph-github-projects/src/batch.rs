@@ -939,7 +939,7 @@ impl GitHubProjectsSource {
             {
                 continue;
             }
-            if task_matches(&item.task()?, query, project) {
+            if task_matches(&item.task()?, query, project) && self.projected_holds(item, query)? {
                 candidates.push(item.id.clone());
             }
         }

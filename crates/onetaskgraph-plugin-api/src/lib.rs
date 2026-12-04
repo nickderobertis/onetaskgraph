@@ -67,7 +67,7 @@ pub use issue::{
 pub use metadata::{MetadataKey, MetadataRecord, unwritable_metadata};
 pub use metering::{Metered, Metering};
 pub use migration::{MigratedItem, MigrationFailure, StoredFormMigration};
-pub use projection::ProjectedValue;
+pub use projection::{ProjectedField, ProjectedValue};
 pub use query::{
     Cursor, DocumentQuery, LabelFilter, MetadataMatch, Page, PageRequest, ProjectFilter,
     ProjectQuery, TaskQuery, TextFields, TextQuery,

@@ -335,7 +335,10 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 74);
+    assert_eq!(bundle["version"], 75);
+    // Version 75: a task listing's projected matches and values, and each commented task.
+    assert!(bundle["roots"]["TaskQuery"]["properties"]["projected"].is_object());
+    assert!(bundle["roots"]["CommentsSince"]["properties"]["tasks"].is_object());
     // Version 74: a sweep reports projects and documents, and how it reached each kind.
     let coverage = &bundle["roots"]["SweepReport"]["$defs"]["SweepCoverage"];
     assert!(coverage["properties"]["kinds"].is_object(), "{coverage:#}");

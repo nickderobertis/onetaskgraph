@@ -609,6 +609,7 @@ async fn every_verb_reports_both_lists_qualified() {
                 limit: NonZeroU32::new(10).unwrap(),
                 token: None,
             },
+            projected: Vec::new(),
         })
         .await
         .expect("listed");

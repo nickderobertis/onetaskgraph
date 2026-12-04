@@ -209,6 +209,7 @@ fn listing(filters: Filters, metadata: Vec<MetadataMatch>) -> TaskRequest {
             limit: NonZeroU32::new(100).expect("not zero"),
             token: None,
         },
+        projected: Vec::new(),
     }
 }
 

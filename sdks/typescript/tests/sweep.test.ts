@@ -253,8 +253,8 @@ test("a sweep leaving an identifier unfixable answers its report on exit 1", asy
 });
 
 test("a complete sweep reports projects and documents by their own kind", async () => {
-  // The generated types carry every record kind and every reach, at bundle version 74.
-  expect(SCHEMA_BUNDLE_VERSION).toBe(74);
+  // The generated types carry every record kind and every reach, from bundle version 74.
+  expect(SCHEMA_BUNDLE_VERSION).toBeGreaterThanOrEqual(74);
   const kinds: SweepKindCoverage["kind"][] = ["task", "project", "document"];
   const read: SweepKindCoverage = { kind: "task", reach: "read" };
   const [client, root] = store({
