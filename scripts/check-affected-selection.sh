@@ -8,12 +8,17 @@
 #   2. Editing the engine outside it marks NO plugin affected. This is the return on the
 #      split, and it is the one that fails silently: an over-broad implicitDependencies
 #      entry, or a namedInputs glob reaching past its own crate, makes every engine commit
-#      run every plugin's tests and nothing complains.
+#      run every plugin's tests and nothing complains. Nor may any CI test job's own plan
+#      open a GitHub live session for it: scripts/ci-job.sh adds the plugin's main session
+#      beside the GitHub e2e suite's asset journey, so the plan each job prints is held here
+#      as well as Nx's set, and every e2e suite's stand-in journeys must still be in it.
 #   3. Editing one plugin marks that plugin and its dependents — never a sibling plugin,
 #      and never the e2e suite of a sibling plugin. Each hosted plugin's journeys live in a
 #      test-only e2e suite whose only graph edge is that plugin; the binary and the engine
 #      they also run on are named in the suite's own inputs instead, so editing either of
-#      those marks every suite, and editing one plugin marks its own suite alone.
+#      those marks every suite, and editing one plugin marks its own suite alone. The GitHub
+#      lane's own inputs — its plugin, its e2e suite's own files and scripts/live-crate-test.sh
+#      — each select both of its live contributors together in every CI test job's plan.
 #
 # The fourth is the scripts project's own, and it fails the same silent way:
 #

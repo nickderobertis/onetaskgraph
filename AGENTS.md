@@ -276,7 +276,16 @@ against real Nx; reasoning about the configuration does not count.
    never the e2e suite of a sibling plugin: a change to the Linear plugin selects
    `onetaskgraph-linear-e2e` and not `onetaskgraph-github-projects-e2e` or
    `onetaskgraph-status-options-e2e`, and the GitHub Projects plugin the other way round.
-   Editing the engine or the binary selects every e2e suite.
+   Editing the engine or the binary selects every e2e suite's stand-in journeys and no
+   GitHub live session: the GitHub e2e suite's credentialed asset journey is a project of its
+   own, `onetaskgraph-github-projects-e2e-live` (`crates/onetaskgraph-github-projects-e2e/live/`),
+   which only the GitHub lane's own inputs select — the plugin crate (with the live crates it
+   depends on), that suite's own files and `scripts/live-crate-test.sh` — and each selects it
+   together with the plugin's `test`, the lane's main session, in every CI test job
+   (`scripts/ci-job.sh` adds the main session where the graph selects the asset journey
+   without it). `scripts/check-affected-selection.sh` holds each CI test job's own plan to
+   this on an engine diff and on a diff of each of those three inputs, and
+   `scripts/check-live-lane-selection.sh` holds it for an engine diff and a plugin diff.
 4. Editing a script selects `scripts` and `workspace`, and **no** crate. `scripts/` is a
    project like any other; before it was, Nx mapped none to it and a script-only change
    selected nothing at all, so the checks that change could break ran only because a
@@ -407,10 +416,11 @@ The suite is the only QA loop; realism and completeness are rules, not preferenc
   failed on the pull request that introduced it, with GitHub's own node-limit error, and
   auto-merge squashed it anyway, because auto-merge waits only on *required* checks and
   nobody was there to read a red advisory one. So there is now no separate live-test workflow, no live-test
-  job, no live target, no live recipe and no `#[ignore]`: change the GitHub Projects plugin
-  and its GitHub tests run in the required check and can fail it, change the Linear plugin
-  and its Linear tests do, change the engine or another plugin and neither runs, because
-  affected selection does not select them. `scripts/check-live-lane.sh`, a target in
+  job, no live target, no live recipe and no `#[ignore]`: change the GitHub Projects plugin,
+  the GitHub e2e suite's own files or `scripts/live-crate-test.sh` and both GitHub live
+  contributors run in the required check and can fail it, change the Linear plugin and its
+  Linear tests do, change another plugin and neither runs, and change the engine or the
+  binary and no GitHub live session opens, because affected selection does not select them. `scripts/check-live-lane.sh`, a target in
   `check`, asserts the whole of that shape so no part of it can be quietly undone — and it
   is watched failing rather than trusted, by `scripts/check-live-lane-enforced.sh` under
   `scripts:test`, because two of its assertions were passing while covering less than they
@@ -544,8 +554,8 @@ The suite is the only QA loop; realism and completeness are rules, not preferenc
   attempt — the other steps clear the credential — so a change that runs a second
   credentialed process per attempt must revisit it; `tests/sweep_gate.rs` pins it.
   The asset entry point is the main one's second process and still writes after it, never
-  beside it: the e2e suite's test target no longer waits on the plugin's, so its loopback
-  binaries run during the main session, but the asset journey makes no request until the
+  beside it: its project's test target (`onetaskgraph-github-projects-e2e-live:test`) does not
+  wait on the plugin's, so it is built during the main session, but the asset journey makes no request until the
   main record is complete, which follows the main journey's own cleanup, or the main entry
   point has ended without it (`wait_for_current_main` in that suite's `tests/live.rs`).
   **The scheduled janitor is cleanup, not a test lane.**
@@ -766,7 +776,10 @@ finds that build without `CARGO_BIN_EXE_*`, the loopback servers and the table a
 the binary, the engine and the harness are named in its own `default` named input instead: Nx
 treats a change to a `{workspaceRoot}` input as touching the project, which is what selects it
 when the binary or the engine changes, without the edge through them that would make a change
-to the *other* hosted plugin select it too. A journey that crosses more than one plugin is the
+to the *other* hosted plugin select it too. What those inputs select is a suite's stand-in
+journeys: the GitHub suite's `test` runs every journey with the lane not selected, and its one
+credentialed journey is the separate `onetaskgraph-github-projects-e2e-live` project, which
+those inputs never reach. A journey that crosses more than one plugin is the
 engine's, and goes in `onetaskgraph-e2e`.
 
 The list grows as features land, and the suite is what says which of
