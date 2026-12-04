@@ -99,7 +99,9 @@ CACHE_LISTING_REFUSED = 'actions/cache/storage-limit answered HTTP'
 CACHED_SAVING_TARGETS = {'onetaskgraph-live-janitor:budgets': 'onetaskgraph-live-janitor-budget-results.json',
                          'onetaskgraph-linear-e2e:budgets': 'onetaskgraph-linear-e2e-budget-results.json',
                          'onetaskgraph-e2e:budgets': 'onetaskgraph-e2e-budget-results.json',
-                         'onetaskgraph-github-projects-e2e:budgets': 'onetaskgraph-github-projects-e2e-budget-results.json'}
+                         'onetaskgraph-github-projects-e2e:budgets': 'onetaskgraph-github-projects-e2e-budget-results.json',
+                         'onetaskgraph-github-projects-e2e-live:budgets':
+                             'onetaskgraph-github-projects-e2e-live-budget-results.json'}
 UNCACHED_SAVING_TARGETS = {'github-workflow-policy:budgets': 'github-workflow-policy-budget-results.json',
                            'report-job:budgets': 'report-job-budget-results.json'}
 SAVING_BUDGET_FILES = ('crates/onetaskgraph-live-janitor/budgets.yaml', 'crates/onetaskgraph-linear-e2e/budgets.yaml',

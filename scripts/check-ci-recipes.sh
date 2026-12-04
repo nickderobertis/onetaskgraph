@@ -303,6 +303,15 @@ ONETASKGRAPH_TESTS_UNDER_COVERAGE= live_crate_test onetaskgraph-github-projects-
 [ "$LIVE_STATUS" -eq 0 ] && [ "$RECORDED" = "test --quiet -p onetaskgraph-github-projects --all-features --locked --no-run
 test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked" ] \
   || fail "elsewhere, live-crate-test.sh ran '$RECORDED' (exit $LIVE_STATUS), not the plugin's build and the whole suite"
+# `--journey-only` is the credentialed journey alone on every platform, for a target holding
+# nothing else (the GitHub e2e suite's asset journey, whose stand-ins its suite's own test runs).
+for under in "" 1; do
+  ONETASKGRAPH_TESTS_UNDER_COVERAGE="$under" live_crate_test onetaskgraph-github-projects-e2e live \
+    disposable_task_and_document_asset_copies --journey-only
+  [ "$LIVE_STATUS" -eq 0 ] && [ "$RECORDED" = "test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked --test live -- --exact disposable_task_and_document_asset_copies --list
+test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked --test live -- --exact disposable_task_and_document_asset_copies" ] \
+    || fail "with --journey-only and ONETASKGRAPH_TESTS_UNDER_COVERAGE='$under', live-crate-test.sh ran '$RECORDED' (exit $LIVE_STATUS), not the credentialed journey alone"
+done
 ONETASKGRAPH_TESTS_UNDER_COVERAGE=yes live_crate_test onetaskgraph-linear live \
   real_linear_applies_every_declared_capability_and_leaves_no_residue
 [ "$LIVE_STATUS" -eq 2 ] && [ -z "$RECORDED" ] && grep -qF "it is 1 or unset" <<<"$LIVE_OUTPUT" \

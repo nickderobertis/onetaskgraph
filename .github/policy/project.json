@@ -43,6 +43,7 @@
       "{workspaceRoot}/scripts/check-npm-publish.sh",
       "{workspaceRoot}/scripts/check-fixture-discrimination.sh",
       "{workspaceRoot}/crates/onetaskgraph-github-projects-e2e/project.json",
+      "{workspaceRoot}/crates/onetaskgraph-github-projects-e2e/live/project.json",
       "{workspaceRoot}/crates/onetaskgraph-github-projects-e2e/lane_runner.py",
       "{workspaceRoot}/crates/onetaskgraph-linear-e2e/project.json",
       "{workspaceRoot}/crates/onetaskgraph-live-janitor/project.json",

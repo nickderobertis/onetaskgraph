@@ -82,6 +82,7 @@ export const policyJourneyReadSet = [
   "scripts/check-npm-publish.sh",
   "scripts/check-fixture-discrimination.sh",
   "crates/onetaskgraph-github-projects-e2e/project.json",
+  "crates/onetaskgraph-github-projects-e2e/live/project.json",
   "crates/onetaskgraph-github-projects-e2e/lane_runner.py",
   "crates/onetaskgraph-linear-e2e/project.json",
   "crates/onetaskgraph-live-janitor/project.json",

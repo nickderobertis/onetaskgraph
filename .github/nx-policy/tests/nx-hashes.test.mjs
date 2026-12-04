@@ -823,7 +823,7 @@ test("raw text readers invalidate on formatting the semantic digest intentionall
 
 test("both GitHub Projects targets include run and attempt nonces on every OS", () => {
   const dir = fixture("github-nonces", "HEAD", true);
-  const ids = ["onetaskgraph-github-projects:test", "onetaskgraph-github-projects-e2e:test"];
+  const ids = ["onetaskgraph-github-projects:test", "onetaskgraph-github-projects-e2e-live:test"];
   const initial = hashes(dir, ids);
   for (const [key, value] of [
     ["GITHUB_RUN_ID", "1002"],

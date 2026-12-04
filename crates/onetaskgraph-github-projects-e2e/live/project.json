@@ -27,7 +27,10 @@
       },
       "dependsOn": ["onetaskgraph:build"],
       "//": "The credentialed asset journey alone, on every platform; without a credential it skips. It waits for the main session's record inside the journey, so it runs beside onetaskgraph-github-projects:test rather than after it. Spawns target/debug/onetaskgraph, which onetaskgraph:build alone produces.",
-      "outputs": ["{workspaceRoot}/target/debug/telemetry/github-live-session/*/assets.json"],
+      "outputs": [
+        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/main.json",
+        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/assets.json"
+      ],
       "inputs": [
         "versionFreeNpm",
         "{workspaceRoot}/.tool-versions",
