@@ -254,8 +254,23 @@ fn a_projected_refusal_refuses_the_whole_listing_even_with_partial_answers_allow
 #[test]
 fn a_projected_match_on_an_array_or_an_object_is_refused_naming_its_location() {
     let sandbox = several_values();
-    comment(&sandbox, "folder:E", "A question.\n");
-    comment(&sandbox, "folder:F", "Another question.\n");
+    // Both comments in one process: the order between them is nothing this journey reads.
+    let added = sandbox
+        .command()
+        .args([
+            "--json", "task", "comment", "add-many", "folder", "--input", "-",
+        ])
+        .write_stdin(
+            json!({"schema_version": 1, "comments": [
+                {"item": "folder:E", "body": "A question.\n"},
+                {"item": "folder:F", "body": "Another question.\n"},
+            ]})
+            .to_string(),
+        )
+        .assert()
+        .get_output()
+        .clone();
+    assert_eq!(added.status.code(), Some(0), "{}", stderr(&added));
     for (location, several) in [
         ("orchestrator.follow-up/hosts", "an array"),
         ("orchestrator.follow-up/owner", "an object"),

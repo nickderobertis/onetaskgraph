@@ -69,6 +69,29 @@ impl Board {
 
     /// [`Self::new`], with the source's local cache on when `cache` says so.
     fn build(cache: bool) -> Self {
+        let runs: Vec<String> = (0..RUNS)
+            .map(|n| format!("run-{n:04}-of-the-nightly-follow-up-pass"))
+            .collect();
+        let this = Self::holding(
+            cache,
+            &[
+                ("F-1", OTHER, json!(runs)),
+                ("F-2", HOST, json!(["run-F-2"])),
+                ("F-3", "LIMA-HP", json!(["run-F-3"])),
+                ("F-4", HOST, json!(["run-F-4"])),
+                ("F-5", HOST, json!(["run-F-5"])),
+            ],
+        );
+        // A person reassigns F-1 to this host and F-2 away from it, on the board alone.
+        this.board.set_text_of("F-1", "Host", Some(HOST));
+        this.board.set_text_of("F-2", "Host", Some(OTHER));
+        this.board.omit_from_field_index("F-4", "Host");
+        this
+    }
+
+    /// The board holding the five tickets, each ticket's `host` and `owning_runs` written through
+    /// the binary in one batch, so the binary projects each onto its field.
+    fn holding(cache: bool, follow_ups: &[(&str, &str, Value)]) -> Self {
         let sandbox = Sandbox::new();
         let items = TICKETS.iter().map(|id| ticket(id, *id == "F-5")).collect();
         let (mut config, board) = github_projects_with_items(&sandbox, items);
@@ -86,35 +109,42 @@ impl Board {
             .expect("a document"),
         );
         let this = Self { sandbox, board };
-        let runs: Vec<String> = (0..RUNS)
-            .map(|n| format!("run-{n:04}-of-the-nightly-follow-up-pass"))
+        let writes: Vec<(&str, &str, Value)> = follow_ups
+            .iter()
+            .map(|(id, host, runs)| {
+                (
+                    *id,
+                    "orchestrator.follow-up",
+                    json!({"host": host, "owning_runs": runs}),
+                )
+            })
             .collect();
-        for (id, host) in [
-            ("F-1", OTHER),
-            ("F-2", HOST),
-            ("F-3", "LIMA-HP"),
-            ("F-4", HOST),
-            ("F-5", HOST),
-        ] {
-            let mut value = json!({"host": host, "owning_runs": [format!("run-{id}")]});
-            if id == "F-1" {
-                value["owning_runs"] = json!(runs);
-            }
-            this.run(&[
-                "task",
-                "metadata",
-                "set",
-                &format!("board:{id}"),
-                "orchestrator.follow-up",
-                &value.to_string(),
-                "--json",
-            ]);
-        }
-        // A person reassigns F-1 to this host and F-2 away from it, on the board alone.
-        this.board.set_text_of("F-1", "Host", Some(HOST));
-        this.board.set_text_of("F-2", "Host", Some(OTHER));
-        this.board.omit_from_field_index("F-4", "Host");
+        this.set_metadata(&writes);
         this
+    }
+
+    /// Write each `(ticket, key, value)` through the binary, in one process: one
+    /// `task update-many`, every update `written`.
+    fn set_metadata(&self, writes: &[(&str, &str, Value)]) {
+        let updates: Vec<Value> = writes
+            .iter()
+            .map(|(id, key, value)| {
+                json!({"item": format!("board:{id}"), "metadata": {*key: value}})
+            })
+            .collect();
+        let output = self
+            .sandbox
+            .command()
+            .args(["task", "update-many", "board", "--input", "-", "--json"])
+            .write_stdin(json!({"schema_version": 1, "updates": updates}).to_string())
+            .assert()
+            .get_output()
+            .clone();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+        let answered: Value = serde_json::from_str(&stdout(&output)).expect("a JSON answer");
+        for result in answered["results"].as_array().expect("results") {
+            assert_eq!(result["outcome"], "written", "{answered:#}");
+        }
     }
 
     /// Run one command to success, answering what it printed as JSON and every request the
@@ -419,32 +449,10 @@ fn a_projected_match_on_a_list_location_is_refused_and_one_a_filter_cannot_spell
 
     // A match the board projects and one it does not, together: the board's field narrows, the
     // stored metadata of the rest, and only a ticket holding both is kept.
-    board.run(&[
-        "task",
-        "metadata",
-        "set",
-        "board:F-4",
-        "orchestrator.team",
-        "\"red\"",
-        "--json",
-    ]);
-    board.run(&[
-        "task",
-        "metadata",
-        "set",
-        "board:F-5",
-        "orchestrator.team",
-        "\"red\"",
-        "--json",
-    ]);
-    board.run(&[
-        "task",
-        "metadata",
-        "set",
-        "board:F-2",
-        "orchestrator.team",
-        "\"red\"",
-        "--json",
+    board.set_metadata(&[
+        ("F-4", "orchestrator.team", json!("red")),
+        ("F-5", "orchestrator.team", json!("red")),
+        ("F-2", "orchestrator.team", json!("red")),
     ]);
     // A field a person cleared answers `null` text, not shortened.
     board.board.set_text_of("F-5", "Owning runs", None);
@@ -521,28 +529,20 @@ fn a_hand_edited_slot_holding_a_mixed_array_or_object_at_a_projected_location_is
 
 #[test]
 fn two_projected_fields_must_both_hold_and_an_object_projection_is_refused() {
-    let board = Board::new();
     // Every ticket's `owning_runs` a single string, but that of `F-5` — on the other host, so no
     // narrowing to this one reads it — a list whose last line does not fit, so its field ends
     // in the singular "1 more line" marker.
     let long = vec!["x".repeat(900), "y".repeat(200)];
-    for (id, host, runs) in [
-        ("F-1", OTHER, json!("run-F-1")),
-        ("F-2", HOST, json!("run-F-2")),
-        ("F-3", HOST, json!("run-F-3")),
-        ("F-4", HOST, json!("run-F-4")),
-        ("F-5", OTHER, json!(long)),
-    ] {
-        board.run(&[
-            "task",
-            "metadata",
-            "set",
-            &format!("board:{id}"),
-            "orchestrator.follow-up",
-            &json!({"host": host, "owning_runs": runs}).to_string(),
-            "--json",
-        ]);
-    }
+    let board = Board::holding(
+        false,
+        &[
+            ("F-1", OTHER, json!("run-F-1")),
+            ("F-2", HOST, json!("run-F-2")),
+            ("F-3", HOST, json!("run-F-3")),
+            ("F-4", HOST, json!("run-F-4")),
+            ("F-5", OTHER, json!(long)),
+        ],
+    );
     let shortened = board
         .board
         .text_of("F-5", "Owning runs")
