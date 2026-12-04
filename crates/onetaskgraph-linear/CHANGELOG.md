@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-linear-v0.17.6...onetaskgraph-linear-v0.18.0) - 2026-12-04
+
+### Added
+
+- *(comments)* [**breaking**] narrow listings by a projected board field and answer each commented task with its field values ([#4133](https://github.com/nickderobertis/onetaskgraph/pull/4133))
+
 ## [0.16.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-linear-v0.15.1...onetaskgraph-linear-v0.16.0) - 2026-11-25
 
 ### Added
