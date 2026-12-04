@@ -796,12 +796,12 @@ impl Projecting {
     }
 
     /// A view without an address cannot expose a private record's location.
-    pub(super) fn could_address(&self) -> bool {
+    pub(super) fn could_address(&self, engine: &Engine) -> bool {
         self.tasks().iter().any(|task| {
             task.task
                 .content
                 .as_deref()
-                .is_some_and(super::privacy::could_address)
+                .is_some_and(|content| engine.could_address(content))
         })
     }
 

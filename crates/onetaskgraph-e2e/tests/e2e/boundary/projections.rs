@@ -4466,3 +4466,126 @@ fn a_recorded_view_moved_or_deleted_is_linked_as_the_view_that_replaces_it() {
     copy_rollout(&store);
     assert_eq!(store.tree(), before, "and the next copy writes nothing");
 }
+
+/// What a public copy writes of a body naming the private `vault` records `landed`, which an
+/// earlier copy put on `site`, and `pending`, which no copy has: `landed` named as `landed_on`,
+/// `pending` gone with its link's label kept — a full stop after it included — and the words
+/// that merely contain one of those ids left as they were.
+fn naming_private_ids(landed_on: &str) -> (String, String) {
+    let authored = "Needs vault:landed, then [the pending one](vault:pending). Ends vault:pending.\n\
+                    Keeps avault:pending and vault:pendingly.";
+    let public = format!(
+        "Needs {landed_on}, then the pending one. Ends .\nKeeps avault:pending and vault:pendingly."
+    );
+    (authored.to_owned(), public)
+}
+
+#[test]
+fn a_private_records_qualified_id_reaches_a_public_copy_only_as_its_landed_counterpart() {
+    let store = Store::new(Some(registered), json!({}));
+    store.record(
+        "vault",
+        "tasks",
+        "landed",
+        "title: Landed\nstatus: todo",
+        PLAIN,
+    );
+    store.record(
+        "vault",
+        "tasks",
+        "pending",
+        "title: Pending\nstatus: todo",
+        PLAIN,
+    );
+    let landed = landed_ids(&store.ok(&["task", "copy", "vault:landed", "--to", "site", "--json"]));
+    let counterpart = landed["vault:landed"].clone();
+    assert!(counterpart.starts_with("site:"), "{counterpart}");
+    let (authored, public) = naming_private_ids(&counterpart);
+    store.record(
+        "vault",
+        "tasks",
+        "linker",
+        "title: Linker\nstatus: todo",
+        &authored,
+    );
+    let comment = store.body(&authored);
+    store.ok(&[
+        "task",
+        "comment",
+        "add",
+        "vault:linker",
+        "--body-file",
+        &comment,
+    ]);
+
+    let landed = landed_ids(&store.ok(&[
+        "task",
+        "copy",
+        "vault:linker",
+        "--to",
+        "site",
+        "--comments",
+        "--json",
+    ]));
+    let id = &landed["vault:linker"];
+    let content = shown(&store, "task", id)["content"]
+        .as_str()
+        .expect("content")
+        .trim_end()
+        .to_owned();
+    assert_eq!(content, public, "the body");
+    let comments: Value =
+        serde_json::from_str(&store.ok(&["task", "comment", "list", id, "--json"])).expect("JSON");
+    assert_eq!(
+        comments["comments"][0]["body"]
+            .as_str()
+            .expect("a carried comment")
+            .trim_end(),
+        public,
+        "the carried comment: {comments}"
+    );
+    for (path, bytes) in tree(&store.folder("site")) {
+        let text = String::from_utf8_lossy(&bytes);
+        for private in ["vault:landed", "(vault:pending)", " vault:pending."] {
+            assert!(
+                !text.contains(private),
+                "{path} carries {private:?}:\n{text}"
+            );
+        }
+    }
+    // A private destination is sent the body as it was written.
+    let landed = landed_ids(&store.ok(&["task", "copy", "vault:linker", "--to", "plan", "--json"]));
+    assert_eq!(
+        shown(&store, "task", &landed["vault:linker"])["content"]
+            .as_str()
+            .expect("content")
+            .trim_end(),
+        authored
+    );
+}
+
+#[test]
+fn a_view_names_no_private_task_by_its_qualified_id() {
+    let store = projecting_store();
+    private_rollout(&store);
+    store.record(
+        "plan",
+        "tasks",
+        "widget",
+        &format!(
+            "title: Add retry to the widget\nstatus: todo\nproject: rollout\n\
+             repositories: [{OPEN}]\ndepends_on: [producer]"
+        ),
+        "Retry after plan:producer. See [the ingest](plan:producer) first.",
+    );
+    let landed = copy_rollout(&store);
+    let view = view_of(&store, &landed, &landed["plan:widget"]);
+    assert_eq!(
+        shown(&store, "task", &view)["content"]
+            .as_str()
+            .expect("content")
+            .trim_end(),
+        "Retry after . See the ingest first."
+    );
+    assert_site_neutral(&store);
+}
