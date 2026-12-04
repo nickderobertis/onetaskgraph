@@ -272,6 +272,10 @@ test("Nx's own hash file details retain every original cached target's file inpu
         `${id}: only the approved Rust coverage target becomes uncached`,
       );
       const covered = new Set(details.inputs.files);
+      // What the split suite's credentialed journey read is read where that journey moved.
+      if (id === "onetaskgraph-github-projects-e2e:test")
+        for (const file of current["onetaskgraph-github-projects-e2e-live:test"].inputs.files)
+          covered.add(file);
       // A task outside the Rust crates reads no Cargo file unless a digest above names it, which
       // is the narrowing; the test below proves each closure against cargo's own answer.
       const cargoFile = (file) => /(^|\/)Cargo\.(toml|lock)$/.test(file);
