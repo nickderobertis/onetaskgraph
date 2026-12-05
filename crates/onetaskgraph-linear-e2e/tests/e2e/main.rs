@@ -42,6 +42,8 @@ mod pinning_walk;
 mod plan_copy;
 mod plan_road;
 mod project_create;
+// SPIKE spike-linear-screen-bytes: the public copy byte measurement.
+mod public_copy_bytes;
 mod quota;
 mod relations;
 mod request_gate;

@@ -156,7 +156,7 @@ impl Engine {
         if !body {
             return Ok(());
         }
-        let inventory = self.inventory(running).await?;
+        let inventory = self.spike_inventory_for(item, running).await?;
         // A private id whose record already has a counterpart where this body lands names that
         // counterpart instead; every other private address is removed below.
         if let Some(content) = content_of(&item.item).map(str::to_owned) {
@@ -240,6 +240,38 @@ impl Engine {
         Ok(inventory)
     }
 
+    /// SPIKE `spike-linear-screen-bytes` — a throwaway prototype, never landed. With
+    /// `OTG_SPIKE_TARGETED_SCREEN` set, the inventory of only the records `item`'s own
+    /// texts name, from each private source that can answer that, and the listing of every other
+    /// private source; read afresh for each item. Unset, [`Self::inventory`] as on the base.
+    async fn spike_inventory_for(
+        &self,
+        item: &Planned,
+        running: &mut Running,
+    ) -> Result<std::sync::Arc<PrivateInventory>, EngineError> {
+        if std::env::var_os("OTG_SPIKE_TARGETED_SCREEN").is_none() {
+            return self.inventory(running).await;
+        }
+        let (title, metadata) = described(&item.item);
+        let mut texts = vec![title.to_owned()];
+        texts.extend(content_of(&item.item).map(str::to_owned));
+        texts.extend(
+            metadata
+                .iter()
+                .filter(|(key, _)| carried_from_source(key))
+                .flat_map(|(_, value)| strings(value).map(str::to_owned).collect::<Vec<_>>()),
+        );
+        texts.extend(
+            item.carried
+                .iter()
+                .flatten()
+                .map(|comment| comment.body.clone()),
+        );
+        Ok(std::sync::Arc::new(
+            self.private_inventory_over(Some(&texts)).await?,
+        ))
+    }
+
     /// Whether `content` could name a private record: a location could be in it, or a word
     /// shaped like a qualified id of a source declared private.
     pub(super) fn could_address(&self, content: &str) -> bool {
@@ -275,7 +307,11 @@ impl Engine {
         if !could {
             return Ok(None);
         }
-        let Some(field) = self.inventory(running).await?.named_by_field(&item.item) else {
+        let Some(field) = self
+            .spike_inventory_for(item, running)
+            .await?
+            .named_by_field(&item.item)
+        else {
             return Ok(None);
         };
         let destination = self.writable(&item.to)?;
@@ -310,10 +346,59 @@ impl Engine {
     /// and its qualified id, with the counterparts its links name. A failed inventory refuses
     /// the copy before it can publish a body whose links have not been checked.
     async fn private_inventory(&self) -> Result<PrivateInventory, EngineError> {
+        self.private_inventory_over(None).await
+    }
+
+    /// [`Self::private_inventory`], asking each private source that can answer it for only the
+    /// records `texts` name when there are texts (SPIKE `spike-linear-screen-bytes`).
+    async fn private_inventory_over(
+        &self,
+        texts: Option<&[String]>,
+    ) -> Result<PrivateInventory, EngineError> {
         let mut inventory = PrivateInventory::default();
         let private: Vec<SourceName> = self.private_sources().cloned().collect();
         for name in private {
             let source = self.readable(&name)?;
+            if let Some(texts) = texts
+                && let Some(answer) = source.source().spike_addressed_records(texts).await
+            {
+                for (native, url, metadata) in answer.map_err(|error| refused(source, error))? {
+                    if let Some(location) =
+                        located(url.map(onetaskgraph_plugin_api::Location::Url).as_ref())
+                    {
+                        inventory.addresses.extend(
+                            SectionForm::for_kind(source.kind()).map_or_else(
+                                || vec![location.clone()],
+                                |form| form.spellings(&location),
+                            ),
+                        );
+                    }
+                    let id = crate::GlobalId::new(name.clone(), native).to_string();
+                    inventory.addresses.push(id.clone());
+                    let links = inventory.counterparts.entry(id).or_default();
+                    for linked in metadata
+                        .get(onetaskgraph_plugin_api::MetadataKey::COPIES_KEY)
+                        .and_then(Value::as_object)
+                        .into_iter()
+                        .flat_map(serde_json::Map::keys)
+                        .filter_map(|to| SourceName::new(to).ok())
+                    {
+                        let Some(counterpart) = link_of(&metadata, &linked) else {
+                            continue;
+                        };
+                        let counterpart = Some(counterpart.to_string());
+                        links
+                            .entry(linked)
+                            .and_modify(|held| {
+                                if *held != counterpart {
+                                    *held = None;
+                                }
+                            })
+                            .or_insert(counterpart);
+                    }
+                }
+                continue;
+            }
             for level in [Level::Task, Level::Project, Level::Document] {
                 if (level == Level::Document
                     && source.source().capabilities().documents == Support::Unsupported)

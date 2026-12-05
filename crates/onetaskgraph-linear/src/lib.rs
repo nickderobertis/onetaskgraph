@@ -854,6 +854,12 @@ pub mod graphql {
     pub const ISSUE_DELETE: &str = "mutation($id:String!){ issueDelete(id:$id){success} }";
     /// Delete a project, for the same reason and on the same terms.
     pub const PROJECT_DELETE: &str = "mutation($id:String!){ projectDelete(id:$id){success} }";
+    /// SPIKE `spike-linear-screen-bytes` — a throwaway prototype, never landed: the records a
+    /// public copy's text names, by issue identifier and by project and document slug id, in one
+    /// request of three filtered connections, selecting only id, url and the long form that
+    /// carries the metadata slot. A filtered connection answers a missing record by leaving it
+    /// out, where an aliased `issue(id:)` would null the whole answer.
+    pub const SPIKE_ADDRESSED: &str = "query($issues:[ID!],$projects:[String!],$documents:[String!],$team:String!){ issues(first:250,filter:{id:{in:$issues},team:{key:{eq:$team}}}){nodes{id url description}} projects(first:250,filter:{slugId:{in:$projects},accessibleTeams:{some:{key:{eq:$team}}}}){nodes{id url content}} documents(first:250,filter:{slugId:{in:$documents}}){nodes{id url content}} }";
     /// Fetch one document.
     pub const DOCUMENT: &str = "query($id:String!){ document(id:$id){ id title content contentState url createdAt updatedAt archivedAt project{id} } }";
     /// List documents.
@@ -4544,6 +4550,56 @@ impl LinearSource {
 
 #[async_trait::async_trait]
 impl TaskSource for LinearSource {
+    /// SPIKE `spike-linear-screen-bytes` — a throwaway prototype, never landed.
+    async fn spike_addressed_records(
+        &self,
+        texts: &[String],
+    ) -> Option<
+        Result<
+            Vec<(
+                NativeId,
+                Option<String>,
+                std::collections::BTreeMap<String, Value>,
+            )>,
+            SourceError,
+        >,
+    > {
+        let team = self.team.as_ref()?.0.clone();
+        let (issues, projects, documents) = spike_linear_addresses(texts, &team);
+        if issues.is_empty() && projects.is_empty() && documents.is_empty() {
+            return Some(Ok(Vec::new()));
+        }
+        let answer = match self
+            .send(
+                graphql::SPIKE_ADDRESSED,
+                json!({"issues": issues, "projects": projects, "documents": documents, "team": team}),
+            )
+            .await
+        {
+            Ok(answer) => answer,
+            Err(error) => return Some(Err(error)),
+        };
+        let mut found = Vec::new();
+        for (root, long) in [
+            ("issues", "description"),
+            ("projects", "content"),
+            ("documents", "content"),
+        ] {
+            for node in answer[root]["nodes"].as_array().into_iter().flatten() {
+                let id = match str_at(node, "id") {
+                    Ok(id) => NativeId(id.into()),
+                    Err(error) => return Some(Err(error)),
+                };
+                let url = node["url"].as_str().map(str::to_owned);
+                let metadata = match optional_string(node, long).and_then(metadata_description) {
+                    Ok((_, metadata)) => metadata,
+                    Err(error) => return Some(Err(error)),
+                };
+                found.push((id, url, metadata));
+            }
+        }
+        Some(Ok(found))
+    }
     /// Linear names no `user` for a comment an integration or a bot made, and names one for
     /// every comment a person made: so a comment with an author is a person's, and one with
     /// none a bot's.
@@ -8390,3 +8446,45 @@ fn reset_wait(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duratio
         })
 }
 // llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
+
+/// SPIKE `spike-linear-screen-bytes` — a throwaway prototype, never landed. The issue
+/// identifiers of `team` and the project and document slug ids that Linear web addresses in
+/// `texts` name: `https://linear.app/<org>/issue/<TEAM-n>[/…]`, `…/project/<slug>-<slugId>` and
+/// `…/document/<slug>-<slugId>`.
+fn spike_linear_addresses(texts: &[String], team: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let (mut issues, mut projects, mut documents) = (Vec::new(), Vec::new(), Vec::new());
+    for text in texts {
+        for (at, _) in text.match_indices("https://linear.app/") {
+            let rest = &text[at + "https://linear.app/".len()..];
+            let end = rest
+                .find(|c: char| c.is_whitespace() || "()<>[]\"'`#?,;".contains(c))
+                .unwrap_or(rest.len());
+            let segments: Vec<&str> = rest[..end].split('/').collect();
+            let (Some(kind), Some(name)) = (segments.get(1), segments.get(2)) else {
+                continue;
+            };
+            let name = name.trim_end_matches('.');
+            match *kind {
+                "issue" if name.starts_with(&format!("{team}-")) => issues.push(name.to_owned()),
+                "project" | "document" => {
+                    let Some(slug) = name.rsplit('-').next().filter(|slug| {
+                        slug.len() == 12 && slug.chars().all(|c| c.is_ascii_hexdigit())
+                    }) else {
+                        continue;
+                    };
+                    if *kind == "project" {
+                        projects.push(slug.to_owned());
+                    } else {
+                        documents.push(slug.to_owned());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    for list in [&mut issues, &mut projects, &mut documents] {
+        list.sort();
+        list.dedup();
+    }
+    (issues, projects, documents)
+}

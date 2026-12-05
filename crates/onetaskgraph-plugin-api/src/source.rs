@@ -1740,6 +1740,17 @@ pub trait TaskSource: Send + Sync {
         None
     }
 
+    /// SPIKE `spike-linear-screen-bytes` — a throwaway prototype, never landed. The records of
+    /// this source that `texts` name, as `(id, url, metadata)`, read no further than that; `None`
+    /// when this source cannot answer it, so the engine lists the source as it does today.
+    async fn spike_addressed_records(
+        &self,
+        texts: &[String],
+    ) -> Option<Result<Vec<(NativeId, Option<String>, BTreeMap<String, Value>)>, SourceError>> {
+        let _ = texts;
+        None
+    }
+
     /// The task `id` as this source holds it after its latest write of it in the current
     /// command, when what that write sent and was answered with says so — its status, its
     /// priority and its change token among the rest.

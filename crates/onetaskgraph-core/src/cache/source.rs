@@ -1298,6 +1298,23 @@ impl TaskSource for CachedSource {
         self.inner.written_location(record, id)
     }
 
+    /// SPIKE `spike-linear-screen-bytes` — a throwaway prototype, never landed.
+    async fn spike_addressed_records(
+        &self,
+        texts: &[String],
+    ) -> Option<
+        Result<
+            Vec<(
+                NativeId,
+                Option<String>,
+                std::collections::BTreeMap<String, serde_json::Value>,
+            )>,
+            SourceError,
+        >,
+    > {
+        self.inner.spike_addressed_records(texts).await
+    }
+
     async fn get_project(&self, id: &NativeId) -> Result<Option<Project>, SourceError> {
         if let Some(project) = self.servable_project(id) {
             return Ok(Some(project));

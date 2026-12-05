@@ -8947,6 +8947,61 @@ fn linear_response(
     {
         return answer;
     }
+    // SPIKE `spike-linear-screen-bytes` — a throwaway prototype, never landed: the records a
+    // public copy's text names, each connection answering only the rows its filter names.
+    if operation == graphql::SPIKE_ADDRESSED {
+        let vars = Value::Object(request.variables);
+        let named = |key: &str| -> Vec<String> {
+            vars[key]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        };
+        let (issues, projects, documents) =
+            (named("issues"), named("projects"), named("documents"));
+        let rows = |collection: &str, key: &str, wanted: &[String]| -> Vec<Value> {
+            data[collection]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|row| {
+                    row[key]
+                        .as_str()
+                        .is_some_and(|held| wanted.iter().any(|wanted| wanted == held))
+                })
+                .cloned()
+                .collect()
+        };
+        let issue_nodes: Vec<Value> = rows("tasks", "_identifier", &issues)
+            .iter()
+            .map(|row| {
+                json!({"id": row["id"], "url": linear_web_address(row, "issue"),
+                              "description": linear_description(row, "task_dependencies", data)})
+            })
+            .collect();
+        let project_nodes: Vec<Value> = rows("projects", "_slug_id", &projects)
+            .iter()
+            .map(|row| {
+                json!({"id": row["id"], "url": linear_web_address(row, "project"),
+                              "content": linear_description(row, "project_dependencies", data)})
+            })
+            .collect();
+        let document_nodes: Vec<Value> = rows("documents", "_slug_id", &documents)
+            .iter()
+            .map(|row| {
+                json!({"id": row["id"], "url": linear_web_address(row, "document"),
+                              "content": linear_long_form(row, Vec::new())})
+            })
+            .collect();
+        return Ok(json!({
+            "issues": {"nodes": issue_nodes},
+            "projects": {"nodes": project_nodes},
+            "documents": {"nodes": document_nodes},
+        }));
+    }
     if operation == graphql::COUNTERPART_LOOKUPS || operation == graphql::COUNTERPART_LOOKUPS_CACHED
     {
         return linear_origin_lookups(operation, &Value::Object(request.variables), recorded, data);
