@@ -126,6 +126,12 @@ export NX_WORKSPACE_DATA_DIRECTORY="$scratch/nx-workspace-data"
 # in this clone establishes its own root; Nx passes that root to its children for
 # recursive-loop detection.
 unset NX_INVOCATION_ROOT_PID
+# Every plan below is of a diff this guard makes, not of the tree it runs on, so it is the
+# plan ordinary CI makes. On a release tree test-linux runs this guard with the release
+# shortcut's ONETASKGRAPH_SKIP_RUST_COVERAGE=1, which drops every `coverage` target, and an
+# inherited switch would make the engine-only diff look as if it ran no stand-in journey.
+# The checks of the switch itself, below, set it explicitly.
+unset ONETASKGRAPH_SKIP_RUST_COVERAGE
 
 failures=0
 
