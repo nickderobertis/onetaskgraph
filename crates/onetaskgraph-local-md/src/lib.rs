@@ -3197,7 +3197,6 @@ fn outside(text: &str, scope: &ProjectFilter) -> bool {
     project.as_ref() != wanted
 }
 
-/// The refusal for a file with no front matter this source can find.
 /// The `url` the front matter of the record file at `path` sets, read without reading the body:
 /// the lines up to the closing `---` alone. `None` when it sets none or the file is gone since
 /// it was listed; an error when it cannot be read or its front matter does not parse.
@@ -3240,6 +3239,7 @@ fn front_matter_url(path: &Path) -> Result<Option<String>, SourceError> {
     Ok(front.url)
 }
 
+/// The refusal for a file with no front matter this source can find.
 fn unfronted(path: &Path) -> SourceError {
     SourceError::Malformed {
         message: format!(
