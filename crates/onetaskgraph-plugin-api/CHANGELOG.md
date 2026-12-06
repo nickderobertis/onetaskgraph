@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.18.0...onetaskgraph-plugin-api-v0.18.1) - 2026-12-06
+
+### Added
+
+- *(copy)* ask each private source only about the addresses a public copy names ([#4151](https://github.com/nickderobertis/onetaskgraph/pull/4151))
+
 ## [0.18.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.17.6...onetaskgraph-plugin-api-v0.18.0) - 2026-12-04
 
 ### Added
