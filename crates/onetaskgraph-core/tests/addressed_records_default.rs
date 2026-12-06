@@ -5,7 +5,9 @@
 //! The private source is real `in-memory` work behind a wrapper that forwards every method it
 //! declares and nothing else, so `addressed_records` is the trait's default; the wrapper counts
 //! the task listings it is asked for, and can answer one whose cursor never moves — a fault at
-//! the plugin boundary no real source produces on cue.
+//! the plugin boundary no real source produces on cue. Beside it, the same source given an
+//! `addressed_records` of its own and put behind a local cache shows the cache forwards the
+//! screen's lookup to that override on every copy rather than answering it by the default.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -18,6 +20,7 @@ use onetaskgraph_core::config::{Routes, SourceVisibility};
 use onetaskgraph_core::{
     ConfiguredSource, CopyItems, CopyRequest, CopyScope, Engine, GlobalId, ResolvedSource,
 };
+use onetaskgraph_plugin_api::{Address, AddressedRecord, MetadataRecord};
 use onetaskgraph_plugin_api::{
     Capabilities, Cursor, DependencyEdge, Direction, Document, DocumentQuery, Health, Label,
     NativeId, Page, PageRequest, Project, ProjectQuery, Repository, SecretResolver, SourceError,
@@ -302,5 +305,185 @@ async fn a_listing_that_repeats_its_cursor_refuses_the_copy_and_writes_nothing()
     assert!(
         held.items.is_empty(),
         "nothing was written to the public source"
+    );
+}
+
+/// [`Unaddressed`] with an `addressed_records` of its own, counting each time it is asked and
+/// answering a vault URL by reading that one task: what a plugin overriding the method does.
+struct Addressing {
+    inner: Unaddressed,
+    asked: Arc<AtomicU32>,
+}
+
+#[async_trait::async_trait]
+impl TaskSource for Addressing {
+    fn kind(&self) -> &'static str {
+        "addressing"
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+
+    async fn health(&self) -> Result<Health, SourceError> {
+        self.inner.health().await
+    }
+
+    async fn get_task(&self, id: &NativeId) -> Result<Option<Task>, SourceError> {
+        self.inner.get_task(id).await
+    }
+
+    async fn get_project(&self, id: &NativeId) -> Result<Option<Project>, SourceError> {
+        self.inner.get_project(id).await
+    }
+
+    async fn get_document(&self, id: &NativeId) -> Result<Option<Document>, SourceError> {
+        self.inner.get_document(id).await
+    }
+
+    async fn query_tasks(
+        &self,
+        query: &TaskQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Task>, SourceError> {
+        self.inner.query_tasks(query, page).await
+    }
+
+    async fn query_projects(
+        &self,
+        query: &ProjectQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Project>, SourceError> {
+        self.inner.query_projects(query, page).await
+    }
+
+    async fn query_documents(
+        &self,
+        query: &DocumentQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Document>, SourceError> {
+        self.inner.query_documents(query, page).await
+    }
+
+    async fn labels(&self, page: &PageRequest) -> Result<Page<Label>, SourceError> {
+        self.inner.labels(page).await
+    }
+
+    async fn task_dependencies(
+        &self,
+        id: &NativeId,
+        direction: Direction,
+        page: &PageRequest,
+    ) -> Result<Page<DependencyEdge>, SourceError> {
+        self.inner.task_dependencies(id, direction, page).await
+    }
+
+    async fn project_dependencies(
+        &self,
+        id: &NativeId,
+        direction: Direction,
+        page: &PageRequest,
+    ) -> Result<Page<DependencyEdge>, SourceError> {
+        self.inner.project_dependencies(id, direction, page).await
+    }
+
+    async fn addressed_records(
+        &self,
+        candidates: &[Address],
+    ) -> Result<Vec<AddressedRecord>, SourceError> {
+        self.asked.fetch_add(1, Ordering::Relaxed);
+        let mut found = Vec::new();
+        for candidate in candidates {
+            let Address::Location(url) = candidate else {
+                continue;
+            };
+            let Some(native) = url.strip_prefix("https://vault.example/") else {
+                continue;
+            };
+            if let Some(task) = self.inner.get_task(&NativeId::from(native)).await? {
+                found.push(AddressedRecord::reported(
+                    MetadataRecord::Task,
+                    task.id.clone(),
+                    task.location.as_ref(),
+                    task.url.as_deref(),
+                    &task.metadata,
+                ));
+            }
+        }
+        Ok(found)
+    }
+}
+
+#[tokio::test]
+async fn a_cached_private_source_is_asked_through_its_own_override_on_every_copy() {
+    let drafts = built(
+        "drafts",
+        &json!({"tasks": [
+            task("D-1", "Follows [the record](https://vault.example/V-1) closely.", json!({})),
+        ]}),
+    );
+    let vault = built(
+        "vault",
+        &json!({"tasks": [task("V-1", "Private.",
+                               json!({"location": {"url": "https://vault.example/V-1"}}))]}),
+    );
+    let listed = Arc::new(AtomicU32::new(0));
+    let asked = Arc::new(AtomicU32::new(0));
+    let vault = Addressing {
+        inner: Unaddressed {
+            inner: vault,
+            cycling: false,
+            listed: Arc::clone(&listed),
+        },
+        asked: Arc::clone(&asked),
+    };
+    let cache = tempfile::tempdir().expect("a cache directory");
+    let engine = Engine::new_cached(
+        vec![
+            ConfiguredSource::Ready(ResolvedSource::adopt(name("drafts"), drafts)),
+            ConfiguredSource::Ready(ResolvedSource::adopt(name("vault"), Box::new(vault))),
+            ConfiguredSource::Ready(ResolvedSource::adopt(
+                name("into"),
+                built("into", &json!({})),
+            )),
+        ],
+        vec![name("drafts"), name("vault"), name("into")],
+        vec![(
+            name("vault"),
+            onetaskgraph_core::cache::CacheLocation {
+                dir: cache.path().to_path_buf(),
+                remote: "vault".to_owned(),
+            },
+        )],
+    )
+    .with_routes(
+        Routes::default().with_visibility(
+            [
+                (name("drafts"), SourceVisibility::Private),
+                (name("vault"), SourceVisibility::Private),
+                (name("into"), SourceVisibility::Public),
+            ]
+            .into(),
+        ),
+    )
+    .with_write_policy(Arc::new(Passing));
+
+    for copy in 1..=2 {
+        let content = landed(&engine, "drafts:D-1").await;
+        assert_eq!(
+            content.trim_end(),
+            "Follows the record closely.",
+            "copy {copy}: the link to the cached source's record is removed, its label kept"
+        );
+        assert_eq!(
+            asked.load(Ordering::Relaxed),
+            copy,
+            "copy {copy}: the cache forwards the lookup to the source's own override, afresh"
+        );
+    }
+    assert_eq!(
+        listed.load(Ordering::Relaxed),
+        0,
+        "the cached source is never listed for the screen"
     );
 }
