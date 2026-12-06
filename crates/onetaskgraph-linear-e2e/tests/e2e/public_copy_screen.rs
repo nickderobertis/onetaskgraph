@@ -211,32 +211,32 @@ fn a_body_naming_nothing_linear_holds_sends_linear_nothing() {
         "task_dependencies": [], "project_dependencies": []
     }));
     setup.draft(
-        "other",
-        "title: Another draft",
-        "The other draft, unlinked here.",
-    );
-    setup.draft(
         "copied",
         "title: The copied task",
-        "Read [the other draft](other.md), [the upstream issue]\
+        "Read [the reading list](notes/reading-list.md), [the upstream issue]\
          (https://github.com/nickderobertis/onetaskgraph/issues/1) and \
          [the guide](https://example.com/guide).",
+    );
+    assert!(
+        !setup.drafts.join("tasks/notes/reading-list.md").exists()
+            && !setup.drafts.join("notes/reading-list.md").exists(),
+        "the relative path names no record of the private folder"
     );
     let (content, served) = setup.copied("copied");
     assert!(
         served.is_empty(),
         "a body naming nothing Linear could hold sends Linear no request: {served:?}"
     );
-    assert!(
-        content.contains(
-            "[the upstream issue](https://github.com/nickderobertis/onetaskgraph/issues/1)"
-        ) && content.contains("[the guide](https://example.com/guide)"),
-        "links to nothing private are kept: {content}"
-    );
-    assert!(
-        !content.contains("other.md") && content.contains("the other draft"),
-        "the private draft's path is removed and its label kept: {content}"
-    );
+    for kept in [
+        "[the reading list](notes/reading-list.md)",
+        "[the upstream issue](https://github.com/nickderobertis/onetaskgraph/issues/1)",
+        "[the guide](https://example.com/guide)",
+    ] {
+        assert!(
+            content.contains(kept),
+            "a link naming no private record is written intact, {kept}: {content}"
+        );
+    }
 }
 
 #[test]
