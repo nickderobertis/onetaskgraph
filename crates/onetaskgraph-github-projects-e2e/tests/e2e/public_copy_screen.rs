@@ -260,3 +260,34 @@ fn a_public_copy_asks_the_board_only_about_the_items_its_text_names() {
     );
     setup.refused("noted", "its metadata key `caller.note`", &qualified);
 }
+
+#[test]
+fn more_issues_than_one_read_by_reference_holds_are_read_in_further_batches_and_screened() {
+    let setup = Setup::new();
+    let (_, url) = setup.an_issue();
+    // Fifty issue URLs the board holds nothing at, spelled to sort and to read before the held
+    // one, so the held issue is the one past the first batch of fifty.
+    let mut body: String = (1..=onetaskgraph_github_projects::REFERENCE_BATCH)
+        .map(|n| format!("[unheld {n}](https://github.com/0000/fillers/issues/{n}).\n"))
+        .collect();
+    body.push_str(&format!("Follows [the private issue]({url}) closely.\n"));
+    setup.draft("many", "title: Many", &body);
+    let (content, served) = setup.copied("many");
+    only_lookups(&served, "a body naming 51 issues");
+    assert_eq!(
+        served
+            .iter()
+            .filter(|document| document.as_str() == graphql::ISSUES_BY_REFERENCE)
+            .count(),
+        2,
+        "51 references are two reads of at most fifty: {served:?}"
+    );
+    assert!(
+        !content.contains(&url) && content.contains("Follows the private issue closely."),
+        "the held issue of the second batch is removed, its label kept: {content}"
+    );
+    assert!(
+        content.contains("[unheld 50](https://github.com/0000/fillers/issues/50)"),
+        "an issue the board does not hold is kept: {content}"
+    );
+}
