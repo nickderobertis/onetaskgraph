@@ -355,3 +355,29 @@ fn a_link_to_a_private_records_front_matter_url_is_removed() {
         "a URL no private record carries is kept: {content}"
     );
 }
+
+#[test]
+fn an_address_climbing_out_of_a_record_folder_names_no_record_and_reads_nothing() {
+    let store = Store::new();
+    // A file beside the record folders, which no record id names and whose front matter does
+    // not parse: reading it as a record would refuse the copy.
+    std::fs::write(
+        store.vault.join("outside.md"),
+        "---\ntitle: [unclosed\n---\nNot a record.\n",
+    )
+    .expect("a file outside the record folders");
+    std::fs::create_dir_all(store.vault.join("tasks").join("sub")).expect("a folder");
+    store.record(
+        "climbing",
+        "title: Climbing",
+        "See vault:../outside and [the climb](sub/../../outside.md).",
+    );
+    let copies = store.copied(&["vault:climbing"]);
+    let content = store.content(&copies[0]);
+    assert!(
+        content.contains("vault:../outside")
+            && content.contains("[the climb](sub/../../outside.md)"),
+        "an id or a path climbing out of the record folders names no record and lands as \
+         written: {content}"
+    );
+}
