@@ -2053,9 +2053,18 @@ body is bound. Each case below holds for every destination kind:
   location are rewritten. A reference-style definition or a path written alone that gives a
   relative path is left as written.
 
-**Links from a private source.** Before writing a public body, a copy inventories every
-source declared private and removes its record addresses. A reference with a verified
-counterpart on that destination, whichever kind it is, is translated to the counterpart's
+**Links from a private source.** Before writing a public body, a copy finds every address the
+item's texts name — its body, the comments it carries, its title and the metadata values it
+carries — as link destinations, reference definitions, paths, URLs and qualified ids naming a
+private source. It asks each source declared private only about those addresses, once per
+address in one copy, and removes the private record addresses among them. A text naming no
+address asks no source anything. A Linear source answers in one request per 250 addresses of
+each kind, a GitHub board by reads of the named issues and items, and a folder of Markdown by
+reading the named files alone — and, for a URL, the front matter of its records, since a
+record's `url` is an address of it; any other source, and one hosted over the plugin protocol,
+answers by listing its records. A private source that cannot answer refuses the copy before
+anything is written. A reference with a verified counterpart on that destination, whichever
+kind it is, is translated to the counterpart's
 address, in its section-link form where it has one. That covers an inline link, a
 reference-style definition (`[t]: ../tasks/t.md#what`), a location, and a path relative to the
 body's own file written alone, as a table cell names one. The counterpart may have been written

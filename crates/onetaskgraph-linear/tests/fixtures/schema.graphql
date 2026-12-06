@@ -12,6 +12,13 @@
 # that connection is not filterable and `ProjectStatusFilter`, which nothing now sends, is
 # gone with it; the plugin matches the status name locally instead.
 #
+# The public-copy screen's lookup (`graphql::ADDRESSED`) is re-observed and pinned 2026-12-06 by
+# introspecting the live API: `IssueFilter.id` (an `IssueIDComparator`), `ProjectFilter.slugId`,
+# `EntityIdentifierIDComparator.in`, and `DocumentFilter`'s `id` (an `IDComparator`), `slugId`,
+# `team` (a `NullableTeamFilter`) and `or`. The same introspection answered `Query.issue` and
+# `Query.project` as non-null, as `Query.document` already was — which is why that lookup asks
+# filtered connections, and never an aliased read by id that one missing record would fail whole.
+#
 # `ProjectRelationCreateInput` is re-observed and pinned 2026-09-04 from the published
 # schema, which now declares `anchorType: String!` and `relatedAnchorType: String!`
 # alongside the three fields this file carried before. Linear added them under both `main`
@@ -132,10 +139,10 @@ type Query {
   "The user's organization."
   organization: Organization!
   viewer: User!
-  issue(id: String!): Issue
+  issue(id: String!): Issue!
   comment(id: String): Comment!
   issues(first: Int!, after: String, filter: IssueFilter): IssueConnection!
-  project(id: String!): Project
+  project(id: String!): Project!
   projects(first: Int!, after: String, filter: ProjectFilter): ProjectConnection!
   document(id: String!): Document!
   documents(first: Int, after: String, filter: DocumentFilter): DocumentConnection!
@@ -399,6 +406,7 @@ type PageInfo {
 # issue's state: `ProjectFilter.state` exists and is a bare `StringComparator` over
 # something else, while the counterpart of `IssueFilter.state` is `ProjectFilter.status`.
 input IssueFilter {
+  id: IssueIDComparator
   team: TeamFilter
   labels: IssueLabelCollectionFilter
   state: WorkflowStateFilter
@@ -442,6 +450,7 @@ input DateComparator {
 # actually wrong — a `StringComparator` has no `type`.
 input ProjectFilter {
   id: EntityIdentifierIDComparator
+  slugId: StringComparator
   accessibleTeams: TeamCollectionFilter
   labels: ProjectLabelCollectionFilter
   state: StringComparator
@@ -454,8 +463,12 @@ input ProjectFilter {
 # the documents belonging to no project. That predicate is the one this source applies to
 # a fetched page itself.
 input DocumentFilter {
+  id: IDComparator
+  slugId: StringComparator
+  team: NullableTeamFilter
   project: ProjectFilter
   and: [DocumentFilter!]
+  or: [DocumentFilter!]
 }
 # `null:` is the whole reason `IssueFilter.project` reaches this rather than `ProjectFilter`:
 # it is what asks for the issues belonging to no project at all.
@@ -521,10 +534,26 @@ input StringComparator {
   nin: [String!]
   containsIgnoreCase: String
 }
-# A project id is compared with this; `NullableTeamFilter` and its `IDComparator`, which the
-# workflow-state lookup recorded above reached, went with that lookup.
+# A project id is compared with this. `NullableTeamFilter` and `IDComparator`, which the
+# workflow-state lookup recorded above reached and which went with it, are back for the
+# public-copy screen's document lookup below.
 input EntityIdentifierIDComparator {
   eq: ID
+  in: [ID!]
+}
+# `IssueFilter.id` matches an issue's backend id and its human-readable identifier alike, which
+# is how the public-copy screen's lookup names an issue an issue URL names; there is no
+# `identifier` member.
+input IssueIDComparator {
+  eq: ID
+  in: [ID!]
+}
+input IDComparator {
+  eq: ID
+  in: [ID!]
+}
+input NullableTeamFilter {
+  key: StringComparator
 }
 input IssueCreateInput {
   # The identifier, chosen by the caller, as Linear's published IssueCreateInput documents it:

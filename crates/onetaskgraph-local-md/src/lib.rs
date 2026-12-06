@@ -476,11 +476,20 @@ struct Common {
 /// The folder **is** the discriminator, for tasks, projects and documents alike; see this
 /// crate's `docs/local-md.md` for why that was chosen over a metadata marker and over a
 /// distinct file extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Task,
     Project,
     Document,
+}
+
+/// Whether `id` names a record inside its kind's folder: not empty, not absolute and with no
+/// `..` segment, so looking it up can never reach outside this source's root.
+fn confined_id(id: &str) -> bool {
+    !id.is_empty()
+        && Path::new(id)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
 fn held_as(record: onetaskgraph_plugin_api::MetadataRecord, id: &NativeId) -> hold::HeldRecord {
@@ -1433,6 +1442,125 @@ impl TaskSource for LocalMdSource {
     /// means for it.
     async fn visibility(&self, _target: &WriteTarget<'_>) -> Result<Visibility, SourceError> {
         Ok(Visibility::Private)
+    }
+    /// The records `candidates` name: a path naming a record file under this folder's `tasks/`,
+    /// `projects/` or `documents/`, and a native id, looked up in each of the three, each read
+    /// from its own file and no other; and a URL equal to a record's front-matter `url`, which
+    /// any URL candidate makes this read — the front matter of every record file, never a body. That read fails as a listing does, on a file it
+    /// cannot read or whose front matter does not parse, because a record it skipped could be
+    /// the one the URL names. Any other candidate — a path elsewhere, an id that would leave the
+    /// folder — reads nothing, so a public copy naming no file here and no URL never opens one,
+    /// however many records the folder holds or however malformed another file is.
+    async fn addressed_records(
+        &self,
+        candidates: &[onetaskgraph_plugin_api::Address],
+    ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
+        use onetaskgraph_plugin_api::{Address, AddressedRecord, MetadataRecord};
+        let kinds = [
+            (Kind::Task, MetadataRecord::Task),
+            (Kind::Project, MetadataRecord::Project),
+            (Kind::Document, MetadataRecord::Document),
+        ];
+        let mut named: BTreeSet<(Kind, String)> = BTreeSet::new();
+        for candidate in candidates {
+            match candidate {
+                Address::Native(id) if confined_id(&id.0) => {
+                    named.extend(kinds.iter().map(|(kind, _)| (*kind, id.0.clone())));
+                }
+                Address::Native(_) => {}
+                Address::Location(path) => {
+                    let path = Path::new(path);
+                    if path.extension().and_then(|extension| extension.to_str()) != Some("md") {
+                        continue;
+                    }
+                    for (kind, _) in &kinds {
+                        if let Some(id) = path
+                            .strip_prefix(self.directory(*kind)?)
+                            .ok()
+                            .and_then(|relative| {
+                                relative.with_extension("").to_str().map(str::to_owned)
+                            })
+                            .map(|id| id.replace('\\', "/"))
+                            .filter(|id| confined_id(id))
+                        {
+                            named.insert((*kind, id));
+                        }
+                    }
+                }
+            }
+        }
+        let urls: BTreeSet<&str> = candidates
+            .iter()
+            .filter_map(|candidate| match candidate {
+                Address::Location(address) if address.contains("://") => Some(address.as_str()),
+                _ => None,
+            })
+            .collect();
+        if !urls.is_empty() {
+            for (kind, _) in &kinds {
+                let directory = self.directory(*kind)?;
+                for path in self.paths(*kind)? {
+                    let Some(url) = front_matter_url(&path)? else {
+                        continue;
+                    };
+                    if !urls.contains(url.as_str()) {
+                        continue;
+                    }
+                    if let Some(id) = path
+                        .strip_prefix(&directory)
+                        .ok()
+                        .and_then(|relative| {
+                            relative.with_extension("").to_str().map(str::to_owned)
+                        })
+                        .map(|id| id.replace('\\', "/"))
+                    {
+                        named.insert((*kind, id));
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (kind, id) in named {
+            let id = NativeId(id);
+            let record = match kind {
+                Kind::Task => self.find(WorkKind::Task, &id)?.map(task).map(|task| {
+                    AddressedRecord::reported(
+                        MetadataRecord::Task,
+                        task.id,
+                        task.location.as_ref(),
+                        task.url.as_deref(),
+                        &task.metadata,
+                    )
+                }),
+                Kind::Project => self
+                    .find(WorkKind::Project, &id)?
+                    .map(project)
+                    .map(|project| {
+                        AddressedRecord::reported(
+                            MetadataRecord::Project,
+                            project.id,
+                            project.location.as_ref(),
+                            project.url.as_deref(),
+                            &project.metadata,
+                        )
+                    }),
+                Kind::Document => self
+                    .locate(Kind::Document, &id)?
+                    .map(|path| self.parse_document(&path))
+                    .transpose()?
+                    .map(|document| {
+                        AddressedRecord::reported(
+                            MetadataRecord::Document,
+                            document.id,
+                            document.location.as_ref(),
+                            document.url.as_deref(),
+                            &document.metadata,
+                        )
+                    }),
+            };
+            found.extend(record);
+        }
+        Ok(found)
     }
     async fn get_task(&self, id: &NativeId) -> Result<Option<Task>, SourceError> {
         Ok(self.find(WorkKind::Task, id)?.map(task))
@@ -3067,6 +3195,48 @@ fn outside(text: &str, scope: &ProjectFilter) -> bool {
         },
     };
     project.as_ref() != wanted
+}
+
+/// The `url` the front matter of the record file at `path` sets, read without reading the body:
+/// the lines up to the closing `---` alone. `None` when it sets none or the file is gone since
+/// it was listed; an error when it cannot be read or its front matter does not parse.
+fn front_matter_url(path: &Path) -> Result<Option<String>, SourceError> {
+    use std::io::BufRead as _;
+
+    #[derive(Deserialize)]
+    struct Addressing {
+        // llmlint: ignore[invalid_states_unrepresentable, boundary_inputs_validated] Read as the record's own parse reads `url`, an `Option<String>` the plugin contract freezes; it is only compared for equality with a candidate the engine found.
+        #[serde(default)]
+        url: Option<String>,
+    }
+
+    let malformed = |e: &dyn std::fmt::Display| SourceError::Malformed {
+        message: format!("{}: {e}", path.display()),
+    };
+    let _replacement = replacement_reader();
+    let file = match fs::File::open(path) {
+        Err(e) if gone(path, &e) => return Ok(None),
+        file => file.map_err(|e| malformed(&e))?,
+    };
+    let mut lines = std::io::BufReader::new(file).lines();
+    match lines.next().transpose().map_err(|e| malformed(&e))? {
+        Some(first) if first.trim_end_matches('\r') == "---" => {}
+        _ => return Err(unfronted(path)),
+    }
+    let mut text = String::new();
+    loop {
+        let Some(line) = lines.next().transpose().map_err(|e| malformed(&e))? else {
+            return Err(unfronted(path));
+        };
+        let line = line.trim_end_matches('\r');
+        if line == "---" {
+            break;
+        }
+        text.push_str(line);
+        text.push('\n');
+    }
+    let front: Addressing = yaml::from_str(&text).map_err(|e| malformed(&e))?;
+    Ok(front.url)
 }
 
 /// The refusal for a file with no front matter this source can find.

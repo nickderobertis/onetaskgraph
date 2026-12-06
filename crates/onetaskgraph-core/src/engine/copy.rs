@@ -1631,7 +1631,8 @@ impl Journal {
 /// to answer a later query.
 #[derive(Default)]
 struct Running {
-    /// The private addresses checked by this invocation, never persisted.
+    /// The private records the texts of this invocation name, with every candidate already put
+    /// to a private source, never persisted.
     private_inventory: Option<std::sync::Arc<privacy::PrivateInventory>>,
     /// Every item an edge of this command resolves to a destination id rather than writing as
     /// it was read: the ids named, what travels with them, and — for a member copy — each
@@ -3835,7 +3836,12 @@ impl Engine {
         for (_, _, _, projecting, _) in &mut plans {
             if projecting.lands() {
                 let inventory = if projecting.could_address(self) {
-                    Some(self.inventory(running).await?)
+                    let texts = projecting.screened_texts(self)?;
+                    let texts: Vec<(&str, Option<&str>)> = texts
+                        .iter()
+                        .map(|(text, own)| (text.as_str(), own.as_deref()))
+                        .collect();
+                    Some(self.inventory_for(&texts, running).await?)
                 } else {
                     running.private_inventory.clone()
                 };

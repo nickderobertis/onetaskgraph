@@ -1232,7 +1232,7 @@ class SavedResults(unittest.TestCase):
             if identifier in OMITTED or identifier == OWN:
                 continue
             self.assertEqual((rows[identifier]['current'], rows[identifier]['verdict']), (saved.actual, saved.verdict), identifier)
-            self.assertIn(f'{saved.actual:g}'.split('.')[0], places[identifier].cells[0].replace(',', ''), identifier)
+            self.assertIn(f'{saved.actual:f}'.split('.')[0], places[identifier].cells[0].replace(',', ''), identifier)
         own_figure = pull_request.saved('report-job.json')['metrics'][TIME_METRIC]['value']
         self.assertEqual(rows[OWN]['current'], own_figure, "the job's own figure is its own")
         self.assertEqual(expected[OWN].actual, RECORDED_OWN_SECONDS)

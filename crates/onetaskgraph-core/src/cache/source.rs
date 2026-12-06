@@ -1313,6 +1313,15 @@ impl TaskSource for CachedSource {
         read
     }
 
+    /// Forwarded as it is: what a public copy's screen asks is read afresh, and nothing it
+    /// answers is kept.
+    async fn addressed_records(
+        &self,
+        candidates: &[onetaskgraph_plugin_api::Address],
+    ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
+        self.inner.addressed_records(candidates).await
+    }
+
     async fn query_tasks(
         &self,
         query: &TaskQuery,

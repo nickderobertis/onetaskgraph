@@ -1125,6 +1125,9 @@ struct GitHubBoard {
     /// How every answer to `Repository.issues` is rewritten before it is sent, when it is.
     issue_listing_bend: Option<IssueListingBend>,
     canonical_issue_urls: bool,
+    /// The host every issue's URL is answered on as a GitHub Enterprise server spells it —
+    /// `https://<host>/<repo>/issues/<n>` — when it is.
+    enterprise_issue_host: Option<String>,
     /// Whether `createIssue` answers without the issue's URL, so a writer learns it only by
     /// reading the issue.
     created_url_omitted: bool,
@@ -1902,6 +1905,13 @@ impl GitHubBoardFields {
     // llmlint: ignore[code_lands_in_the_domain_that_owns_it] A control of the loopback board's own answer for every issue's URL, which its request loop composes from its private state: only this handle can switch it, beside `use_repository`.
     pub fn use_canonical_issue_urls(&self) {
         self.board.lock().unwrap().canonical_issue_urls = true;
+    }
+
+    /// Answer every issue's URL as a GitHub Enterprise server on `host` spells it,
+    /// `https://<host>/<repo>/issues/<n>`, for journeys reading an issue by that address.
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] A control of the loopback board's own answer for every issue's URL, which its request loop composes from its private state: only this handle can switch it, beside `use_canonical_issue_urls`.
+    pub fn use_enterprise_issue_urls(&self, host: &str) {
+        self.board.lock().unwrap().enterprise_issue_host = Some(host.to_owned());
     }
 
     /// Answer `createIssue` without the issue's URL, so a writer has to read the issue for it.
@@ -3047,6 +3057,9 @@ impl GitHubBoard {
         if self.insecure_issue_urls {
             return format!("http://example.invalid/{id}");
         }
+        if let Some(host) = &self.enterprise_issue_host {
+            return format!("https://{host}/{repository}/issues/{}", github_number(id));
+        }
         if self.canonical_issue_urls {
             format!(
                 "https://github.com/{repository}/issues/{}",
@@ -4170,6 +4183,7 @@ fn github_projects_board_at(
     }
     let board = Arc::new(Mutex::new(GitHubBoard {
         canonical_issue_urls: false,
+        enterprise_issue_host: None,
         created_url_omitted: false,
         insecure_issue_urls: false,
         items,
@@ -6923,6 +6937,7 @@ pub fn linear_workspace_failing(
         limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         lost: Arc::new(Mutex::new(Vec::new())),
         headers: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        sent_bytes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
     let config = linear_serve(sandbox, workspace.clone(), None, failing);
     (config, workspace)
@@ -7091,6 +7106,8 @@ pub struct LinearWorkspace {
     /// The headers each of the next answers carries beside its own, in order — an answer
     /// after the script carries none: [`LinearWorkspace::answer_with_headers`].
     headers: Arc<Mutex<std::collections::VecDeque<LinearHeaders>>>,
+    /// How many bytes of response body this workspace has sent, over every answer.
+    sent_bytes: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 /// The headers one answer of the loopback Linear carries beside its own, by name and value.
@@ -7641,6 +7658,13 @@ impl LinearWorkspace {
         self.answers.lock().unwrap()[mark..].to_vec()
     }
 
+    /// How many bytes of response body this workspace has sent so far, over every answer it
+    /// wrote: read before and after a command for what that command drew from it.
+    #[must_use]
+    pub fn sent_bytes(&self) -> usize {
+        self.sent_bytes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
 
     /// The raw long-form field one held item carries — an issue's or a project's
@@ -7875,6 +7899,7 @@ fn linear_server_over(
         limits: Arc::new(Mutex::new(std::collections::VecDeque::new())),
         lost: Arc::new(Mutex::new(Vec::new())),
         headers: Arc::new(Mutex::new(std::collections::VecDeque::new())),
+        sent_bytes: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
     };
     linear_serve(sandbox, workspace, recorded, failing)
 }
@@ -7939,6 +7964,9 @@ fn linear_serve(
                     "HTTP/1.1 413 Content Too Large\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             let split = bytes
@@ -7962,6 +7990,9 @@ fn linear_serve(
                     "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             let request_line = request_head
@@ -8005,6 +8036,9 @@ fn linear_serve(
                     "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             let Ok(request) = serde_json::from_slice::<Value>(&bytes[split..]) else {
@@ -8014,6 +8048,9 @@ fn linear_serve(
                     "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             };
             if request.get("query").and_then(Value::as_str).is_none() {
@@ -8023,6 +8060,9 @@ fn linear_serve(
                     "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             ledger.lock().unwrap().push((
@@ -8047,6 +8087,9 @@ fn linear_serve(
                         "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                         text.len()
                     );
+                    workspace
+                        .sent_bytes
+                        .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                     continue;
                 }
                 let mut held = state.lock().unwrap();
@@ -8075,6 +8118,9 @@ fn linear_serve(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             // An aliased document carrying an operation refused is refused at that alias, whole,
@@ -8104,6 +8150,9 @@ fn linear_serve(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             let refused = {
@@ -8126,6 +8175,9 @@ fn linear_serve(
                     "HTTP/1.1 429 Too Many Requests\r\nContent-Type: application/json\r\nretry-after: {wait}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             if refused {
@@ -8139,6 +8191,9 @@ fn linear_serve(
                     "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
                     text.len()
                 );
+                workspace
+                    .sent_bytes
+                    .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
                 continue;
             }
             let request = linear_identifiers_resolved(request, &state.lock().unwrap());
@@ -8285,6 +8340,9 @@ fn linear_serve(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{text}",
                 text.len()
             );
+            workspace
+                .sent_bytes
+                .fetch_add(text.len(), std::sync::atomic::Ordering::SeqCst);
         }
     });
     json!({"endpoint":endpoint,"team":"FIX","status_mapping":linear_default_mapping()})
@@ -8946,6 +9004,9 @@ fn linear_response(
         linear_relations::answer(operation, &Value::Object(request.variables.clone()), data)
     {
         return answer;
+    }
+    if operation == graphql::ADDRESSED {
+        return Ok(linear_addressed(&Value::Object(request.variables), data));
     }
     if operation == graphql::COUNTERPART_LOOKUPS || operation == graphql::COUNTERPART_LOOKUPS_CACHED
     {
@@ -10490,6 +10551,124 @@ fn linear_burnt(data: &Value) -> Vec<String> {
         .flatten()
         .filter_map(|id| id.as_str().map(str::to_owned))
         .collect()
+}
+
+/// The answer to the public-copy screen's lookup ([`onetaskgraph_linear::graphql::ADDRESSED`]):
+/// each of its three connections holding the rows its filter names, with only the members that
+/// document selects — `id`, `url` and the long form — as Linear answers it, so the bytes this
+/// workspace sends for it are the bytes Linear would.
+fn linear_addressed(variables: &Value, data: &Value) -> Value {
+    let connection = |collection: &str, filter: &Value, long: &str| -> Value {
+        let nodes: Vec<Value> = data[collection]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                linear_listed(row)
+                    && row.get("_trashed").is_none_or(Value::is_null)
+                    && linear_addressed_matches(collection, row, filter)
+            })
+            .take(250)
+            .map(|row| {
+                let (kind, long_form) = match collection {
+                    "tasks" => ("issue", linear_description(row, "task_dependencies", data)),
+                    "projects" => (
+                        "project",
+                        linear_description(row, "project_dependencies", data),
+                    ),
+                    _ => ("document", linear_long_form(row, Vec::new())),
+                };
+                json!({"id": row["id"], "url": linear_web_address(row, kind), (long): long_form})
+            })
+            .collect();
+        json!({"nodes": nodes})
+    };
+    json!({
+        "issues": connection("tasks", &variables["issues"], "description"),
+        "projects": connection("projects", &variables["projects"], "content"),
+        "documents": connection("documents", &variables["documents"], "content"),
+    })
+}
+
+/// Whether `row` of `collection` satisfies `filter`, one of the filters the lookup above sends,
+/// read as Linear reads it: `and` and `or`; an issue's `id` matching its id or its identifier,
+/// and a project's or a document's its id; `slugId` matching the slug id ending its URL; and the
+/// team and project scopes, this workspace holding one team, `FIX`, whose every project is
+/// reachable from it.
+fn linear_addressed_matches(collection: &str, row: &Value, filter: &Value) -> bool {
+    let Some(members) = filter.as_object() else {
+        return true;
+    };
+    let listed = |comparator: &Value, held: &[String]| {
+        comparator["in"].as_array().is_some_and(|wanted| {
+            wanted
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|wanted| held.iter().any(|held| held == wanted))
+        }) || comparator["eq"]
+            .as_str()
+            .is_some_and(|wanted| held.iter().any(|held| held == wanted))
+    };
+    let team = |comparator: &Value| {
+        comparator["key"]["eqIgnoreCase"]
+            .as_str()
+            .is_some_and(|key| key.eq_ignore_ascii_case("FIX"))
+    };
+    let id = row["id"].as_str().unwrap_or_default().to_owned();
+    let url = linear_web_address(
+        row,
+        match collection {
+            "tasks" => "issue",
+            "projects" => "project",
+            _ => "document",
+        },
+    );
+    let name = url
+        .as_str()
+        .and_then(|url| url.split('/').nth(5))
+        .unwrap_or_default()
+        .to_owned();
+    members.iter().all(|(member, held)| match member.as_str() {
+        "and" => held.as_array().is_some_and(|all| {
+            all.iter()
+                .all(|one| linear_addressed_matches(collection, row, one))
+        }),
+        "or" => held.as_array().is_some_and(|any| {
+            any.iter()
+                .any(|one| linear_addressed_matches(collection, row, one))
+        }),
+        "id" if collection == "tasks" => listed(
+            held,
+            &[
+                id.clone(),
+                row.get("_identifier")
+                    .and_then(Value::as_str)
+                    .map_or_else(|| linear_identifier(&id), str::to_owned),
+                name.clone(),
+            ],
+        ),
+        "id" => listed(held, std::slice::from_ref(&id)),
+        "slugId" => listed(
+            held,
+            &[row.get("_slug_id").and_then(Value::as_str).map_or_else(
+                || name.rsplit('-').next().unwrap_or_default().to_owned(),
+                str::to_owned,
+            )],
+        ),
+        "team" if collection == "documents" => {
+            row.get("project").is_none_or(Value::is_null) && team(held)
+        }
+        "team" => team(held),
+        "accessibleTeams" => team(&held["some"]),
+        "project" if held.get("accessibleTeams").is_some() => {
+            row["project"].is_string() && team(&held["accessibleTeams"]["some"])
+        }
+        "project" => listed(
+            &held["id"],
+            &[row["project"].as_str().unwrap_or_default().to_owned()],
+        ),
+        _ => false,
+    })
 }
 
 /// Whether a create now lands inside a lag window [`LinearWorkspace::lag_listings`] opened.

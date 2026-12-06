@@ -488,6 +488,25 @@ pub(crate) fn outcomes(rendered: &str) -> BTreeMap<String, Value> {
         .collect()
 }
 
+/// Append to the referrer `U` of the plan in the folder `plans` a link to `address`, a record of
+/// a source declared private: a public copy of the plan then has that address to put to the
+/// source, and the target `T` reads as it was authored.
+fn link_privately(sandbox: &Sandbox, plans: &str, address: &str) {
+    let referrer = root_of(sandbox, plans).join("tasks").join("U.md");
+    let held = std::fs::read_to_string(&referrer).unwrap();
+    std::fs::write(
+        &referrer,
+        format!(
+            "{}\n\nSee [the private record]({address}).\n",
+            held.trim_end()
+        ),
+    )
+    .unwrap();
+}
+
+/// The address of one task the loopback Linear dataset holds, as its `issue` URL is spelled.
+const PRIVATE_LINEAR_ISSUE: &str = "https://linear.app/fixture/issue/T-2";
+
 /// The authored records of the folder `name`, by their keys.
 fn authored_ids(name: &str) -> BTreeMap<&'static str, Landed> {
     [
@@ -3365,6 +3384,17 @@ fn a_private_source_refusing_the_address_check_prevents_a_public_copy_and_a_retr
     let Store::Github(board) = private else {
         unreachable!()
     };
+    // The plan names one of the board's issues, so its public copy asks the board about it.
+    let listed: Value = serde_json::from_str(&ok(
+        &sandbox,
+        &["task", "list", "--source", "private", "--json"],
+    ))
+    .unwrap();
+    let issue = listed["items"][0]["item"]["url"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a board issue's URL: {listed}"))
+        .to_owned();
+    link_privately(&sandbox, "plans", &issue);
     board.refuse_once("query");
     let before = files_under(&root_of(&sandbox, "public"));
     let refused = sandbox
@@ -3646,7 +3676,7 @@ fn a_private_address_ending_a_sentence_is_removed_and_its_punctuation_kept() {
 
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The Linear workspace is a loopback fake; the source and destination are local Markdown.
 #[test]
-fn a_private_inventory_cursor_cycle_refuses_before_publication_and_a_retry_recovers() {
+fn a_malformed_private_lookup_answer_refuses_before_publication_and_a_retry_recovers() {
     let sandbox = Sandbox::new();
     let (plans, _) = authored(&sandbox, "plans");
     let (mut config, workspace) =
@@ -3662,11 +3692,12 @@ fn a_private_inventory_cursor_cycle_refuses_before_publication_and_a_retry_recov
             ("public", &public),
         ],
     );
+    link_privately(&sandbox, "plans", PRIVATE_LINEAR_ISSUE);
     workspace.bend_answers(
-        |document, _| document.contains("issues(first:$first,after:$after,filter:$filter)"),
-        2,
+        |document, _| document == onetaskgraph_linear::graphql::ADDRESSED,
+        1,
         |_, data| {
-            data["issues"]["pageInfo"] = json!({"hasNextPage": true, "endCursor": "T-1"});
+            data["issues"] = json!({"edges": []});
         },
     );
     let before = files_under(&root_of(&sandbox, "public"));
@@ -3678,7 +3709,7 @@ fn a_private_inventory_cursor_cycle_refuses_before_publication_and_a_retry_recov
         .unwrap();
     assert_ne!(refused.status.code(), Some(0), "{}", stdout(&refused));
     assert!(
-        stderr(&refused).contains("private location inventory repeated a cursor"),
+        stderr(&refused).contains("Linear answered the addressed records with no issues"),
         "{}",
         stderr(&refused)
     );
@@ -3688,11 +3719,15 @@ fn a_private_inventory_cursor_cycle_refuses_before_publication_and_a_retry_recov
         landed["T"].content(&sandbox).trim_end(),
         target_body().trim_end()
     );
+    assert!(
+        !landed["U"].content(&sandbox).contains(PRIVATE_LINEAR_ISSUE),
+        "the private issue's address is removed once the lookup answers"
+    );
 }
 
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] Loopback Linear and local Markdown only; malformed pages come from the real HTTP fake.
 #[test]
-fn oversized_private_inventory_pages_are_refused_before_publication_and_recover() {
+fn oversized_private_lookup_answers_are_refused_before_publication_and_recover() {
     for collection in ["issues", "projects", "documents"] {
         let sandbox = Sandbox::new();
         let (plans, _) = authored(&sandbox, "plans");
@@ -3709,23 +3744,15 @@ fn oversized_private_inventory_pages_are_refused_before_publication_and_recover(
                 ("public", &public),
             ],
         );
+        link_privately(&sandbox, "plans", PRIVATE_LINEAR_ISSUE);
+        // One more row than the lookup's `first` asks for, in this one connection.
         workspace.bend_answers(
-            move |document, _| {
-                document.contains(&format!(
-                    "{collection}(first:$first,after:$after,filter:$filter)"
-                ))
-            },
+            |document, _| document == onetaskgraph_linear::graphql::ADDRESSED,
             1,
-            move |variables, data| {
-                let node = data[collection]["nodes"][0].clone();
-                let count = variables["first"].as_u64().unwrap() + 1;
+            move |_, data| {
                 data[collection]["nodes"] = Value::Array(
-                    (0..count)
-                        .map(|n| {
-                            let mut node = node.clone();
-                            node["id"] = json!(format!("excess-{n}"));
-                            node
-                        })
+                    (0..=250)
+                        .map(|n| json!({"id": format!("excess-{n}"), "url": null}))
                         .collect(),
                 );
             },
@@ -3743,7 +3770,7 @@ fn oversized_private_inventory_pages_are_refused_before_publication_and_recover(
             stdout(&refused)
         );
         assert!(
-            stderr(&refused).contains("rows for a page of at most"),
+            stderr(&refused).contains(&format!("{collection} for a lookup of at most 250")),
             "{collection}: {}",
             stderr(&refused)
         );
@@ -3829,73 +3856,57 @@ fn native_fragment_only_links_read_as_the_readme_authored_form() {
 
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] Only local Markdown and the loopback Linear fake, which refuses one real HTTP query per case.
 #[test]
-fn a_private_inventory_failure_after_earlier_pages_refuses_publication_and_recovers() {
+fn a_failed_private_lookup_refuses_publication_and_recovers() {
     use onetaskgraph_linear::graphql;
-    for (collection, operation) in [
-        ("projects", graphql::PROJECTS),
-        ("documents", graphql::DOCUMENTS),
-    ] {
-        let sandbox = Sandbox::new();
-        let (plans, _) = authored(&sandbox, "plans");
-        let (mut config, workspace) = crate::fixtures::linear_workspace_failing(
-            &sandbox,
-            crate::fixtures::dataset(),
-            &[operation],
-        );
-        config["status_mapping"] = crate::fixtures::linear_default_mapping();
-        let private = json!({"plugin": "linear", "config": config, "visibility": "private"});
-        let (_, public) = store(&sandbox, "local-md", "public", None);
-        configure(
-            &sandbox,
-            &[
-                ("plans", &plans),
-                ("private", &private),
-                ("public", &public),
-            ],
-        );
-        let before = files_under(&root_of(&sandbox, "public"));
-        let refused = sandbox
-            .command()
-            .args(["project", "copy", "plans:P", "--to", "public", "--json"])
-            .output()
-            .unwrap();
-        assert_ne!(
-            refused.status.code(),
-            Some(0),
-            "{collection}: {}",
-            stdout(&refused)
-        );
-        assert!(
-            stderr(&refused).contains("private"),
-            "{collection}: {}",
-            stderr(&refused)
-        );
-        assert_eq!(files_under(&root_of(&sandbox, "public")), before);
-        let served = workspace.served();
-        let failed_at = served
+    let sandbox = Sandbox::new();
+    let (plans, _) = authored(&sandbox, "plans");
+    let (mut config, workspace) = crate::fixtures::linear_workspace_failing(
+        &sandbox,
+        crate::fixtures::dataset(),
+        &[graphql::ADDRESSED],
+    );
+    config["status_mapping"] = crate::fixtures::linear_default_mapping();
+    let private = json!({"plugin": "linear", "config": config, "visibility": "private"});
+    let (_, public) = store(&sandbox, "local-md", "public", None);
+    configure(
+        &sandbox,
+        &[
+            ("plans", &plans),
+            ("private", &private),
+            ("public", &public),
+        ],
+    );
+    link_privately(&sandbox, "plans", PRIVATE_LINEAR_ISSUE);
+    let before = files_under(&root_of(&sandbox, "public"));
+    let refused = sandbox
+        .command()
+        .args(["project", "copy", "plans:P", "--to", "public", "--json"])
+        .output()
+        .unwrap();
+    assert_ne!(refused.status.code(), Some(0), "{}", stdout(&refused));
+    assert!(stderr(&refused).contains("private"), "{}", stderr(&refused));
+    assert_eq!(files_under(&root_of(&sandbox, "public")), before);
+    let served = workspace.served();
+    assert!(
+        served
             .iter()
-            .position(|(document, _)| document == operation)
-            .expect("the inventory reached the refused operation");
-        assert!(
-            served[..failed_at]
-                .iter()
-                .any(|(document, _)| document == graphql::ISSUES),
-            "tasks were inventoried before {collection}: {served:?}"
-        );
-        if collection == "documents" {
-            assert!(
-                served[..failed_at]
-                    .iter()
-                    .any(|(document, _)| document == graphql::PROJECTS),
-                "projects were inventoried before documents: {served:?}"
-            );
-        }
-        let (landed, _) = copy_plan(&sandbox, &authored_ids("plans"), "public");
-        assert_eq!(
-            landed["T"].content(&sandbox).trim_end(),
-            target_body().trim_end()
-        );
-    }
+            .any(|(document, _)| document == graphql::ADDRESSED),
+        "the screen reached the refused lookup: {served:?}"
+    );
+    assert!(
+        !served.iter().any(|(document, _)| [
+            graphql::ISSUES,
+            graphql::PROJECTS,
+            graphql::DOCUMENTS
+        ]
+        .contains(&document.as_str())),
+        "and listed nothing: {served:?}"
+    );
+    let (landed, _) = copy_plan(&sandbox, &authored_ids("plans"), "public");
+    assert_eq!(
+        landed["T"].content(&sandbox).trim_end(),
+        target_body().trim_end()
+    );
 }
 
 /// A private folder holding the authored project with its design document's content replaced,

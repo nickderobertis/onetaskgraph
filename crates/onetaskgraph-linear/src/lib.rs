@@ -854,6 +854,21 @@ pub mod graphql {
     pub const ISSUE_DELETE: &str = "mutation($id:String!){ issueDelete(id:$id){success} }";
     /// Delete a project, for the same reason and on the same terms.
     pub const PROJECT_DELETE: &str = "mutation($id:String!){ projectDelete(id:$id){success} }";
+    /// The records a public copy's text names, for the screen that keeps a private record's
+    /// address out of it: issues by identifier or id, projects and documents by slug id or id,
+    /// each narrowed to what this source holds, in one request of three filtered connections.
+    ///
+    /// **Filtered connections, never aliased `issue(id:)`, `project(id:)` or `document(id:)`.**
+    /// In live Linear those three are non-null, so one record missing or out of reach would fail
+    /// the whole answer — and the screen refuses a copy whose lookup failed, so one link to a
+    /// deleted private issue would refuse every public copy of its body. A connection answers a
+    /// record it does not hold by leaving it out.
+    ///
+    /// **It selects `id`, `url` and the long form that carries the metadata slot, and nothing
+    /// else**: an issue's `description`, and a project's or a document's `content` — a project's
+    /// `description` is Linear's short summary. Never `descriptionState` or `contentState`. Linear
+    /// has no field answering the slot alone, so each record named costs its whole body.
+    pub const ADDRESSED: &str = "query($issues:IssueFilter,$projects:ProjectFilter,$documents:DocumentFilter){ issues(first:250,filter:$issues){nodes{id url description}} projects(first:250,filter:$projects){nodes{id url content}} documents(first:250,filter:$documents){nodes{id url content}} }";
     /// Fetch one document.
     pub const DOCUMENT: &str = "query($id:String!){ document(id:$id){ id title content contentState url createdAt updatedAt archivedAt project{id} } }";
     /// List documents.
@@ -3147,6 +3162,39 @@ impl LinearSource {
         parts
     }
 
+    /// The `issues(filter:)` of a [`graphql::ADDRESSED`] lookup: the issues `named` names — by
+    /// identifier or backend id, which `IssueFilter.id` matches alike — of what this source holds.
+    fn addressed_issues(&self, named: &[String]) -> Value {
+        let mut parts = vec![json!({"id": {"in": named}})];
+        parts.extend(self.issue_scope());
+        Self::narrowed(parts)
+    }
+
+    /// The `projects(filter:)` of a [`graphql::ADDRESSED`] lookup: the projects one of `slugs`
+    /// or `ids` names, of what this source holds.
+    fn addressed_projects(&self, slugs: &[String], ids: &[String]) -> Value {
+        let mut parts = vec![json!({"or": [{"slugId": {"in": slugs}}, {"id": {"in": ids}}]})];
+        parts.extend(self.project_scope());
+        Self::narrowed(parts)
+    }
+
+    /// The `documents(filter:)` of a [`graphql::ADDRESSED`] lookup: the documents one of `slugs`
+    /// or `ids` names, filed under this source's project where it is scoped to one, and otherwise
+    /// hanging off its team or off a project that team reaches — a document hangs off either.
+    fn addressed_documents(&self, slugs: &[String], ids: &[String]) -> Value {
+        let mut parts = vec![json!({"or": [{"slugId": {"in": slugs}}, {"id": {"in": ids}}]})];
+        if let Some(project) = &self.project {
+            parts.push(json!({"project": {"id": {"eq": project.0}}}));
+        } else if let Some(team) = &self.team {
+            let key = json!({"key": {"eqIgnoreCase": team.0}});
+            parts.push(json!({"or": [
+                {"team": key},
+                {"project": {"accessibleTeams": {"some": key}}},
+            ]}));
+        }
+        Self::narrowed(parts)
+    }
+
     /// Whether an item filed under `project` is one this source holds: always, unless it is
     /// scoped to one project and this is not filed under it.
     fn in_scope(&self, project: Option<&NativeId>) -> bool {
@@ -4544,6 +4592,66 @@ impl LinearSource {
 
 #[async_trait::async_trait]
 impl TaskSource for LinearSource {
+    /// The records of this source `candidates` name, in one [`graphql::ADDRESSED`] request per
+    /// [`ADDRESSED_BATCH`] of each kind: an issue URL — the API's
+    /// `https://linear.app/<org>/issue/<KEY-n>` and the app's, which adds `/<title-slug>` — by
+    /// its identifier; a project's or a document's URL by the slug id that ends its name; and a
+    /// native id, as an issue's, a project's and a document's backend `id` alike. Each connection
+    /// is narrowed to what this source holds, so a record of another team or project answers
+    /// nothing. A candidate that is none of these
+    /// sends nothing, and no listing is ever walked.
+    async fn addressed_records(
+        &self,
+        candidates: &[onetaskgraph_plugin_api::Address],
+    ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
+        let named = Addressed::of(candidates);
+        let mut found = Vec::new();
+        for batch in named.batches() {
+            let answer = self
+                .send(
+                    graphql::ADDRESSED,
+                    json!({
+                        "issues": self.addressed_issues(&batch.issues),
+                        "projects": self.addressed_projects(&batch.project_slugs, &batch.project_ids),
+                        "documents": self.addressed_documents(&batch.document_slugs, &batch.document_ids),
+                    }),
+                )
+                .await?;
+            for (root, long, kind) in [
+                ("issues", "description", MetadataRecord::Task),
+                ("projects", "content", MetadataRecord::Project),
+                ("documents", "content", MetadataRecord::Document),
+            ] {
+                let nodes = answer
+                    .get(root)
+                    .and_then(|connection| connection.get("nodes"))
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| SourceError::Malformed {
+                        message: format!("Linear answered the addressed records with no {root}"),
+                    })?;
+                if nodes.len() > ADDRESSED_BATCH {
+                    return Err(SourceError::Malformed {
+                        message: format!(
+                            "Linear answered {} {root} for a lookup of at most {ADDRESSED_BATCH}",
+                            nodes.len()
+                        ),
+                    });
+                }
+                for node in nodes {
+                    let url = optional_string(node, "url")?;
+                    let (_, metadata) = metadata_description(optional_string(node, long)?)?;
+                    found.push(onetaskgraph_plugin_api::AddressedRecord::reported(
+                        kind,
+                        NativeId(backend_id(node, "id")?.to_owned()),
+                        web_address(url.as_deref()).as_ref(),
+                        url.as_deref(),
+                        &metadata,
+                    ));
+                }
+            }
+        }
+        Ok(found)
+    }
     /// Linear names no `user` for a comment an integration or a bot made, and names one for
     /// every comment a person made: so a comment with an author is a person's, and one with
     /// none a bot's.
@@ -8390,3 +8498,189 @@ fn reset_wait(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duratio
         })
 }
 // llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
+
+/// How many records of one kind one [`graphql::ADDRESSED`] request names, which is the `first`
+/// of each of its connections; `addressed_tests` holds the two to one figure.
+const ADDRESSED_BATCH: usize = 250;
+
+/// The candidates a public copy names that can be records of a Linear source, by how
+/// [`graphql::ADDRESSED`] asks for them.
+#[derive(Debug, Default, PartialEq)]
+struct Addressed {
+    /// Issue identifiers from issue URLs, and native ids, which may be any kind's.
+    issues: Vec<String>,
+    /// Project slug ids from project URLs.
+    project_slugs: Vec<String>,
+    /// Native ids, as a project's backend `id`.
+    project_ids: Vec<String>,
+    /// Document slug ids from document URLs.
+    document_slugs: Vec<String>,
+    /// Native ids, as a document's backend `id`.
+    document_ids: Vec<String>,
+}
+
+impl Addressed {
+    /// What `candidates` name that a Linear source could hold.
+    fn of(candidates: &[onetaskgraph_plugin_api::Address]) -> Self {
+        let mut named = Self::default();
+        for candidate in candidates {
+            match candidate {
+                onetaskgraph_plugin_api::Address::Native(id) => {
+                    if !id.0.is_empty() {
+                        named.issues.push(id.0.clone());
+                        named.project_ids.push(id.0.clone());
+                        named.document_ids.push(id.0.clone());
+                    }
+                }
+                onetaskgraph_plugin_api::Address::Location(url) => match linear_address(url) {
+                    Some(LinearAddress::Issue(identifier)) => named.issues.push(identifier),
+                    Some(LinearAddress::Project(slug)) => named.project_slugs.push(slug),
+                    Some(LinearAddress::Document(slug)) => named.document_slugs.push(slug),
+                    None => {}
+                },
+            }
+        }
+        for list in [
+            &mut named.issues,
+            &mut named.project_slugs,
+            &mut named.project_ids,
+            &mut named.document_slugs,
+            &mut named.document_ids,
+        ] {
+            list.sort();
+            list.dedup();
+        }
+        named
+    }
+
+    /// One request's worth of these at a time, at most [`ADDRESSED_BATCH`] of each kind — a
+    /// project's slugs and ids together, as one connection's `first` answers both, and a
+    /// document's alike — and none at all when nothing is named.
+    fn batches(&self) -> Vec<Self> {
+        let tagged = |slugs: &[String], ids: &[String]| -> Vec<Selector> {
+            slugs
+                .iter()
+                .cloned()
+                .map(Selector::Slug)
+                .chain(ids.iter().cloned().map(Selector::Id))
+                .collect()
+        };
+        let projects = tagged(&self.project_slugs, &self.project_ids);
+        let documents = tagged(&self.document_slugs, &self.document_ids);
+        let count = [self.issues.len(), projects.len(), documents.len()]
+            .into_iter()
+            .map(|len| len.div_ceil(ADDRESSED_BATCH))
+            .max()
+            .unwrap_or_default();
+        let split = |list: &[Selector], at: usize| -> (Vec<String>, Vec<String>) {
+            let mut slugs = Vec::new();
+            let mut ids = Vec::new();
+            for selector in list.iter().skip(at).take(ADDRESSED_BATCH) {
+                match selector {
+                    Selector::Slug(slug) => slugs.push(slug.clone()),
+                    Selector::Id(id) => ids.push(id.clone()),
+                }
+            }
+            (slugs, ids)
+        };
+        (0..count)
+            .map(|batch| {
+                let at = batch * ADDRESSED_BATCH;
+                let (project_slugs, project_ids) = split(&projects, at);
+                let (document_slugs, document_ids) = split(&documents, at);
+                Self {
+                    issues: self
+                        .issues
+                        .iter()
+                        .skip(at)
+                        .take(ADDRESSED_BATCH)
+                        .cloned()
+                        .collect(),
+                    project_slugs,
+                    project_ids,
+                    document_slugs,
+                    document_ids,
+                }
+            })
+            .collect()
+    }
+}
+
+/// How a [`graphql::ADDRESSED`] lookup selects one project or document: by the slug id its
+/// URL ends in, or by its backend `id`.
+enum Selector {
+    Slug(String),
+    Id(String),
+}
+
+/// What one Linear web address names.
+#[derive(Debug, PartialEq)]
+enum LinearAddress {
+    /// An issue, by its identifier.
+    Issue(String),
+    /// A project, by its slug id.
+    Project(String),
+    /// A document, by its slug id.
+    Document(String),
+}
+
+/// What `url` names when it is a Linear issue, project or document address:
+/// `https://linear.app/<org>/issue/<KEY-n>` (or the issue's backend id), with or without the app's `/<title-slug>` after it,
+/// `https://linear.app/<org>/project/<name>-<slugId>` and
+/// `https://linear.app/<org>/document/<name>-<slugId>`, either with more after it.
+fn linear_address(url: &str) -> Option<LinearAddress> {
+    let rest = url.strip_prefix("https://linear.app/")?;
+    let rest = rest.split(['?', '#']).next().unwrap_or_default();
+    let mut segments = rest.split('/');
+    let (Some(org), Some(kind), Some(name)) = (segments.next(), segments.next(), segments.next())
+    else {
+        return None;
+    };
+    if org.is_empty() || name.is_empty() {
+        return None;
+    }
+    match kind {
+        // An identifier, `KEY-n`, as Linear spells an issue's address — or its backend id, which
+        // `IssueFilter.id` matches as well.
+        "issue" => name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            .then(|| LinearAddress::Issue(name.to_owned())),
+        "project" | "document" => {
+            let slug = name.rsplit('-').next()?;
+            let slug = (!slug.is_empty() && slug.chars().all(|c| c.is_ascii_alphanumeric()))
+                .then(|| slug.to_owned())?;
+            Some(if kind == "project" {
+                LinearAddress::Project(slug)
+            } else {
+                LinearAddress::Document(slug)
+            })
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod addressed_tests {
+    use super::*;
+
+    /// [`ADDRESSED_BATCH`] restates the `first` of each of [`graphql::ADDRESSED`]'s three
+    /// connections: a batch larger than a connection's `first` would leave its last rows
+    /// unanswered, and so unscreened.
+    #[test]
+    fn the_addressed_batch_is_each_lookup_connections_first() {
+        let first = format!("(first:{ADDRESSED_BATCH},");
+        assert_eq!(
+            graphql::ADDRESSED.matches("(first:").count(),
+            3,
+            "{}",
+            graphql::ADDRESSED
+        );
+        assert_eq!(
+            graphql::ADDRESSED.matches(&first).count(),
+            3,
+            "every connection of the lookup asks for {ADDRESSED_BATCH} rows: {}",
+            graphql::ADDRESSED
+        );
+    }
+}

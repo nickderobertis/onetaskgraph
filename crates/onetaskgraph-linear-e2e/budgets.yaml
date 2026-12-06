@@ -261,3 +261,17 @@ budgets:
     unit: requests
     direction: max
     threshold: 12
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The task registering it fixes it: what one public copy draws from a private Linear team is what every copy to a public board costs the production Linear key, a figure that once stood at 54 MB a copy because the screen listed the whole team.
+  - id: linear-bytes-per-public-copy
+    description: >-
+      Response bytes the larger of two public copies of one task draws from a private Linear team
+      of 1,000 projects, 2,000 issues and 100 documents, each with a 4 KB body, the task's body
+      naming one issue URL, one project URL and one relative Markdown path — counted at the
+      loopback Linear. It protects the production Linear key and each copy's time from a screen
+      that downloads the whole private team.
+    measure: reported
+    # llmlint: ignore[budget_commands_measure_directly] As every budget of this file: the runner entry reads only the telemetry `public_copy_screen.rs` recorded and hands it to onebudgetspec, which alone judges it.
+    command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-linear-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-linear-e2e"]
+    unit: bytes
+    direction: max
+    threshold: 1000000

@@ -15270,6 +15270,32 @@ const OPEN_ITEMS_KEY: &str = "items is:open";
 /// The board filter `task status reconcile` reads the board through: closed items alone.
 const CLOSED_FILTER: &str = "is:closed";
 
+/// The issue a GitHub issue URL names — `https://github.com/<owner>/<repo>/issues/<n>`, on
+/// the `www.` host too, or on `endpoint`, the host of a GitHub Enterprise server this source asks
+/// — or `None` for any other address.
+fn issue_url_reference(url: &str, endpoint: Option<&str>) -> Option<IssueRef> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, rest) = rest.split_once('/')?;
+    if !(host == "github.com"
+        || host == "www.github.com"
+        || endpoint.is_some_and(|endpoint| endpoint != "api.github.com" && endpoint == host))
+    {
+        return None;
+    }
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let mut segments = rest.split('/');
+    let (Some(owner), Some(name), Some("issues"), Some(number), None) = (
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+        segments.next(),
+    ) else {
+        return None;
+    };
+    format!("{owner}/{name}#{number}").parse().ok()
+}
+
 /// The variables of one [`graphql::ISSUES_BY_REFERENCE`] request for `batch`: each slot names
 /// one reference, and a slot the batch has none for names its last one again.
 fn reference_batch(batch: &[IssueRef]) -> Value {
@@ -15583,6 +15609,70 @@ impl GitHubProjectsSource {
 impl TaskSource for GitHubProjectsSource {
     fn kind(&self) -> &'static str {
         KIND
+    }
+    /// The records of this board `candidates` name: an issue URL —
+    /// `https://github.com/<owner>/<repo>/issues/<n>`, or on the host of this source's own
+    /// endpoint, the location every item that is an issue reports — read by its repository and
+    /// number, [`REFERENCE_BATCH`] at a time in one
+    /// [`graphql::ISSUES_BY_REFERENCE`] request, and a native id read by
+    /// [`Self::item_by_id`]. An issue the board does not hold answers nothing. Any other
+    /// candidate — a path, a URL of another host or shape — sends no request, and the board's
+    /// items are never listed.
+    async fn addressed_records(
+        &self,
+        candidates: &[onetaskgraph_plugin_api::Address],
+    ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
+        use onetaskgraph_plugin_api::{Address, AddressedRecord, MetadataRecord};
+        let mut references: Vec<IssueRef> = Vec::new();
+        let mut natives: Vec<&NativeId> = Vec::new();
+        for candidate in candidates {
+            match candidate {
+                Address::Location(url) => {
+                    if let Some(reference) = issue_url_reference(url, self.endpoint.host_str())
+                        .filter(|reference| i32::try_from(reference.number).is_ok())
+                        && !references.contains(&reference)
+                    {
+                        references.push(reference);
+                    }
+                }
+                Address::Native(id) => natives.push(id),
+            }
+        }
+        let mut items: Vec<Resolved> = Vec::new();
+        for batch in references.chunks(REFERENCE_BATCH) {
+            let data = self
+                .graphql(graphql::ISSUES_BY_REFERENCE, reference_batch(batch))
+                .await?;
+            for slot in 0..batch.len() {
+                if let Some(node) = referenced_issue(&data, slot)?
+                    && let Some(item) = self.resolve_issue_as(&held_issue(node)?, false).await?
+                {
+                    items.push(item);
+                }
+            }
+        }
+        for id in natives {
+            if let Some(item) = self.item_by_id(id).await? {
+                items.push(item);
+            }
+        }
+        Ok(items
+            .into_iter()
+            .map(|item| {
+                let kind = match item.kind {
+                    BoardKind::Work(ItemKind::Task) => MetadataRecord::Task,
+                    BoardKind::Work(ItemKind::Project) => MetadataRecord::Project,
+                    BoardKind::Document => MetadataRecord::Document,
+                };
+                AddressedRecord::reported(
+                    kind,
+                    item.id.clone(),
+                    item.location().as_ref(),
+                    item.url.as_deref(),
+                    &item.metadata(),
+                )
+            })
+            .collect())
     }
     /// GitHub's issue search, which narrows a read of the comments made since an instant, is
     /// an index behind the writes it indexes — the credentialed lane has watched it miss a newly
