@@ -8557,11 +8557,12 @@ impl Addressed {
     /// project's slugs and ids together, as one connection's `first` answers both, and a
     /// document's alike — and none at all when nothing is named.
     fn batches(&self) -> Vec<Self> {
-        let tagged = |slugs: &[String], ids: &[String]| -> Vec<(bool, String)> {
+        let tagged = |slugs: &[String], ids: &[String]| -> Vec<Selector> {
             slugs
                 .iter()
-                .map(|slug| (true, slug.clone()))
-                .chain(ids.iter().map(|id| (false, id.clone())))
+                .cloned()
+                .map(Selector::Slug)
+                .chain(ids.iter().cloned().map(Selector::Id))
                 .collect()
         };
         let projects = tagged(&self.project_slugs, &self.project_ids);
@@ -8571,16 +8572,16 @@ impl Addressed {
             .map(|len| len.div_ceil(ADDRESSED_BATCH))
             .max()
             .unwrap_or_default();
-        let split = |list: &[(bool, String)], at: usize| -> (Vec<String>, Vec<String>) {
-            let chunk = list.iter().skip(at).take(ADDRESSED_BATCH);
-            let slugs = chunk
-                .clone()
-                .filter(|(slug, _)| *slug)
-                .map(|(_, held)| held.clone());
-            let ids = chunk
-                .filter(|(slug, _)| !*slug)
-                .map(|(_, held)| held.clone());
-            (slugs.collect(), ids.collect())
+        let split = |list: &[Selector], at: usize| -> (Vec<String>, Vec<String>) {
+            let mut slugs = Vec::new();
+            let mut ids = Vec::new();
+            for selector in list.iter().skip(at).take(ADDRESSED_BATCH) {
+                match selector {
+                    Selector::Slug(slug) => slugs.push(slug.clone()),
+                    Selector::Id(id) => ids.push(id.clone()),
+                }
+            }
+            (slugs, ids)
         };
         (0..count)
             .map(|batch| {
@@ -8603,6 +8604,13 @@ impl Addressed {
             })
             .collect()
     }
+}
+
+/// How a [`graphql::ADDRESSED`] lookup selects one project or document: by the slug id its
+/// URL ends in, or by its backend `id`.
+enum Selector {
+    Slug(String),
+    Id(String),
 }
 
 /// What one Linear web address names.
