@@ -29,9 +29,15 @@ struct Setup {
 
 impl Setup {
     fn new(held: Value) -> Self {
+        Self::configured(held, json!({}))
+    }
+
+    /// [`Setup::new`], with `extra` set on the Linear source's configuration.
+    fn configured(held: Value, extra: Value) -> Self {
         let sandbox = Sandbox::new();
         let (mut config, workspace) = linear_workspace(&sandbox, held);
         config["status_mapping"] = linear_default_mapping();
+        merge(&mut config, extra);
         let drafts = sandbox.subdirectory("drafts");
         let public = sandbox.subdirectory("public");
         std::fs::create_dir_all(drafts.join("tasks")).expect("a folder");
@@ -70,18 +76,20 @@ impl Setup {
 
     /// `task copy drafts:<id> --to public --json`, and the requests the workspace was sent.
     fn copy(&self, id: &str) -> (Output, Vec<(String, Value)>) {
+        self.copy_all(&[id])
+    }
+
+    /// One `task copy` of every draft of `ids` into `public`, and the requests the workspace was
+    /// sent.
+    fn copy_all(&self, ids: &[&str]) -> (Output, Vec<(String, Value)>) {
         let mark = self.workspace.served_count();
+        let qualified: Vec<String> = ids.iter().map(|id| format!("drafts:{id}")).collect();
         let output = self
             .sandbox
             .command()
-            .args([
-                "task",
-                "copy",
-                &format!("drafts:{id}"),
-                "--to",
-                "public",
-                "--json",
-            ])
+            .args(["task", "copy"])
+            .args(&qualified)
+            .args(["--to", "public", "--json"])
             .assert()
             .get_output()
             .clone();
@@ -342,6 +350,177 @@ fn a_public_copy_asks_linear_only_about_the_records_it_names_and_screens_each() 
         !content.contains(&url("issue", "I-1")) && content.contains("held"),
         "the held issue's link is removed, its label kept: {content}"
     );
+}
+
+/// The issue identifiers one addressed-records lookup asked about.
+fn asked_issues(variables: &Value) -> Vec<String> {
+    variables["issues"]["and"][0]["id"]["in"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|id| id.as_str().map(str::to_owned))
+        .collect()
+}
+
+#[test]
+fn a_record_named_by_several_items_of_one_copy_is_asked_about_once() {
+    let setup = Setup::new(json!({
+        "tasks": [issue("I-1", json!({})), issue("I-2", json!({}))],
+        "projects": [], "documents": [], "labels": [],
+        "task_dependencies": [], "project_dependencies": []
+    }));
+    setup.draft(
+        "first",
+        "title: First",
+        &format!("Follows [the issue]({}).", url("issue", "I-1")),
+    );
+    setup.draft(
+        "second",
+        "title: Second",
+        &format!(
+            "Also follows [the issue]({}) and [the next]({}).",
+            url("issue", "I-1"),
+            url("issue", "I-2")
+        ),
+    );
+    let (output, served) = setup.copy_all(&["first", "second"]);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    only_lookups(&served, "one copy of two items");
+    let asked: Vec<String> = served
+        .iter()
+        .flat_map(|(_, variables)| asked_issues(variables))
+        .collect();
+    let mut once = asked.clone();
+    once.sort();
+    once.dedup();
+    assert_eq!(
+        asked.len(),
+        once.len(),
+        "no issue is asked about twice in one copy: {asked:?}"
+    );
+    assert!(
+        once.contains(&"I-1".to_owned()) && once.contains(&"I-2".to_owned()),
+        "each issue named is asked about: {asked:?}"
+    );
+    let landed = setup.public_files().join("\n");
+    assert!(
+        !landed.contains("linear.app") && landed.contains("the next"),
+        "both items' links are removed, their labels kept: {landed}"
+    );
+}
+
+#[test]
+fn more_records_than_one_lookup_holds_are_asked_in_further_lookups_and_each_screened() {
+    const NAMED: usize = 260;
+    let tasks: Vec<Value> = (1..=NAMED)
+        .map(|n| issue(&format!("I-{n}"), json!({})))
+        .collect();
+    let projects: Vec<Value> = (1..=NAMED)
+        .map(|n| {
+            json!({"id": format!("P-{n}"), "title": format!("Project {n}"), "content": "A project.",
+                   "status": {"category": "todo", "name": "Todo"}, "labels": []})
+        })
+        .collect();
+    let setup = Setup::new(json!({
+        "tasks": tasks, "projects": projects, "documents": [], "labels": [],
+        "task_dependencies": [], "project_dependencies": []
+    }));
+    // Every issue by its URL, and the projects half by URL and half by qualified id, so the
+    // project connection's one limit is shared between its slug and its id selectors.
+    let mut body = String::new();
+    for n in 1..=NAMED {
+        body.push_str(&format!(
+            "[issue {n}]({}).\n",
+            url("issue", &format!("I-{n}"))
+        ));
+        if n <= NAMED / 2 {
+            body.push_str(&format!(
+                "[project {n}]({}).\n",
+                url("project", &format!("P-{n}"))
+            ));
+        } else {
+            body.push_str(&format!("project team:P-{n}.\n"));
+        }
+    }
+    setup.draft("copied", "title: The copied task", &body);
+    let (content, served) = setup.copied("copied");
+    only_lookups(&served, "a body naming 520 records");
+    assert_eq!(
+        served.len(),
+        2,
+        "260 records of each kind are two lookups of at most 250"
+    );
+    assert!(
+        !content.contains("linear.app") && !content.contains("team:P-"),
+        "every named record is removed, those of the second lookup too: {content}"
+    );
+    assert!(
+        content.contains("[issue 260]") || content.contains("issue 260."),
+        "the last link's label is kept: {content}"
+    );
+}
+
+#[test]
+fn a_project_scoped_source_answers_only_the_records_filed_under_its_project() {
+    let project = |id: &str| {
+        json!({"id": id, "title": format!("Project {id}"), "content": "A project.",
+               "status": {"category": "todo", "name": "Todo"}, "labels": []})
+    };
+    let setup = Setup::configured(
+        json!({
+            "tasks": [
+                issue("I-1", json!({"project": "P-1"})),
+                issue("I-2", json!({"project": "P-2"})),
+            ],
+            "projects": [project("P-1"), project("P-2")],
+            "documents": [
+                {"id": "D-1", "title": "Document one", "content": "A document.", "labels": [],
+                 "project": "P-1"},
+                {"id": "D-2", "title": "Document two", "content": "A document.", "labels": [],
+                 "project": "P-2"},
+            ],
+            "labels": [], "task_dependencies": [], "project_dependencies": []
+        }),
+        json!({"project": "P-1"}),
+    );
+    let outside = [
+        url("issue", "I-2"),
+        url("project", "P-2"),
+        url("document", "D-2"),
+    ];
+    setup.draft(
+        "copied",
+        "title: The copied task",
+        &format!(
+            "In scope: [i1]({}), [p1]({}), [d1]({}).\n\nOutside: [i2]({}), [p2]({}), [d2]({}).",
+            url("issue", "I-1"),
+            url("project", "P-1"),
+            url("document", "D-1"),
+            outside[0],
+            outside[1],
+            outside[2],
+        ),
+    );
+    let (content, _) = setup.copied("copied");
+    assert!(
+        !content.contains(&url("issue", "I-1"))
+            && !content.contains(&url("project", "P-1"))
+            && !content.contains(&url("document", "D-1")),
+        "the records filed under the source's project are removed: {content}"
+    );
+    for kept in outside {
+        assert!(
+            content.contains(&kept),
+            "a record outside the source's project is not this source's, so {kept} is kept: \
+             {content}"
+        );
+    }
 }
 
 const ISSUES: usize = 2_000;
