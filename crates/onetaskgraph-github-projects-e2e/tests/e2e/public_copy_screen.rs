@@ -27,6 +27,11 @@ struct Setup {
 
 impl Setup {
     fn new() -> Self {
+        Self::configured(json!({}))
+    }
+
+    /// [`Setup::new`], with `extra` set on the board source beside its plugin and configuration.
+    fn configured(extra: Value) -> Self {
         let sandbox = Sandbox::new();
         let (config, board) = github_projects_with_board(&sandbox);
         board.use_canonical_issue_urls();
@@ -37,7 +42,7 @@ impl Setup {
         }
         let mut configured: Value = serde_json::from_str(&document(&json!({
             "drafts": {"plugin": "local-md", "config": {"root": drafts}, "visibility": "private"},
-            "board": {"plugin": "github-projects", "config": config, "visibility": "private"},
+            "board": board_source(config, extra),
             "public": {"plugin": "local-md", "config": {"root": public}},
         })))
         .expect("a configuration document");
@@ -58,6 +63,11 @@ impl Setup {
 
     /// One of the board's issues: its native id and its URL.
     fn an_issue(&self) -> (String, String) {
+        self.an_issue_at("https://github.com/")
+    }
+
+    /// One of the board's issues whose URL begins `prefix`: its native id and its URL.
+    fn an_issue_at(&self, prefix: &str) -> (String, String) {
         let output = self.run(&["task", "list", "--source", "board", "--json"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
         let listed: Value = serde_json::from_str(&stdout(&output)).expect("JSON");
@@ -69,7 +79,7 @@ impl Setup {
             .find(|item| {
                 item["url"]
                     .as_str()
-                    .is_some_and(|url| url.starts_with("https://github.com/"))
+                    .is_some_and(|url| url.starts_with(prefix))
             })
             .unwrap_or_else(|| panic!("an issue at its GitHub URL: {listed}"));
         let id = issue["id"].as_str().expect("an id");
@@ -187,6 +197,18 @@ impl Setup {
     }
 }
 
+/// The private board's source: the fixture board's `config`, and `extra` beside it.
+fn board_source(config: Value, extra: Value) -> Value {
+    let mut source =
+        json!({"plugin": "github-projects", "config": config, "visibility": "private"});
+    if let Value::Object(extra) = extra {
+        for (key, value) in extra {
+            source[key] = value;
+        }
+    }
+    source
+}
+
 /// The board was asked about the items named, and only by reference or by id: no page of the
 /// board's items, open, closed or whole.
 fn only_lookups(served: &[String], what: &str) {
@@ -289,5 +311,32 @@ fn more_issues_than_one_read_by_reference_holds_are_read_in_further_batches_and_
     assert!(
         content.contains("[unheld 50](https://github.com/0000/fillers/issues/50)"),
         "an issue the board does not hold is kept: {content}"
+    );
+}
+
+#[test]
+fn an_issue_url_on_the_boards_enterprise_host_is_read_by_reference_and_removed() {
+    let setup = Setup::new();
+    // The loopback board's endpoint is on this host, as a GitHub Enterprise server's API is on
+    // the host its issue URLs name.
+    setup.board.use_enterprise_issue_urls("127.0.0.1");
+    let (_, url) = setup.an_issue_at("https://127.0.0.1/");
+    setup.draft(
+        "linked",
+        "title: Linked",
+        &format!(
+            "Follows [the private issue]({url}) and [the elsewhere issue]\
+             (https://ghe.example.com/acme/work/issues/1)."
+        ),
+    );
+    let (content, served) = setup.copied("linked");
+    only_lookups(&served, "an Enterprise issue URL");
+    assert!(
+        !content.contains(&url) && content.contains("Follows the private issue and"),
+        "the issue on the board's own host is removed, its label kept: {content}"
+    );
+    assert!(
+        content.contains("[the elsewhere issue](https://ghe.example.com/acme/work/issues/1)"),
+        "an issue URL on another host is not the board's and is kept: {content}"
     );
 }
