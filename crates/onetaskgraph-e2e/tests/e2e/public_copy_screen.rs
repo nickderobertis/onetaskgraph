@@ -3,7 +3,9 @@
 //!
 //! The private folder `vault` also holds a file whose front matter does not parse and, on Unix,
 //! one nobody may read: a screen that listed the folder would fail on either, so a copy that
-//! succeeds beside them read neither. Every journey drives the binary and asserts on what landed
+//! succeeds beside them read neither. A URL is the one candidate that reads the folder's front
+//! matter, since a record's front-matter `url` is an address of it; that read fails on either
+//! file, as a listing did, rather than pass over the record the URL may name. Every journey drives the binary and asserts on what landed
 //! in the public folder `public`, or on the refusal and that nothing landed.
 
 use std::path::{Path, PathBuf};
@@ -206,7 +208,7 @@ fn a_public_copy_reads_only_the_private_records_its_body_names() {
     store.record(
         "plain",
         "title: Plain",
-        "Read [the guide](https://example.com/guide) and [the notes](../notes/elsewhere.md).",
+        "Read [the notes](../notes/elsewhere.md) and [the outline](/elsewhere/outline.md).",
     );
     store.record("named", "title: Named", "Follows vault:secret closely.");
 
@@ -220,8 +222,9 @@ fn a_public_copy_reads_only_the_private_records_its_body_names() {
     let copies = store.copied(&["vault:plain"]);
     let content = store.content(&copies[0]);
     assert!(
-        content.contains("[the guide](https://example.com/guide)"),
-        "a body naming nothing under the private folder lands as written: {content}"
+        content.contains("[the notes](../notes/elsewhere.md)")
+            && content.contains("[the outline](/elsewhere/outline.md)"),
+        "a body naming no record under the private folder lands as written: {content}"
     );
 
     let copies = store.copied(&["vault:named"]);
@@ -302,4 +305,55 @@ fn one_copy_of_several_items_screens_each_against_the_records_it_newly_names() {
             "no link to or id of {named} reaches the public folder: {landed}"
         );
     }
+}
+
+#[test]
+fn a_link_to_a_private_records_front_matter_url_is_removed() {
+    let store = Store::new();
+    let tracked = "https://tracker.example/issues/7";
+    store.record(
+        "mirrored",
+        &format!("title: Mirrored\nurl: {tracked}"),
+        "Private work.",
+    );
+    store.record(
+        "pointing",
+        "title: Pointing",
+        &format!(
+            "Mirrors [the tracker issue]({tracked}) and [the guide](https://example.com/guide)."
+        ),
+    );
+
+    // A URL reads every record's front matter, and a file it cannot read might be the record.
+    let before = store.public_files();
+    let output = store.run(&["task", "copy", "vault:pointing", "--to", "public", "--json"]);
+    assert_ne!(
+        output.status.code(),
+        Some(0),
+        "a URL the folder cannot rule out refuses the copy\n{}{}",
+        stdout(&output),
+        stderr(&output)
+    );
+    assert_eq!(store.public_files(), before, "nothing is written");
+
+    std::fs::remove_file(store.vault.join("tasks").join("broken.md")).expect("a removal");
+    let locked = store.vault.join("tasks").join("locked.md");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600))
+            .expect("permissions");
+    }
+    std::fs::remove_file(locked).expect("a removal");
+
+    let copies = store.copied(&["vault:pointing"]);
+    let content = store.content(&copies[0]);
+    assert!(
+        !content.contains(tracked) && content.contains("Mirrors the tracker issue and"),
+        "the link to the private record's front-matter url is removed, its label kept: {content}"
+    );
+    assert!(
+        content.contains("[the guide](https://example.com/guide)"),
+        "a URL no private record carries is kept: {content}"
+    );
 }
