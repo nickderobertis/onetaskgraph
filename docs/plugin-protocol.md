@@ -553,6 +553,11 @@ declares, and treats it as public for everything else. Its writes still cross on
 engine has applied the same classification and term checks it applies to every source, so a
 hosted plugin cannot be a way around them.
 
+`addressed_records` — what a public copy asks a source declared private about the addresses its
+texts name — is not carried either. A source hosted over this protocol answers it as the trait's
+default does: by listing its tasks, projects and documents through `query_tasks`,
+`query_projects` and `query_documents`, and keeping the records a named address points at.
+
 `designator` is not carried either: a source hosted over this protocol answers as the trait's
 default does, and the engine asks it nothing.
 

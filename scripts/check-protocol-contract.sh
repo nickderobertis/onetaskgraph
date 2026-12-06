@@ -342,6 +342,10 @@ NOT_METHODS = {
         "not carried: the paragraph after §4's method table says a source over this protocol "
         "answers none, so only its configuration's `public_alias` designates it"
     ),
+    "addressed_records": (
+        "not carried: the paragraph after §4's method table says a source over this protocol "
+        "answers it as the trait's default does, by listing its records"
+    ),
     "migrate_stored_forms": (
         "not carried: the paragraph after §4's method table says a source over this protocol "
         "holds nothing to migrate, so `sources migrate` sends it nothing"
