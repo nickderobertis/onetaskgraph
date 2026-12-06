@@ -2060,7 +2060,8 @@ private source. It asks each source declared private only about those addresses,
 address in one copy, and removes the private record addresses among them. A text naming no
 address asks no source anything. A Linear source answers in one request per 250 addresses of
 each kind, a GitHub board by reads of the named issues and items, and a folder of Markdown by
-reading the named files alone; any other source, and one hosted over the plugin protocol,
+reading the named files alone — and, for a URL, the front matter of its records, since a
+record's `url` is an address of it; any other source, and one hosted over the plugin protocol,
 answers by listing its records. A private source that cannot answer refuses the copy before
 anything is written. A reference with a verified counterpart on that destination, whichever
 kind it is, is translated to the counterpart's
