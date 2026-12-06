@@ -234,6 +234,7 @@ mod project_render;
 // their own plugins' edges, in their e2e suites.
 mod project_status;
 mod projected_listing;
+mod public_copy_screen;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] Not expensive, and there is no
 // narrower edge for it: every journey here drives the binary against folders of Markdown, an
 // in-memory source and the loopback GitHub board, with no credential and no network, in a few
