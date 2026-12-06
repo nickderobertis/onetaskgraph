@@ -95,7 +95,8 @@ silence. See the note on `Health` below for the one difference it carries delibe
   `ContradictedItem`; the local-cache types
   `Coverage`, `VersionCoverage`, `ProjectVersionCoverage`, `DocumentVersionCoverage`,
   `WriteJournal`, `JournalEntry`, `RequestKind`, `PartOutcome`,
-  `Shown` and `WholeTask`; and `SourceError`.
+  `Shown` and `WholeTask`; the public-copy screen types `Address` and `AddressedRecord`; and
+  `SourceError`.
   **It depends on no other crate of this workspace.**
 - **`onetaskgraph-core`** — the engine, plus the reporting types `QueryResponse`,
   `QueryPlan`, `SourcePlan`, `Predicate`, `PageToken`, `SourceFailure` and `GlobalId`.

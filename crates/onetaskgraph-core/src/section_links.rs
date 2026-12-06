@@ -533,6 +533,19 @@ impl SectionForm {
         spelled
     }
 
+    /// Every spelling a source could report for a record `address` names when written in any
+    /// kind's form: the address itself, and for one in the `www.github.com` spelling
+    /// [`Self::spellings`] adds, the spelling a GitHub board reports. The inverse of
+    /// [`Self::spellings`], for an address read out of a text without knowing its kind.
+    #[must_use]
+    pub fn reported_spellings(address: &str) -> Vec<String> {
+        let mut spelled = vec![address.to_owned()];
+        if let Some(rest) = address.strip_prefix(GITHUB_WWW) {
+            spelled.push(format!("{GITHUB}{rest}"));
+        }
+        spelled
+    }
+
     /// The heading `fragment` names in a record with `headings` — and, for Linear, the ids
     /// its editor stored them under — read in this kind's own form.
     #[must_use]

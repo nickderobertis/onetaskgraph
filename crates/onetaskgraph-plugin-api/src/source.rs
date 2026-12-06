@@ -9,15 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Asset, AssetName, AssetWrite, AssetsWritten, Capabilities, Classification, Comment,
-    CommentBody, CommentCopy, DependencyEdge, Direction, Document, DocumentQuery,
-    DocumentVersionCoverage, IssueHolding, IssueRef, ItemKind, ItemWrite, Label, Location,
-    MetadataKey, MetadataRecord, Metering, NativeId, NewComment, Page, PageRequest, Priority,
-    Project, ProjectQuery, ProjectVersionCoverage, QuotaReading, Repository, SharedClock,
+    Address, AddressedRecord, Asset, AssetName, AssetWrite, AssetsWritten, Capabilities,
+    Classification, Comment, CommentBody, CommentCopy, DependencyEdge, Direction, Document,
+    DocumentQuery, DocumentVersionCoverage, IssueHolding, IssueRef, ItemKind, ItemWrite, Label,
+    Location, MetadataKey, MetadataRecord, Metering, NativeId, NewComment, Page, PageRequest,
+    Priority, Project, ProjectQuery, ProjectVersionCoverage, QuotaReading, Repository, SharedClock,
     SourceError, SourceName, Status, StatusCategory, StatusContradiction, StoredFormMigration,
-    Task, TaskDetailRead, TaskQuery, TaskRef, TaskUpdate, TaskUpdateOutcome, VersionCoverage,
-    Visibility, WriteJournal, WriteSupport, WriteTarget, assetless, commentless, documentless,
-    unwritable, unwritable_field, unwritable_metadata,
+    Support, Task, TaskDetailRead, TaskQuery, TaskRef, TaskUpdate, TaskUpdateOutcome,
+    VersionCoverage, Visibility, WriteJournal, WriteSupport, WriteTarget, assetless, commentless,
+    documentless, unwritable, unwritable_field, unwritable_metadata,
 };
 
 /// Whether a source is answering right now.
@@ -1738,6 +1738,124 @@ pub trait TaskSource: Send + Sync {
     fn written_location(&self, record: MetadataRecord, id: &NativeId) -> Option<Location> {
         let _ = (record, id);
         None
+    }
+
+    /// The records of this source that `candidates` name, read no further than each record's
+    /// addresses and metadata: what a public copy asks a source declared private about the
+    /// addresses its text names, so that a link to one of these records never reaches a public
+    /// destination.
+    ///
+    /// A candidate this source could not hold is answered by nothing, and sends no request: a
+    /// source overriding this decides from its own knowledge — its root, its host, the shape of
+    /// its ids — which candidates can be its records, and asks its store about those alone. A
+    /// candidate naming no record it holds is answered by nothing too, never by an error.
+    ///
+    /// Defaulted to [`query_tasks`](Self::query_tasks), [`query_projects`](Self::query_projects)
+    /// and [`query_documents`](Self::query_documents) unfiltered, each walked to its end and
+    /// narrowed here to the records a candidate names — exactly or by native id — so a source
+    /// that implements nothing answers correctly and pays its whole listing for it. No candidate
+    /// at all reads nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SourceError`] when the source could not answer, a page holding more rows than
+    /// it was asked for, or a listing handing back a cursor it already handed out.
+    async fn addressed_records(
+        &self,
+        candidates: &[Address],
+    ) -> Result<Vec<AddressedRecord>, SourceError> {
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        let capabilities = self.capabilities();
+        let limit = capabilities.max_page_size.clamp(1, 100);
+        let named = |record: AddressedRecord| {
+            candidates
+                .iter()
+                .any(|candidate| record.named_by(candidate))
+                .then_some(record)
+        };
+        let mut found = Vec::new();
+        for kind in [
+            MetadataRecord::Task,
+            MetadataRecord::Project,
+            MetadataRecord::Document,
+        ] {
+            if (kind == MetadataRecord::Project && capabilities.projects == Support::Unsupported)
+                || (kind == MetadataRecord::Document
+                    && capabilities.documents == Support::Unsupported)
+            {
+                continue;
+            }
+            let mut cursor: Option<crate::Cursor> = None;
+            let mut visited: Vec<String> = Vec::new();
+            loop {
+                let page = PageRequest {
+                    cursor: cursor.clone(),
+                    limit,
+                };
+                let (records, next): (Vec<AddressedRecord>, _) = match kind {
+                    MetadataRecord::Task => {
+                        let read = self.query_tasks(&TaskQuery::default(), &page).await?;
+                        overran(read.items.len(), limit)?;
+                        let records = read.items.iter().map(|task| {
+                            AddressedRecord::reported(
+                                kind,
+                                task.id.clone(),
+                                task.location.as_ref(),
+                                task.url.as_deref(),
+                                &task.metadata,
+                            )
+                        });
+                        (records.collect(), read.next)
+                    }
+                    MetadataRecord::Project => {
+                        let read = self.query_projects(&ProjectQuery::default(), &page).await?;
+                        overran(read.items.len(), limit)?;
+                        let records = read.items.iter().map(|project| {
+                            AddressedRecord::reported(
+                                kind,
+                                project.id.clone(),
+                                project.location.as_ref(),
+                                project.url.as_deref(),
+                                &project.metadata,
+                            )
+                        });
+                        (records.collect(), read.next)
+                    }
+                    MetadataRecord::Document => {
+                        let read = self
+                            .query_documents(&DocumentQuery::default(), &page)
+                            .await?;
+                        overran(read.items.len(), limit)?;
+                        let records = read.items.iter().map(|document| {
+                            AddressedRecord::reported(
+                                kind,
+                                document.id.clone(),
+                                document.location.as_ref(),
+                                document.url.as_deref(),
+                                &document.metadata,
+                            )
+                        });
+                        (records.collect(), read.next)
+                    }
+                };
+                found.extend(records.into_iter().filter_map(named));
+                cursor = match next {
+                    None => break,
+                    Some(next) if visited.contains(&next.0) => {
+                        return Err(SourceError::Malformed {
+                            message: "private location inventory repeated a cursor".to_owned(),
+                        });
+                    }
+                    Some(next) => {
+                        visited.push(next.0.clone());
+                        Some(next)
+                    }
+                };
+            }
+        }
+        Ok(found)
     }
 
     /// The task `id` as this source holds it after its latest write of it in the current

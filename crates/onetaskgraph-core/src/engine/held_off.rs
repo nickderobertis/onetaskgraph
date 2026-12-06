@@ -525,6 +525,17 @@ impl TaskSource for HeldOff {
         .await
     }
 
+    async fn addressed_records(
+        &self,
+        candidates: &[onetaskgraph_plugin_api::Address],
+    ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.addressed_records(candidates).await)
+        })
+        .await
+    }
+
     async fn query_tasks(
         &self,
         query: &TaskQuery,

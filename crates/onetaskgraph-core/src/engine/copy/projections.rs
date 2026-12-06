@@ -805,6 +805,25 @@ impl Projecting {
         })
     }
 
+    /// Each view's content the public boundary screens, with the file a relative path in it
+    /// resolves against where its task is read from a folder of Markdown.
+    pub(super) fn screened_texts(
+        &self,
+        engine: &Engine,
+    ) -> Result<Vec<(String, Option<String>)>, EngineError> {
+        let mut texts = Vec::new();
+        for task in self.tasks() {
+            let Some(content) = task.task.content.clone() else {
+                continue;
+            };
+            let own = (engine.readable(&task.source.source)?.kind() == "local-md")
+                .then(|| super::located(task.task.location.as_ref()))
+                .flatten();
+            texts.push((content, own));
+        }
+        Ok(texts)
+    }
+
     /// This plan, active only when it has a view to land or `project`'s destination already
     /// records a map to bring in step — so a private plan with neither reads nothing more.
     pub(super) fn settled(self, project: &Planned) -> Self {

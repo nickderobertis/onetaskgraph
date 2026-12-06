@@ -2,32 +2,44 @@
 //!
 //! An address is either spelling a record of a source declared private has: the location its
 //! source reports for it, and its qualified id, `<source>:<native id>`. One inventory holds both
-//! ([`PrivateInventory`]), read once per copy invocation. A public body or carried comment has
-//! each private id it names pointed at the public counterpart the record's own
-//! `onetaskgraph.copies` link names, and every other private address taken out; a title or a
-//! carried metadata value naming one refuses the write, because nothing can say what it should
-//! read instead.
+//! ([`PrivateInventory`]) for one copy invocation, and it holds only the records a text of the
+//! copy names: before an item is screened, every candidate address its texts hold — each link
+//! destination and reference definition, each word that could be a path or a URL (a relative
+//! one resolved against the item's own file, from a folder of Markdown), and each word shaped
+//! like a qualified id of a source declared private — is put to each such source through
+//! [`TaskSource::addressed_records`](onetaskgraph_plugin_api::TaskSource::addressed_records),
+//! and the records it answers are added. A candidate is asked of a source at most once per
+//! invocation, and a text holding none asks nothing. So a copy's cost follows what it links
+//! rather than how much private work the host holds: a source that can tell its own addresses
+//! apart sends nothing for a body naming none of them.
+//!
+//! A public body or carried comment has each private id it names pointed at the public
+//! counterpart the record's own `onetaskgraph.copies` link names, and every other private
+//! address taken out; a title or a carried metadata value naming one refuses the write, because
+//! nothing can say what it should read instead. A source failing to answer refuses the copy, so
+//! no public body is written unchecked.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
 use super::{
-    Engine, EngineError, Item, Level, Planned, Running, carried_from_source, content_of, described,
-    fits, link_of, located, location_of, metadata_of, metadata_ref, refused, set_content,
+    Engine, EngineError, Item, Planned, Running, carried_from_source, content_of, described,
+    link_of, located, location_of, metadata_of, metadata_ref, refused, set_content,
     stops_a_location, stored,
 };
 use crate::config::SourceVisibility;
 use crate::engine::boundary::{self, Exposure, SanitizeVerdict, WriteVerdict};
 use crate::section_links::SectionForm;
-use onetaskgraph_plugin_api::{
-    DocumentQuery, PageRequest, ProjectQuery, SourceError, SourceName, Support, TaskQuery,
-};
+use onetaskgraph_plugin_api::{Address, AddressedRecord, NativeId, SourceName};
 
-/// Every address of a record of a source declared private, held for one copy invocation and
-/// never persisted.
+/// Every address of each record of a source declared private that a text of this copy
+/// invocation names, held for that invocation and never persisted.
 #[derive(Debug, Clone, Default)]
 pub(super) struct PrivateInventory {
+    /// Every candidate already put to each private source in this invocation, so none is asked
+    /// twice.
+    asked: BTreeSet<(SourceName, Address)>,
     /// Each record's reported locations, in every spelling of its source's form, and its
     /// qualified id — sorted and deduplicated.
     addresses: Vec<String>,
@@ -40,6 +52,43 @@ impl PrivateInventory {
     /// Every private address: locations and qualified ids alike.
     pub(super) fn addresses(&self) -> &[String] {
         &self.addresses
+    }
+
+    /// Hold `record`, which the private source `name` answered, under every address it has:
+    /// each location it reports in every spelling of `form`, and its qualified id, with the
+    /// counterparts its links name.
+    fn hold(&mut self, name: &SourceName, form: Option<SectionForm>, record: AddressedRecord) {
+        for location in &record.locations {
+            if let Some(location) = located(Some(location)) {
+                self.addresses.extend(
+                    form.map_or_else(|| vec![location.clone()], |form| form.spellings(&location)),
+                );
+            }
+        }
+        let id = crate::GlobalId::new(name.clone(), record.id).to_string();
+        self.addresses.push(id.clone());
+        let links = self.counterparts.entry(id).or_default();
+        for linked in record
+            .metadata
+            .get(onetaskgraph_plugin_api::MetadataKey::COPIES_KEY)
+            .and_then(Value::as_object)
+            .into_iter()
+            .flat_map(serde_json::Map::keys)
+            .filter_map(|to| SourceName::new(to).ok())
+        {
+            let Some(counterpart) = link_of(&record.metadata, &linked) else {
+                continue;
+            };
+            let counterpart = Some(counterpart.to_string());
+            links
+                .entry(linked)
+                .and_modify(|held| {
+                    if *held != counterpart {
+                        *held = None;
+                    }
+                })
+                .or_insert(counterpart);
+        }
     }
 
     /// `content` with each private qualified id it names as a whole address written as the
@@ -85,6 +134,92 @@ impl PrivateInventory {
             .filter(|(key, _)| carried_from_source(key))
             .find(|(_, value)| strings(value).any(|text| self.named_in(text)))
             .map(|(key, _)| format!("its metadata key `{key}`"))
+    }
+}
+
+/// Every candidate address a public copy's texts hold, to put to the sources declared private.
+#[derive(Debug, Default)]
+struct Candidates {
+    /// Each link destination, URL or path, absolute where it could be resolved, without its
+    /// fragment.
+    locations: BTreeSet<String>,
+    /// Each native id a word shaped like a qualified id names, by the private source it names.
+    natives: BTreeMap<SourceName, BTreeSet<NativeId>>,
+}
+
+impl Candidates {
+    /// Note every candidate `text` holds — each Markdown link destination and reference
+    /// definition, each word (which is where a URL or a path written alone is), each relative
+    /// one also resolved against `own`, and each word shaped like a qualified id of one of
+    /// `private` — read as [`without_private_links`] and [`names_an_id_of`] read them.
+    fn read(&mut self, text: &str, own: Option<&str>, private: &[SourceName]) {
+        let parser = pulldown_cmark::Parser::new(text);
+        // In the parser's own spelling too, which unescapes a backslash before punctuation.
+        let mut written: Vec<String> = parser
+            .reference_definitions()
+            .iter()
+            .map(|(_, definition)| definition.dest.to_string())
+            .collect();
+        for event in parser {
+            if let pulldown_cmark::Event::Start(pulldown_cmark::Tag::Link { dest_url, .. }) = event
+            {
+                written.push(dest_url.into_string());
+            }
+        }
+        for word in written
+            .iter()
+            .map(String::as_str)
+            .chain(super::sections::bare_paths(text).map(|(_, word)| word))
+        {
+            self.location(word, own);
+        }
+        for source in private {
+            let prefix = format!("{source}:");
+            for (at, _) in text.match_indices(&prefix) {
+                let Some(native) = super::sections::bare_path_at(text, at)
+                    .and_then(|word| word.strip_prefix(prefix.as_str()))
+                else {
+                    continue;
+                };
+                let natives = self.natives.entry(source.clone()).or_default();
+                for native in [native, native.split('#').next().unwrap_or_default()] {
+                    if !native.is_empty() {
+                        natives.insert(NativeId(native.to_owned()));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Note `written` as a location: a URL in each spelling a source could report it in, an
+    /// absolute path as it is, and a relative one resolved against `own`.
+    fn location(&mut self, written: &str, own: Option<&str>) {
+        let path = written.split('#').next().unwrap_or_default();
+        if path.is_empty() {
+            return;
+        }
+        if path.contains("://") {
+            self.locations.extend(SectionForm::reported_spellings(path));
+        } else if std::path::Path::new(path).is_absolute() || path.starts_with(['/', '\\']) {
+            self.locations.insert(path.to_owned());
+        } else if let Some(resolved) =
+            own.and_then(|own| crate::section_links::resolve_relative(own, path))
+        {
+            self.locations.insert(resolved);
+        }
+    }
+
+    /// Every candidate to put to the private source `name`: every location, and the native ids
+    /// of the qualified ids naming it.
+    fn of<'a>(&'a self, name: &SourceName) -> impl Iterator<Item = Address> + 'a {
+        self.locations.iter().cloned().map(Address::Location).chain(
+            self.natives
+                .get(name)
+                .into_iter()
+                .flatten()
+                .cloned()
+                .map(Address::Native),
+        )
     }
 }
 
@@ -156,7 +291,7 @@ impl Engine {
         if !body {
             return Ok(());
         }
-        let inventory = self.inventory(running).await?;
+        let inventory = self.inventory_of(item, running).await?;
         // A private id whose record already has a counterpart where this body lands names that
         // counterpart instead; every other private address is removed below.
         if let Some(content) = content_of(&item.item).map(str::to_owned) {
@@ -171,8 +306,9 @@ impl Engine {
         }
         // Read links while their private source spellings still identify their referents.
         // The renderer screens every public result and uses opaque pending links until a
-        // counterpart has landed.
-        if !inventory.addresses().is_empty() {
+        // counterpart has landed. Read so whenever a source is declared private, whether or not
+        // this body named one of its records: the inventory holds only what was named.
+        if self.private_sources().next().is_some() {
             self.rewrite_references(
                 std::slice::from_mut(item),
                 &running.resolvable,
@@ -226,18 +362,92 @@ impl Engine {
         Ok(())
     }
 
-    /// The private inventory this copy invocation reads at most once, read now if it has not
-    /// been.
-    pub(super) async fn inventory(
+    /// The private inventory of this copy invocation, holding every record of a source declared
+    /// private that `texts` name: each candidate address the texts hold that no earlier item of
+    /// this invocation put to a private source is put to it now, and the records it answers are
+    /// added to what is held. A text is paired with the file a relative path in it resolves
+    /// against, where it is read from a folder of Markdown. A source whose answer fails refuses
+    /// the copy before it can publish a body whose links have not been checked.
+    pub(super) async fn inventory_for(
         &self,
+        texts: &[(&str, Option<&str>)],
         running: &mut Running,
     ) -> Result<std::sync::Arc<PrivateInventory>, EngineError> {
-        if let Some(inventory) = &running.private_inventory {
-            return Ok(inventory.clone());
+        let held = running.private_inventory.clone().unwrap_or_default();
+        let private: Vec<SourceName> = self.private_sources().cloned().collect();
+        let mut found = Candidates::default();
+        for (text, own) in texts {
+            found.read(text, *own, &private);
         }
-        let inventory = std::sync::Arc::new(self.private_inventory().await?);
+        let mut grown: Option<PrivateInventory> = None;
+        for name in &private {
+            let asking: Vec<Address> = found
+                .of(name)
+                .filter(|candidate| !held.asked.contains(&(name.clone(), candidate.clone())))
+                .collect();
+            if asking.is_empty() {
+                continue;
+            }
+            let source = self.readable(name)?;
+            let records = source
+                .source()
+                .addressed_records(&asking)
+                .await
+                .map_err(|error| refused(source, error))?;
+            let inventory = grown.get_or_insert_with(|| (*held).clone());
+            let form = SectionForm::for_kind(source.kind());
+            for record in records {
+                inventory.hold(name, form, record);
+            }
+            inventory.asked.extend(
+                asking
+                    .into_iter()
+                    .map(|candidate| (name.clone(), candidate)),
+            );
+        }
+        let inventory = match grown {
+            Some(mut inventory) => {
+                inventory.addresses.sort();
+                inventory.addresses.dedup();
+                std::sync::Arc::new(inventory)
+            }
+            None => held,
+        };
         running.private_inventory = Some(inventory.clone());
         Ok(inventory)
+    }
+
+    /// [`Self::inventory_for`] every text the screen reads of `item`: its body, its carried
+    /// comments, its title and each metadata value it carries as its source holds it.
+    async fn inventory_of(
+        &self,
+        item: &Planned,
+        running: &mut Running,
+    ) -> Result<std::sync::Arc<PrivateInventory>, EngineError> {
+        let source = self.readable(&item.source.source)?;
+        let own = (SectionForm::for_kind(source.kind()) == Some(SectionForm::LocalMd))
+            .then(|| located(location_of(&item.item)))
+            .flatten();
+        let own = own.as_deref();
+        let (title, metadata) = described(&item.item);
+        let texts: Vec<(&str, Option<&str>)> = content_of(&item.item)
+            .into_iter()
+            .chain(
+                item.carried
+                    .iter()
+                    .flatten()
+                    .map(|comment| comment.body.as_str()),
+            )
+            .chain(std::iter::once(title))
+            .chain(
+                metadata
+                    .iter()
+                    .filter(|(key, _)| carried_from_source(key))
+                    .flat_map(|(_, value)| strings(value)),
+            )
+            .map(|text| (text, own))
+            .collect();
+        self.inventory_for(&texts, running).await
     }
 
     /// Whether `content` could name a private record: a location could be in it, or a word
@@ -275,7 +485,11 @@ impl Engine {
         if !could {
             return Ok(None);
         }
-        let Some(field) = self.inventory(running).await?.named_by_field(&item.item) else {
+        let Some(field) = self
+            .inventory_of(item, running)
+            .await?
+            .named_by_field(&item.item)
+        else {
             return Ok(None);
         };
         let destination = self.writable(&item.to)?;
@@ -304,138 +518,6 @@ impl Engine {
             &exposure,
             &answer,
         )))
-    }
-
-    /// Every address of every record of each source declared private: its reported locations
-    /// and its qualified id, with the counterparts its links name. A failed inventory refuses
-    /// the copy before it can publish a body whose links have not been checked.
-    async fn private_inventory(&self) -> Result<PrivateInventory, EngineError> {
-        let mut inventory = PrivateInventory::default();
-        let private: Vec<SourceName> = self.private_sources().cloned().collect();
-        for name in private {
-            let source = self.readable(&name)?;
-            for level in [Level::Task, Level::Project, Level::Document] {
-                if (level == Level::Document
-                    && source.source().capabilities().documents == Support::Unsupported)
-                    || (level == Level::Project
-                        && source.source().capabilities().projects == Support::Unsupported)
-                {
-                    continue;
-                }
-                let mut page = PageRequest {
-                    cursor: None,
-                    limit: source.source().capabilities().max_page_size.clamp(1, 100),
-                };
-                let mut visited = BTreeSet::new();
-                loop {
-                    let (held, next): (Vec<Item>, _) = match level {
-                        Level::Task => {
-                            let read = source
-                                .source()
-                                .query_tasks(&TaskQuery::default(), &page)
-                                .await
-                                .map_err(|error| refused(source, error))?;
-                            fits(read.items.len(), page.limit)
-                                .map_err(|error| refused(source, error))?;
-                            (
-                                read.items
-                                    .into_iter()
-                                    .map(|task| Item::Task(Box::new(task)))
-                                    .collect(),
-                                read.next,
-                            )
-                        }
-                        Level::Project => {
-                            let read = source
-                                .source()
-                                .query_projects(&ProjectQuery::default(), &page)
-                                .await
-                                .map_err(|error| refused(source, error))?;
-                            fits(read.items.len(), page.limit)
-                                .map_err(|error| refused(source, error))?;
-                            (
-                                read.items
-                                    .into_iter()
-                                    .map(|project| Item::Project(Box::new(project)))
-                                    .collect(),
-                                read.next,
-                            )
-                        }
-                        Level::Document => {
-                            let read = source
-                                .source()
-                                .query_documents(&DocumentQuery::default(), &page)
-                                .await
-                                .map_err(|error| refused(source, error))?;
-                            fits(read.items.len(), page.limit)
-                                .map_err(|error| refused(source, error))?;
-                            (
-                                read.items
-                                    .into_iter()
-                                    .map(|document| Item::Document(Box::new(document)))
-                                    .collect(),
-                                read.next,
-                            )
-                        }
-                    };
-                    for item in held {
-                        let (reported, url) = match &item {
-                            Item::Task(task) => (&task.location, &task.url),
-                            Item::Project(project) => (&project.location, &project.url),
-                            Item::Document(document) => (&document.location, &document.url),
-                        };
-                        let url = url.clone().map(onetaskgraph_plugin_api::Location::Url);
-                        for location in reported.iter().chain(url.as_ref()) {
-                            if let Some(location) = located(Some(location)) {
-                                inventory.addresses.extend(
-                                    SectionForm::for_kind(source.kind()).map_or_else(
-                                        || vec![location.clone()],
-                                        |form| form.spellings(&location),
-                                    ),
-                                );
-                            }
-                        }
-                        let id = crate::GlobalId::new(name.clone(), item.id().clone()).to_string();
-                        inventory.addresses.push(id.clone());
-                        let links = inventory.counterparts.entry(id).or_default();
-                        let metadata = described(&item).1;
-                        for linked in metadata
-                            .get(onetaskgraph_plugin_api::MetadataKey::COPIES_KEY)
-                            .and_then(Value::as_object)
-                            .into_iter()
-                            .flat_map(serde_json::Map::keys)
-                            .filter_map(|to| SourceName::new(to).ok())
-                        {
-                            let Some(counterpart) = link_of(metadata, &linked) else {
-                                continue;
-                            };
-                            let counterpart = Some(counterpart.to_string());
-                            links
-                                .entry(linked)
-                                .and_modify(|held| {
-                                    if *held != counterpart {
-                                        *held = None;
-                                    }
-                                })
-                                .or_insert(counterpart);
-                        }
-                    }
-                    let Some(next) = next else { break };
-                    if !visited.insert(next.0.clone()) {
-                        return Err(refused(
-                            source,
-                            SourceError::Malformed {
-                                message: "private location inventory repeated a cursor".to_owned(),
-                            },
-                        ));
-                    }
-                    page.cursor = Some(next);
-                }
-            }
-        }
-        inventory.addresses.sort();
-        inventory.addresses.dedup();
-        Ok(inventory)
     }
 }
 

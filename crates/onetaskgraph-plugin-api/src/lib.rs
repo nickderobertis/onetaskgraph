@@ -14,6 +14,7 @@
 //! belongs in `onetaskgraph-core` unless a trait signature names it.
 #![deny(missing_docs)]
 
+mod address;
 mod asset;
 mod batch;
 mod cache;
@@ -40,6 +41,7 @@ mod visibility;
 mod work;
 mod write;
 
+pub use address::{Address, AddressedRecord};
 pub use asset::{
     Asset, AssetContentType, AssetName, AssetPayload, AssetUpload, AssetUploads, AssetWrite,
     AssetsWritten, asset_references, asset_sha256, assetless, body_digest, is_sha256,
