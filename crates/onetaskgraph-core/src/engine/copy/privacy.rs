@@ -230,9 +230,13 @@ fn absolute(path: &str) -> bool {
     let mut characters = path.chars();
     std::path::Path::new(path).is_absolute()
         || path.starts_with(['/', '\\'])
-        || (characters.next().is_some_and(|drive| drive.is_ascii_alphabetic())
+        || (characters
+            .next()
+            .is_some_and(|drive| drive.is_ascii_alphabetic())
             && characters.next() == Some(':')
-            && characters.next().is_some_and(|root| root == '\\' || root == '/'))
+            && characters
+                .next()
+                .is_some_and(|root| root == '\\' || root == '/'))
 }
 
 /// Every string in `value`, at any depth of its objects and arrays.
