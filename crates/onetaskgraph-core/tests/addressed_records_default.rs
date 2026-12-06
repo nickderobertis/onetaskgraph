@@ -112,7 +112,6 @@ impl TaskSource for Unaddressed {
         if !self.cycling {
             return self.inner.query_tasks(query, page).await;
         }
-        // Every page is the first again, its next cursor the one cursor this source issues.
         let first = PageRequest {
             cursor: None,
             ..page.clone()

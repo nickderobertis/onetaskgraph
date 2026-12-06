@@ -344,7 +344,6 @@ fn a_public_copy_asks_linear_only_about_the_records_it_names_and_screens_each() 
     );
 }
 
-// The budget's workload.
 const ISSUES: usize = 2_000;
 const PROJECTS: usize = 1_000;
 const DOCUMENTS: usize = 100;
