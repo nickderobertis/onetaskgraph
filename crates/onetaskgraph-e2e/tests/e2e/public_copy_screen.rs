@@ -82,7 +82,6 @@ impl Store {
             .clone()
     }
 
-    /// Add `body` as a comment on `id`.
     fn comment(&self, id: &str, body: &str) {
         let path = self.sandbox.project().join("comment.md");
         std::fs::write(&path, body).expect("a comment");
@@ -125,7 +124,6 @@ impl Store {
             .collect()
     }
 
-    /// The content of the copy `id`.
     fn content(&self, id: &str) -> String {
         let output = self.run(&["task", "show", id, "--json"]);
         assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));

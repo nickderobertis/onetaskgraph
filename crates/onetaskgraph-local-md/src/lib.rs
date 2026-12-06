@@ -1446,8 +1446,7 @@ impl TaskSource for LocalMdSource {
     /// The records `candidates` name: a path naming a record file under this folder's `tasks/`,
     /// `projects/` or `documents/`, and a native id, looked up in each of the three, each read
     /// from its own file and no other; and a URL equal to a record's front-matter `url`, which
-    /// only a URL candidate no path or id already answered makes this read — the front matter
-    /// of every record file, never a body. That read fails as a listing does, on a file it
+    /// any URL candidate makes this read — the front matter of every record file, never a body. That read fails as a listing does, on a file it
     /// cannot read or whose front matter does not parse, because a record it skipped could be
     /// the one the URL names. Any other candidate — a path elsewhere, an id that would leave the
     /// folder — reads nothing, so a public copy naming no file here and no URL never opens one,

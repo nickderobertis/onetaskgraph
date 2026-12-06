@@ -8500,7 +8500,7 @@ fn reset_wait(headers: &reqwest::header::HeaderMap) -> Option<std::time::Duratio
 // llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
 
 /// How many records of one kind one [`graphql::ADDRESSED`] request names, which is the `first`
-/// of each of its connections.
+/// of each of its connections; `addressed_tests` holds the two to one figure.
 const ADDRESSED_BATCH: usize = 250;
 
 /// The candidates a public copy names that can be records of a Linear source, by how
@@ -8649,5 +8649,30 @@ fn linear_address(url: &str) -> Option<LinearAddress> {
             })
         }
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod addressed_tests {
+    use super::*;
+
+    /// [`ADDRESSED_BATCH`] restates the `first` of each of [`graphql::ADDRESSED`]'s three
+    /// connections: a batch larger than a connection's `first` would leave its last rows
+    /// unanswered, and so unscreened.
+    #[test]
+    fn the_addressed_batch_is_each_lookup_connections_first() {
+        let first = format!("(first:{ADDRESSED_BATCH},");
+        assert_eq!(
+            graphql::ADDRESSED.matches("(first:").count(),
+            3,
+            "{}",
+            graphql::ADDRESSED
+        );
+        assert_eq!(
+            graphql::ADDRESSED.matches(&first).count(),
+            3,
+            "every connection of the lookup asks for {ADDRESSED_BATCH} rows: {}",
+            graphql::ADDRESSED
+        );
     }
 }
