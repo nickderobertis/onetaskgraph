@@ -4595,16 +4595,16 @@ impl TaskSource for LinearSource {
     /// The records of this source `candidates` name, in one [`graphql::ADDRESSED`] request per
     /// [`ADDRESSED_BATCH`] of each kind: an issue URL — the API's
     /// `https://linear.app/<org>/issue/<KEY-n>` and the app's, which adds `/<title-slug>` — by
-    /// its identifier, of this source's team where it has one; a project's or a document's URL by
-    /// the slug id that ends its name; and a native id, as an issue's, a project's and a
-    /// document's backend `id` alike. Each connection is narrowed to what this source holds, so
-    /// a record of another team or project answers nothing. A candidate that is none of these
+    /// its identifier; a project's or a document's URL by the slug id that ends its name; and a
+    /// native id, as an issue's, a project's and a document's backend `id` alike. Each connection
+    /// is narrowed to what this source holds, so a record of another team or project answers
+    /// nothing. A candidate that is none of these
     /// sends nothing, and no listing is ever walked.
     async fn addressed_records(
         &self,
         candidates: &[onetaskgraph_plugin_api::Address],
     ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
-        let named = Addressed::of(candidates, self.team.as_ref().map(|team| team.0.as_str()));
+        let named = Addressed::of(candidates);
         let mut found = Vec::new();
         for batch in named.batches() {
             let answer = self
@@ -8520,8 +8520,8 @@ struct Addressed {
 }
 
 impl Addressed {
-    /// What `candidates` name that a source of `team` — every team, for `None` — could hold.
-    fn of(candidates: &[onetaskgraph_plugin_api::Address], team: Option<&str>) -> Self {
+    /// What `candidates` name that a Linear source could hold.
+    fn of(candidates: &[onetaskgraph_plugin_api::Address]) -> Self {
         let mut named = Self::default();
         for candidate in candidates {
             match candidate {
@@ -8533,18 +8533,10 @@ impl Addressed {
                     }
                 }
                 onetaskgraph_plugin_api::Address::Location(url) => match linear_address(url) {
-                    Some(LinearAddress::Issue(identifier))
-                        if team.is_none_or(|team| {
-                            identifier
-                                .split_once('-')
-                                .is_some_and(|(key, _)| key.eq_ignore_ascii_case(team))
-                        }) =>
-                    {
-                        named.issues.push(identifier);
-                    }
+                    Some(LinearAddress::Issue(identifier)) => named.issues.push(identifier),
                     Some(LinearAddress::Project(slug)) => named.project_slugs.push(slug),
                     Some(LinearAddress::Document(slug)) => named.document_slugs.push(slug),
-                    Some(LinearAddress::Issue(_)) | None => {}
+                    None => {}
                 },
             }
         }
@@ -8625,7 +8617,7 @@ enum LinearAddress {
 }
 
 /// What `url` names when it is a Linear issue, project or document address:
-/// `https://linear.app/<org>/issue/<KEY-n>`, with or without the app's `/<title-slug>` after it,
+/// `https://linear.app/<org>/issue/<KEY-n>` (or the issue's backend id), with or without the app's `/<title-slug>` after it,
 /// `https://linear.app/<org>/project/<name>-<slugId>` and
 /// `https://linear.app/<org>/document/<name>-<slugId>`, either with more after it.
 fn linear_address(url: &str) -> Option<LinearAddress> {
@@ -8640,17 +8632,15 @@ fn linear_address(url: &str) -> Option<LinearAddress> {
         return None;
     }
     match kind {
-        "issue" => {
-            let (key, number) = name.split_once('-')?;
-            (!key.is_empty()
-                && key.chars().all(|c| c.is_ascii_alphanumeric())
-                && !number.is_empty()
-                && number.chars().all(|c| c.is_ascii_digit()))
-            .then(|| LinearAddress::Issue(name.to_owned()))
-        }
+        // An identifier, `KEY-n`, as Linear spells an issue's address — or its backend id, which
+        // `IssueFilter.id` matches as well.
+        "issue" => name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-')
+            .then(|| LinearAddress::Issue(name.to_owned())),
         "project" | "document" => {
             let slug = name.rsplit('-').next()?;
-            let slug = (slug.len() == 12 && slug.chars().all(|c| c.is_ascii_hexdigit()))
+            let slug = (!slug.is_empty() && slug.chars().all(|c| c.is_ascii_alphanumeric()))
                 .then(|| slug.to_owned())?;
             Some(if kind == "project" {
                 LinearAddress::Project(slug)

@@ -15271,11 +15271,17 @@ const OPEN_ITEMS_KEY: &str = "items is:open";
 const CLOSED_FILTER: &str = "is:closed";
 
 /// The issue a GitHub issue URL names — `https://github.com/<owner>/<repo>/issues/<n>`, on
-/// the `www.` host too — or `None` for any other address.
-fn issue_url_reference(url: &str) -> Option<IssueRef> {
-    let rest = url
-        .strip_prefix("https://github.com/")
-        .or_else(|| url.strip_prefix("https://www.github.com/"))?;
+/// the `www.` host too, or on `endpoint`, the host of a GitHub Enterprise server this source asks
+/// — or `None` for any other address.
+fn issue_url_reference(url: &str, endpoint: Option<&str>) -> Option<IssueRef> {
+    let rest = url.strip_prefix("https://")?;
+    let (host, rest) = rest.split_once('/')?;
+    if !(host == "github.com"
+        || host == "www.github.com"
+        || endpoint.is_some_and(|endpoint| endpoint != "api.github.com" && endpoint == host))
+    {
+        return None;
+    }
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     let mut segments = rest.split('/');
     let (Some(owner), Some(name), Some("issues"), Some(number), None) = (
@@ -15605,8 +15611,9 @@ impl TaskSource for GitHubProjectsSource {
         KIND
     }
     /// The records of this board `candidates` name: an issue URL —
-    /// `https://github.com/<owner>/<repo>/issues/<n>`, the location every item that is an issue
-    /// reports — read by its repository and number, [`REFERENCE_BATCH`] at a time in one
+    /// `https://github.com/<owner>/<repo>/issues/<n>`, or on the host of this source's own
+    /// endpoint, the location every item that is an issue reports — read by its repository and
+    /// number, [`REFERENCE_BATCH`] at a time in one
     /// [`graphql::ISSUES_BY_REFERENCE`] request, and a native id read by
     /// [`Self::item_by_id`]. An issue the board does not hold answers nothing. Any other
     /// candidate — a path, a URL of another host or shape — sends no request, and the board's
@@ -15621,7 +15628,7 @@ impl TaskSource for GitHubProjectsSource {
         for candidate in candidates {
             match candidate {
                 Address::Location(url) => {
-                    if let Some(reference) = issue_url_reference(url)
+                    if let Some(reference) = issue_url_reference(url, self.endpoint.host_str())
                         .filter(|reference| i32::try_from(reference.number).is_ok())
                         && !references.contains(&reference)
                     {

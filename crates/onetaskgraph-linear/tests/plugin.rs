@@ -8145,7 +8145,7 @@ fn every_mutation_root_sent_is_classified_and_creates_content_agrees() {
 /// The public-copy screen's lookup reads an issue's identifier out of either spelling of its
 /// URL — the API's, and the app's with the title slug after it — a project's and a document's
 /// slug id out of theirs, and a native id as any kind's backend `id`; it sends nothing for a
-/// candidate that is none of those, nor for an issue of another team; and it answers each node
+/// candidate that is none of those; and it answers each node
 /// with its id, its URL and the `onetaskgraph.copies` links its slot holds.
 #[tokio::test]
 async fn the_addressed_records_lookup_asks_one_request_for_exactly_what_its_candidates_name() {
@@ -8161,8 +8161,7 @@ async fn the_addressed_records_lookup_asks_one_request_for_exactly_what_its_cand
         Address::Location("https://github.com/acme/work/issues/1".into()),
         Address::Location("/home/acme/notes/tasks/t.md".into()),
         Address::Location("https://example.com/linear.app/acme/issue/ENG-9".into()),
-        // Another team's issue: this source holds none of them.
-        Address::Location("https://linear.app/acme/issue/OPS-3".into()),
+        Address::Location("https://linear.app/acme/settings/account".into()),
     ];
     assert_eq!(
         source.addressed_records(&unasked).await.unwrap(),

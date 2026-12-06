@@ -192,7 +192,8 @@ impl Candidates {
     }
 
     /// Note `written` as a location: a URL in each spelling a source could report it in, an
-    /// absolute path as it is, and a relative one resolved against `own`.
+    /// absolute path as it is — on any platform's rules, since a source reports a path on the
+    /// machine it runs on — and a relative one resolved against `own`.
     fn location(&mut self, written: &str, own: Option<&str>) {
         let path = written.split('#').next().unwrap_or_default();
         if path.is_empty() {
@@ -200,7 +201,7 @@ impl Candidates {
         }
         if path.contains("://") {
             self.locations.extend(SectionForm::reported_spellings(path));
-        } else if std::path::Path::new(path).is_absolute() || path.starts_with(['/', '\\']) {
+        } else if absolute(path) {
             self.locations.insert(path.to_owned());
         } else if let Some(resolved) =
             own.and_then(|own| crate::section_links::resolve_relative(own, path))
@@ -221,6 +222,17 @@ impl Candidates {
                 .map(Address::Native),
         )
     }
+}
+
+/// Whether `path` is absolute by any platform's rules: rooted at a slash or a backslash, or at a
+/// Windows drive (`C:` and then either slash).
+fn absolute(path: &str) -> bool {
+    let mut characters = path.chars();
+    std::path::Path::new(path).is_absolute()
+        || path.starts_with(['/', '\\'])
+        || (characters.next().is_some_and(|drive| drive.is_ascii_alphabetic())
+            && characters.next() == Some(':')
+            && characters.next().is_some_and(|root| root == '\\' || root == '/'))
 }
 
 /// Every string in `value`, at any depth of its objects and arrays.
