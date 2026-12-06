@@ -370,6 +370,7 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
             Some(include_str!("fixtures/project-relations.json")),
         ),
         (graphql::DOCUMENT, None),
+        (graphql::ADDRESSED, None),
         (
             graphql::DOCUMENTS,
             Some(include_str!("fixtures/documents.json")),
@@ -841,6 +842,31 @@ async fn every_variables_object_this_source_sends_conforms_to_the_pinned_schema(
         StatusCategory::Cancelled,
     ];
     source.health().await.unwrap();
+    // The public-copy screen's lookup, of every address it reads, from a source of a team, of
+    // every team and scoped to one project: each spelling of its three filters.
+    let addressed = [
+        onetaskgraph_plugin_api::Address::Location("https://linear.app/acme/issue/ENG-1".into()),
+        onetaskgraph_plugin_api::Address::Location(
+            "https://linear.app/acme/project/roadmap-0123456789ab".into(),
+        ),
+        onetaskgraph_plugin_api::Address::Location(
+            "https://linear.app/acme/document/design-ba9876543210".into(),
+        ),
+        onetaskgraph_plugin_api::Address::Native("I".into()),
+    ];
+    let scoped = onetaskgraph_linear::Plugin
+        .build(
+            &SourceName::new("work").unwrap(),
+            &serde_json::json!({"endpoint":endpoint,"team":"ENG","project":"P"}),
+            &Secrets(Some("fixture-key".into())),
+        )
+        .unwrap();
+    for asked in [&source, &self::source(&endpoint), &scoped] {
+        assert_eq!(
+            asked.addressed_records(&addressed).await.unwrap(),
+            Vec::new()
+        );
+    }
     source.get_task(&"I".into()).await.unwrap();
     source.get_project(&"P".into()).await.unwrap();
     source.get_document(&"D".into()).await.unwrap();
@@ -8114,4 +8140,75 @@ fn every_mutation_root_sent_is_classified_and_creates_content_agrees() {
         assert_eq!(creates_content(&document), creates, "{root}");
         assert!(!creates_content(&document.replacen("mutation", "query", 1)));
     }
+}
+
+/// The public-copy screen's lookup reads an issue's identifier out of either spelling of its
+/// URL — the API's, and the app's with the title slug after it — a project's and a document's
+/// slug id out of theirs, and a native id as any kind's backend `id`; it sends nothing for a
+/// candidate that is none of those, nor for an issue of another team; and it answers each node
+/// with its id, its URL and the `onetaskgraph.copies` links its slot holds.
+#[tokio::test]
+async fn the_addressed_records_lookup_asks_one_request_for_exactly_what_its_candidates_name() {
+    use onetaskgraph_plugin_api::{Address, MetadataRecord};
+    let (endpoint, wire) = response_server(vec![serde_json::json!({
+        "issues": {"nodes": [{"id": "I-1", "url": "https://linear.app/acme/issue/ENG-1",
+            "description": "Body.\n\n+++ onetaskgraph metadata\n\n`{\"onetaskgraph.copies\":{\"public\":\"T\"}}`\n\n+++"}]},
+        "projects": {"nodes": [{"id": "P-1", "url": "https://linear.app/acme/project/roadmap-0123456789ab", "content": null}]},
+        "documents": {"nodes": []},
+    })]);
+    let source = writable_source(&endpoint);
+    let unasked = [
+        Address::Location("https://github.com/acme/work/issues/1".into()),
+        Address::Location("/home/acme/notes/tasks/t.md".into()),
+        Address::Location("https://example.com/linear.app/acme/issue/ENG-9".into()),
+        // Another team's issue: this source holds none of them.
+        Address::Location("https://linear.app/acme/issue/OPS-3".into()),
+    ];
+    assert_eq!(
+        source.addressed_records(&unasked).await.unwrap(),
+        Vec::new()
+    );
+    assert!(wire.try_recv().is_err(), "nothing was sent for {unasked:?}");
+    let answered = source
+        .addressed_records(&[
+            Address::Location("https://linear.app/acme/issue/ENG-1/the-title-slug".into()),
+            Address::Location("https://linear.app/acme/issue/ENG-2".into()),
+            Address::Location(
+                "https://linear.app/acme/project/roadmap-0123456789ab/overview".into(),
+            ),
+            Address::Location("https://linear.app/acme/document/design-ba9876543210".into()),
+            Address::Native("D-1".into()),
+        ])
+        .await
+        .unwrap();
+    let request: serde_json::Value = {
+        let raw = wire.recv().unwrap();
+        serde_json::from_str(&raw[raw.find("\r\n\r\n").unwrap() + 4..]).unwrap()
+    };
+    assert!(wire.try_recv().is_err(), "one request");
+    let variables = &request["variables"];
+    assert_eq!(
+        variables["issues"]["and"][0]["id"]["in"],
+        serde_json::json!(["D-1", "ENG-1", "ENG-2"])
+    );
+    assert_eq!(
+        variables["projects"]["and"][0]["or"],
+        serde_json::json!([{"slugId": {"in": ["0123456789ab"]}}, {"id": {"in": ["D-1"]}}])
+    );
+    assert_eq!(
+        variables["documents"]["and"][0]["or"],
+        serde_json::json!([{"slugId": {"in": ["ba9876543210"]}}, {"id": {"in": ["D-1"]}}])
+    );
+    assert_eq!(answered.len(), 2, "{answered:?}");
+    assert_eq!(answered[0].kind, MetadataRecord::Task);
+    assert_eq!(answered[0].id, NativeId::from("I-1"));
+    assert_eq!(
+        answered[0].locations,
+        vec![Location::Url("https://linear.app/acme/issue/ENG-1".into())]
+    );
+    assert_eq!(
+        answered[0].metadata[MetadataKey::COPIES_KEY],
+        serde_json::json!({"public": "T"})
+    );
+    assert_eq!(answered[1].kind, MetadataRecord::Project);
 }

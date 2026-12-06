@@ -476,11 +476,20 @@ struct Common {
 /// The folder **is** the discriminator, for tasks, projects and documents alike; see this
 /// crate's `docs/local-md.md` for why that was chosen over a metadata marker and over a
 /// distinct file extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Task,
     Project,
     Document,
+}
+
+/// Whether `id` names a record inside its kind's folder: not empty, not absolute and with no
+/// `..` segment, so looking it up can never reach outside this source's root.
+fn confined_id(id: &str) -> bool {
+    !id.is_empty()
+        && Path::new(id)
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
 }
 
 fn held_as(record: onetaskgraph_plugin_api::MetadataRecord, id: &NativeId) -> hold::HeldRecord {
@@ -1433,6 +1442,92 @@ impl TaskSource for LocalMdSource {
     /// means for it.
     async fn visibility(&self, _target: &WriteTarget<'_>) -> Result<Visibility, SourceError> {
         Ok(Visibility::Private)
+    }
+    /// The records `candidates` name, each read from its own file and no other: a path naming a
+    /// record file under this folder's `tasks/`, `projects/` or `documents/`, and a native id,
+    /// looked up in each of the three. Any other candidate — a URL, a path elsewhere, an id that
+    /// would leave the folder — reads nothing, so a public copy naming no file here never opens
+    /// one, however many records the folder holds or however malformed another file is.
+    async fn addressed_records(
+        &self,
+        candidates: &[onetaskgraph_plugin_api::Address],
+    ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
+        use onetaskgraph_plugin_api::{Address, AddressedRecord, MetadataRecord};
+        let kinds = [
+            (Kind::Task, MetadataRecord::Task),
+            (Kind::Project, MetadataRecord::Project),
+            (Kind::Document, MetadataRecord::Document),
+        ];
+        let mut named: BTreeSet<(Kind, String)> = BTreeSet::new();
+        for candidate in candidates {
+            match candidate {
+                Address::Native(id) if confined_id(&id.0) => {
+                    named.extend(kinds.iter().map(|(kind, _)| (*kind, id.0.clone())));
+                }
+                Address::Native(_) => {}
+                Address::Location(path) => {
+                    let path = Path::new(path);
+                    if path.extension().and_then(|extension| extension.to_str()) != Some("md") {
+                        continue;
+                    }
+                    for (kind, _) in &kinds {
+                        if let Some(id) = path
+                            .strip_prefix(self.directory(*kind)?)
+                            .ok()
+                            .and_then(|relative| {
+                                relative.with_extension("").to_str().map(str::to_owned)
+                            })
+                            .map(|id| id.replace('\\', "/"))
+                            .filter(|id| confined_id(id))
+                        {
+                            named.insert((*kind, id));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        for (kind, id) in named {
+            let id = NativeId(id);
+            let record = match kind {
+                Kind::Task => self.find(WorkKind::Task, &id)?.map(task).map(|task| {
+                    AddressedRecord::reported(
+                        MetadataRecord::Task,
+                        task.id,
+                        task.location.as_ref(),
+                        task.url.as_deref(),
+                        &task.metadata,
+                    )
+                }),
+                Kind::Project => self
+                    .find(WorkKind::Project, &id)?
+                    .map(project)
+                    .map(|project| {
+                        AddressedRecord::reported(
+                            MetadataRecord::Project,
+                            project.id,
+                            project.location.as_ref(),
+                            project.url.as_deref(),
+                            &project.metadata,
+                        )
+                    }),
+                Kind::Document => self
+                    .locate(Kind::Document, &id)?
+                    .map(|path| self.parse_document(&path))
+                    .transpose()?
+                    .map(|document| {
+                        AddressedRecord::reported(
+                            MetadataRecord::Document,
+                            document.id,
+                            document.location.as_ref(),
+                            document.url.as_deref(),
+                            &document.metadata,
+                        )
+                    }),
+            };
+            found.extend(record);
+        }
+        Ok(found)
     }
     async fn get_task(&self, id: &NativeId) -> Result<Option<Task>, SourceError> {
         Ok(self.find(WorkKind::Task, id)?.map(task))
