@@ -4,8 +4,9 @@
 //!
 //! The private source is real `in-memory` work behind a wrapper that forwards every method it
 //! declares and nothing else, so `addressed_records` is the trait's default; the wrapper counts
-//! the task listings it is asked for, and can answer one whose cursor never moves — a fault at
-//! the plugin boundary no real source produces on cue. Beside it, the same source given an
+//! the task listings it is asked for, and can answer one whose cursor never moves, or a page of
+//! one kind holding more rows than it was asked for — faults at the plugin boundary no real
+//! source produces on cue. Beside it, the same source given an
 //! `addressed_records` of its own and put behind a local cache shows the cache forwards the
 //! screen's lookup to that override on every copy rather than answering it by the default.
 
@@ -72,12 +73,30 @@ impl WritePolicy for Passing {
     }
 }
 
-/// A source without an `addressed_records` of its own, counting its task listings, and — when
-/// `cycling` — answering every one with a next page at the same cursor.
+/// The fault a listing of [`Unaddressed`] answers with, if any.
+#[derive(Clone, Copy, PartialEq)]
+enum Fault {
+    None,
+    /// Every task listing names a next page at the same cursor.
+    Cycling,
+    /// Every listing of this kind holds one row more than it was asked for.
+    Overfull(MetadataRecord),
+}
+
+/// A source without an `addressed_records` of its own, counting its task listings and answering
+/// them with `fault`.
 struct Unaddressed {
     inner: Box<dyn TaskSource>,
-    cycling: bool,
+    fault: Fault,
     listed: Arc<AtomicU32>,
+}
+
+/// `page` holding one row more than `asked` asked for — its first row again — when `overfull`.
+fn overfilled<T: Clone>(mut page: Page<T>, asked: &PageRequest, overfull: bool) -> Page<T> {
+    if overfull && let Some(first) = page.items.first().cloned() {
+        page.items = vec![first; asked.limit as usize + 1];
+    }
+    page
 }
 
 #[async_trait::async_trait]
@@ -112,8 +131,13 @@ impl TaskSource for Unaddressed {
         page: &PageRequest,
     ) -> Result<Page<Task>, SourceError> {
         self.listed.fetch_add(1, Ordering::Relaxed);
-        if !self.cycling {
-            return self.inner.query_tasks(query, page).await;
+        if self.fault != Fault::Cycling {
+            let read = self.inner.query_tasks(query, page).await?;
+            return Ok(overfilled(
+                read,
+                page,
+                self.fault == Fault::Overfull(MetadataRecord::Task),
+            ));
         }
         let first = PageRequest {
             cursor: None,
@@ -129,7 +153,12 @@ impl TaskSource for Unaddressed {
         query: &ProjectQuery,
         page: &PageRequest,
     ) -> Result<Page<Project>, SourceError> {
-        self.inner.query_projects(query, page).await
+        let read = self.inner.query_projects(query, page).await?;
+        Ok(overfilled(
+            read,
+            page,
+            self.fault == Fault::Overfull(MetadataRecord::Project),
+        ))
     }
 
     async fn query_documents(
@@ -137,7 +166,12 @@ impl TaskSource for Unaddressed {
         query: &DocumentQuery,
         page: &PageRequest,
     ) -> Result<Page<Document>, SourceError> {
-        self.inner.query_documents(query, page).await
+        let read = self.inner.query_documents(query, page).await?;
+        Ok(overfilled(
+            read,
+            page,
+            self.fault == Fault::Overfull(MetadataRecord::Document),
+        ))
     }
 
     async fn labels(&self, page: &PageRequest) -> Result<Page<Label>, SourceError> {
@@ -175,7 +209,7 @@ fn task(id: &str, content: &str, extra: Value) -> Value {
 /// The private `drafts`, holding `D-1` linking the vault's `V-1` and `D-2` linking an address
 /// the vault holds nothing at; the private `vault`, without an `addressed_records` of its own;
 /// and the public `into`.
-fn engine(cycling: bool) -> (Engine, Arc<AtomicU32>) {
+fn engine(fault: Fault) -> (Engine, Arc<AtomicU32>) {
     let drafts = built(
         "drafts",
         &json!({"tasks": [
@@ -186,12 +220,17 @@ fn engine(cycling: bool) -> (Engine, Arc<AtomicU32>) {
     let vault = built(
         "vault",
         &json!({"tasks": [task("V-1", "Private.",
-                               json!({"location": {"url": "https://vault.example/V-1"}}))]}),
+                               json!({"location": {"url": "https://vault.example/V-1"}}))],
+                "projects": [{"id": "VP-1", "title": "Vault project", "content": "Private.",
+                              "status": {"category": "todo", "name": "Todo"}, "labels": []}],
+                "documents": [{"id": "VD-1", "title": "Vault document", "content": "Private.",
+                               "labels": []}],
+                "capabilities": {"documents": "native"}}),
     );
     let listed = Arc::new(AtomicU32::new(0));
     let vault = Unaddressed {
         inner: vault,
-        cycling,
+        fault,
         listed: Arc::clone(&listed),
     };
     let into = built("into", &json!({}));
@@ -252,7 +291,7 @@ async fn landed(engine: &Engine, item: &str) -> String {
 
 #[tokio::test]
 async fn a_source_without_an_override_is_screened_by_listing_it() {
-    let (engine, listed) = engine(false);
+    let (engine, listed) = engine(Fault::None);
 
     let content = landed(&engine, "drafts:D-1").await;
     assert_eq!(
@@ -275,7 +314,7 @@ async fn a_source_without_an_override_is_screened_by_listing_it() {
 
 #[tokio::test]
 async fn a_listing_that_repeats_its_cursor_refuses_the_copy_and_writes_nothing() {
-    let (engine, _) = engine(true);
+    let (engine, _) = engine(Fault::Cycling);
     let error = engine
         .copy(&copy("drafts:D-1"))
         .await
@@ -306,6 +345,25 @@ async fn a_listing_that_repeats_its_cursor_refuses_the_copy_and_writes_nothing()
         held.items.is_empty(),
         "nothing was written to the public source"
     );
+}
+
+#[tokio::test]
+async fn a_listing_page_holding_more_than_it_was_asked_for_refuses_the_copy() {
+    for kind in [
+        MetadataRecord::Task,
+        MetadataRecord::Project,
+        MetadataRecord::Document,
+    ] {
+        let (engine, _) = engine(Fault::Overfull(kind));
+        let error = engine
+            .copy(&copy("drafts:D-1"))
+            .await
+            .expect_err("a page past its limit refuses the copy");
+        assert!(
+            error.to_string().contains("rows for a page of at most"),
+            "{kind:?}: the refusal says why: {error}"
+        );
+    }
 }
 
 /// [`Unaddressed`] with an `addressed_records` of its own, counting each time it is asked and
@@ -432,7 +490,7 @@ async fn a_cached_private_source_is_asked_through_its_own_override_on_every_copy
     let vault = Addressing {
         inner: Unaddressed {
             inner: vault,
-            cycling: false,
+            fault: Fault::None,
             listed: Arc::clone(&listed),
         },
         asked: Arc::clone(&asked),
