@@ -842,11 +842,23 @@ fn drive(
         "each task once, under the project the first attempt made"
     );
     let crane = format!("{title} crane");
-    let issues = stamped(runtime, key, team_id, stamp)
-        .unwrap_or_else(|problem| panic!("{problem}"))
-        .into_iter()
-        .filter(|(kind, _, name)| *kind == "issue" && name.starts_with(&crane))
-        .count();
+    // Linear's title-filtered listing can lag the issues its project listing above already
+    // answers — one run read none of the two — so it is read until it lists them, as the
+    // trashed-project wait below is; a third issue still fails it at once.
+    let mut issues = 0;
+    for attempt in 0..READS {
+        issues = stamped(runtime, key, team_id, stamp)
+            .unwrap_or_else(|problem| panic!("{problem}"))
+            .into_iter()
+            .filter(|(kind, _, name)| *kind == "issue" && name.starts_with(&crane))
+            .count();
+        if issues >= 2 {
+            break;
+        }
+        if attempt + 1 < READS {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
     assert_eq!(issues, 2, "each task is in the team once");
 
     // (d) A copy whose undo took back the project it created: the id its key derives is now one
