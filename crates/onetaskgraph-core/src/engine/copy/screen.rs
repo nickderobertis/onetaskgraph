@@ -310,6 +310,7 @@ impl Engine {
         let assets = carried_assets(source, &id, &item).await?;
         let edges = forward_edges(source, &id.native, item.level()).await?;
         Ok(Planned {
+            attestations: Vec::new(),
             status_policy: StatusPolicy::Source,
             writes: CopyWrites::default(),
             source: id,

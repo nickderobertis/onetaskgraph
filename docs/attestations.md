@@ -74,3 +74,27 @@ nothing, so it is refused as `no-status-left`, exiting non-zero and naming `--no
 standard error, rather than being read as no filter.
 
 <!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
+
+## Attestations across copies
+
+Copy validates each source record against the actual source authored inputs before transferring
+it. It preserves kind, attester, timestamp, bar, note and exclusions, and computes the destination
+content digest using the existing attestation digest and dependency lineage rules. The record
+format and digest algorithm are unchanged. Invalid source records are carried unchanged and cannot
+acquire clearance through copying; if destination formatting would accidentally validate a stale record, it is
+omitted instead. Malformed records stay malformed; only JSON objects are eligible for re-keying.
+A check against a different bar still refuses clearance.
+
+The store's Markdown comparison in `engine/stored.rs` accepts equivalent bullet markers,
+emphasis spelling, table delimiter formatting, escaped prose, self-labelled autolinks and prose
+layout whitespace. Markdown structure remains significant: heading levels and text, list nesting
+and item order, table cells and alignment, link destinations, code and substantive prose must
+match. Unknown or ambiguous rewrites fail closed. The binary journeys in the Linear suite's
+`stored_digest.rs` reconcile this boundary against the measured Linear Markdown fixtures and
+against meaningful edits. In particular, Linear's measured lazy ordered-item rewrite changes
+list structure and is refused; URL decoding cannot erase a reserved path separator such as `%2F`.
+
+On re-copy, a valid destination-only attestation, including design approval, also survives when its
+approved body is formatting-equivalent to the incoming body and all other authored inputs match. Title, template
+answers digest, caller metadata except explicit exclusions, repositories and dependency lineage
+remain significant. Copy never refreshes a void approval or waives stored-content divergence.
