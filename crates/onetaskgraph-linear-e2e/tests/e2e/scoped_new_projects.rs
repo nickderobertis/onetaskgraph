@@ -27,6 +27,8 @@ const OTHER: &str = "LP-OTHER";
 const BATCH: &str = "Follow-up batch";
 /// The follow-up board's counterpart of the plan's project, for the journeys that set one up.
 const BOARD_HOME: &str = "Follow-ups on the board";
+/// The title of the plan's document filed under its project.
+const BRIEF: &str = "The batch's brief";
 /// The routed follow-ups' titles.
 const ROUTED: [&str; 2] = ["Retire the old queue", "Document the new queue"];
 
@@ -39,6 +41,8 @@ enum Linear {
     ScopedReuse,
     /// `project` set and `new_projects: create`.
     ScopedCreate,
+    /// `project` set, `new_projects` omitted, and the store's cache on in front of it.
+    ScopedCached,
     /// No `project`, `new_projects` omitted.
     Wide,
     /// No `project` and `new_projects: create`.
@@ -49,6 +53,7 @@ impl Linear {
     fn extra(self) -> Value {
         match self {
             Self::Scoped => json!({"project": SCOPE}),
+            Self::ScopedCached => json!({"project": SCOPE}),
             Self::ScopedReuse => json!({"project": SCOPE, "new_projects": "reuse"}),
             Self::ScopedCreate => json!({"project": SCOPE, "new_projects": "create"}),
             Self::Wide => json!({}),
@@ -77,7 +82,15 @@ impl Journey {
                     issue("I-OTHER", "Todo", json!({"project": OTHER})),
                 ],
                 vec![project(SCOPE), project(OTHER)],
-                Vec::new(),
+                vec![
+                    linear_document("D-SCOPE", SCOPE, "Kept in the scope."),
+                    // Stored in a spelling `sources migrate` rewrites.
+                    linear_document(
+                        "D-OTHER",
+                        OTHER,
+                        "Kept elsewhere.\n\n<!-- onetaskgraph.metadata `{\"caller.k\": \"v\"}` -->",
+                    ),
+                ],
             ),
         );
         let link = if home {
@@ -89,6 +102,14 @@ impl Journey {
             (
                 "projects/goal.md".to_owned(),
                 format!("---\ntitle: {BATCH}\nstatus: todo{link}\n---\nThis batch's work.\n"),
+            ),
+            (
+                "documents/notes.md".to_owned(),
+                "---\ntitle: Loose notes\n---\nIn no project.\n".to_owned(),
+            ),
+            (
+                "documents/brief.md".to_owned(),
+                format!("---\ntitle: {BRIEF}\nproject: goal\n---\nThe batch's brief.\n"),
             ),
             (
                 "tasks/loose.md".to_owned(),
@@ -121,10 +142,14 @@ impl Journey {
         for (key, value) in linear.extra().as_object().expect("an object") {
             linear_config[key] = value.clone();
         }
+        let mut linear_source = json!({"plugin": "linear", "config": linear_config});
+        if matches!(linear, Linear::ScopedCached) {
+            linear_source["cache"] = json!({"enabled": true, "dir": sandbox.subdirectory("cache")});
+        }
         let mut board = markdown(&board);
         board["routes"] = json!([{"repositories": ["github.com/widgetco/*"], "to": "linear"}]);
         sandbox.project_document(&document(&json!({
-            "linear": {"plugin": "linear", "config": linear_config},
+            "linear": linear_source,
             "plan": markdown(&plan),
             "board": board,
         })));
@@ -171,7 +196,6 @@ impl Journey {
             .collect()
     }
 
-    /// Every project the Linear source lists titled `title`.
     fn projects_titled(&self, title: &str) -> Vec<Value> {
         projects_titled(&self.sandbox, "linear", title)
     }
@@ -194,12 +218,17 @@ impl Journey {
     }
 }
 
+/// One Linear document filed under `project`, its stored description `long_form`.
+fn linear_document(id: &str, project: &str, long_form: &str) -> Value {
+    json!({"id": id, "title": format!("Document {id}"), "content": "", "labels": [],
+           "project": project, "_linear_description": long_form})
+}
+
 fn project(id: &str) -> Value {
     json!({"id": id, "title": format!("Project {id}"), "content": format!("About {id}."),
            "status": {"category": "in-progress", "name": "Doing"}, "labels": []})
 }
 
-/// A folder of Markdown holding `files`.
 fn folder(sandbox: &Sandbox, name: &str, files: &[(String, String)]) -> PathBuf {
     let root = sandbox.subdirectory(name);
     for kind in ["tasks", "projects", "documents"] {
@@ -229,7 +258,6 @@ fn markdown(root: &std::path::Path) -> Value {
     json!({"plugin": "local-md", "config": {"root": root, "status_mapping": words}})
 }
 
-/// Every mutation in `served`, as its GraphQL document.
 fn mutations(served: &[(String, Value)]) -> Vec<&str> {
     served
         .iter()
@@ -346,6 +374,87 @@ fn a_scoped_source_reuses_its_project_when_the_batch_already_has_a_home_on_the_b
     for linear in [Linear::Scoped, Linear::ScopedReuse] {
         routed_into_the_scope(linear, true);
     }
+}
+
+#[test]
+fn a_scoped_source_behind_the_cache_still_reuses_its_project_for_routed_follow_ups() {
+    for home in [false, true] {
+        routed_into_the_scope(Linear::ScopedCached, home);
+    }
+}
+
+#[test]
+fn a_scoped_source_under_reuse_keeps_documents_and_migration_to_its_project() {
+    for linear in [Linear::Scoped, Linear::ScopedReuse] {
+        let journey = Journey::new(linear, false);
+        assert_eq!(journey.listed("document"), ["D-SCOPE"], "{linear:?}");
+        let (output, _) = journey.run(&["--json", "document", "show", "linear:D-OTHER"]);
+        assert_ne!(
+            output.status.code(),
+            Some(0),
+            "{linear:?}: {}",
+            stdout(&output)
+        );
+        let (dry, _) = journey.ok(&["--json", "sources", "migrate", "linear", "--dry-run"]);
+        assert!(!dry.to_string().contains("D-OTHER"), "{linear:?}: {dry:#}");
+    }
+}
+
+#[test]
+fn a_scoped_source_under_create_reads_writes_and_migrates_documents_across_the_team() {
+    let journey = Journey::new(Linear::ScopedCreate, false);
+    let mut listed = journey.listed("document");
+    listed.sort();
+    assert_eq!(listed, ["D-OTHER", "D-SCOPE"]);
+    let (shown, _) = journey.ok(&["--json", "document", "show", "linear:D-OTHER"]);
+    assert_eq!(
+        shown["items"][0]["item"]["content"], "Kept elsewhere.",
+        "{shown:#}"
+    );
+    let (dry, served) = journey.ok(&["--json", "sources", "migrate", "linear", "--dry-run"]);
+    assert!(mutations(&served).is_empty(), "{served:#?}");
+    assert!(
+        dry["rewritten"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["id"] == "linear:D-OTHER")),
+        "migration reaches a document outside `project`: {dry:#}"
+    );
+
+    // A document written with no project lands in `project`.
+    let (report, _) = journey.ok(&["--json", "document", "copy", "plan:notes", "--to", "linear"]);
+    let notes = outcome(&report, "plan:notes")["destination"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("linear:"))
+        .unwrap_or_else(|| panic!("in Linear: {report:#}"))
+        .to_owned();
+    assert_eq!(
+        journey.workspace.document_project(&notes).as_deref(),
+        Some(SCOPE)
+    );
+
+    // One filed under the plan's project lands under the project the copy creates in the team.
+    let (report, _) = journey.ok(&[
+        "--json",
+        "project",
+        "copy",
+        "plan:goal",
+        "--documents",
+        "--to",
+        "linear",
+    ]);
+    let made = journey.projects_titled(BATCH);
+    assert_eq!(made.len(), 1, "{made:#?}");
+    let made = made[0]["id"].as_str().expect("an id");
+    let brief = outcome(&report, "plan:brief")["destination"]
+        .as_str()
+        .and_then(|id| id.strip_prefix("linear:"))
+        .unwrap_or_else(|| panic!("in Linear: {report:#}"))
+        .to_owned();
+    assert_eq!(
+        journey.workspace.document_project(&brief).as_deref(),
+        Some(made.strip_prefix("linear:").unwrap_or(made)),
+        "{report:#}"
+    );
 }
 
 #[test]
