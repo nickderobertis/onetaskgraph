@@ -4248,9 +4248,14 @@ fn a_document_copies_into_a_linear_workspace_and_the_next_invocation_reads_it_al
     // the in-process one does, and the credential has to cross that pipe for it to.
     for boundary in SOURCE_BOUNDARIES {
         let sandbox = Sandbox::new();
+        // A standalone document copy preserves its project. That project must already
+        // exist at the destination for Linear's team-scoped listing to reach the copy.
+        let mut destination = crate::fixtures::dataset();
+        destination["documents"] = json!([]);
+        let (destination, _) = crate::fixtures::linear_workspace(&sandbox, destination);
         sandbox.project_document(&document(&json!({
             SOURCE: linear_at(boundary, linear_block(&sandbox)),
-            NOTES: linear_at(boundary, linear_empty_workspace(&sandbox)),
+            NOTES: linear_at(boundary, destination),
         })));
 
         let listing = ok(&sandbox, &["document", "list", "--source", SOURCE]);
