@@ -41,6 +41,7 @@ async fn bridge_child() {
         )
         .unwrap();
     assert!(source.health().await.unwrap().reachable);
+    quota::paused(1800).unwrap();
     quota::phase(Phase::Schema).unwrap();
     let outcome = source.health().await;
     assert!(
@@ -156,6 +157,10 @@ fn bridge_persists_the_real_sources_prices_and_failure_cleanup() {
             case != "refusal",
             "{}",
             String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(
+            std::fs::read_to_string(directory.path().join("main.paused")).unwrap(),
+            "quota pause of 1800 seconds"
         );
         let text = std::fs::read_to_string(directory.path().join("main.json")).unwrap();
         let record: SessionRecord = serde_json::from_str(&text).unwrap();
