@@ -143,6 +143,17 @@ pub trait TaskSource: Send + Sync {
     /// What this source applies itself. Read once per query by the engine.
     fn capabilities(&self) -> Capabilities;
 
+    /// Whether a project written to this source with no target becomes a new project this
+    /// source holds and reads back.
+    ///
+    /// A source answering `false` while declaring native projects files every task written
+    /// with no project under a project of its own, so a routed copy writes no project to it:
+    /// a task with no counterpart project already here is written with no project, and the
+    /// source places it. Defaulted to whether the source has projects at all.
+    fn creates_projects(&self) -> bool {
+        self.capabilities().projects.is_native()
+    }
+
     /// How `a`, a [`Task::version`] this source gave one of its tasks, stands to `b`, another
     /// it gave the same task: `Greater` when `a` is the later, `Less` when it is the earlier,
     /// `Equal` when nothing the token covers changed between them, and `None` when the two

@@ -463,9 +463,18 @@
 //! fails a whole aliased query, and an `id:{in:…}` filter is a filtered read, so none of them
 //! can stand in for it.
 //!
-//! ## Ruling: `project` scopes a source to one project
+//! ## Ruling: `project` scopes a source to one project, unless `new_projects` is `create`
 //!
-//! With `project` set, every issue read carries `project:{id:{eq:…}}` beside the team, a
+//! `new_projects` says what a write needing a new project does: `reuse`, the default beside a
+//! `project`, keeps the scope below; `create`, the default without one, creates new projects in
+//! the team. Under `create` a `project` is only where a task or a document written with no
+//! project is filed: reads span the team, as with no `project`, so what the source creates reads
+//! back through it, and a write naming another project of the team is accepted. `reuse` with no
+//! `project` has nothing to reuse and is refused when the configuration is read.
+//! [`TaskSource::creates_projects`] answers `false` exactly under `reuse`, so a routed copy
+//! writes no project to such a source and files each task it routes there in the scope.
+//!
+//! Under `reuse`, every issue read carries `project:{id:{eq:…}}` beside the team, a
 //! project read carries `id:{eq:…}` and a document read the same project, and a read by id
 //! of anything filed elsewhere answers as no such item — so a content, a metadata or a comment
 //! write to it, each of which reads the item first, is answered the same way.
@@ -1226,13 +1235,30 @@ pub struct LinearConfig {
     /// every status write. Two categories mapped to one name of one kind are refused when this
     /// configuration is read.
     status_mapping: StatusMapping,
-    /// The id of one Linear project of the configured team, scoping this source to it.
+    /// The id of one Linear project of the configured team: where a task or a document
+    /// written with no project is filed, and — under `new_projects: reuse`, its default — the
+    /// one project this source reads and writes.
     ///
-    /// When set, every task read is narrowed to that project's issues, project and document
-    /// reads return only that project and its documents, a task or a document written with
-    /// no project is placed in it, and one naming another project is refused. Absent, the
-    /// source reads and writes team-wide.
+    /// Under `reuse`, every task read is narrowed to that project's issues, project and
+    /// document reads return only that project and its documents, and a write naming another
+    /// project is refused. Under `new_projects: create` it is only where an item written with
+    /// no project is filed. Absent, the source reads and writes team-wide.
     project: Option<ProjectScope>,
+    /// What a write needing a new project does: `reuse` or `create`.
+    ///
+    /// - Absent: `reuse` when `project` is set, and `create` when it is not.
+    /// - `reuse` needs `project`. Reads are narrowed to `project`; every project write, a new
+    ///   one or one naming another project, is refused; a task or a document written with no
+    ///   project is filed in `project`; and a routed copy writes no project here, so each task
+    ///   it routes here with no counterpart project already here is filed in `project`.
+    ///   Configured with no `project`, it is refused when the configuration is read, before
+    ///   any request.
+    /// - `create` with `project`: new projects are created in the configured team, a task or a
+    ///   document written with no project is still filed in `project`, a write naming another
+    ///   project of the team is accepted, and reads of tasks, projects and documents span the
+    ///   team, so what this source creates reads back through it.
+    /// - `create` with no `project`: the team-wide source.
+    new_projects: Option<NewProjects>,
     /// The link types this source mirrors as Linear's own `related` issue relation, each as
     /// `<type>: {"native": "related"}` — the one word a Linear source mirrors a link as. A type
     /// not named here is kept in the store's metadata alone.
@@ -1261,6 +1287,21 @@ pub struct LinearConfig {
     // list out, so both SDKs model an absent list as an empty one rather than as `null`.
     #[schemars(!skip_serializing_if)]
     metadata_fields: Vec<fields::MetadataFieldConfig>,
+}
+
+/// What a `linear` source does with a write needing a new project; see
+/// [`LinearConfig`]'s `new_projects`.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+#[schemars(rename = "LinearNewProjects")]
+pub enum NewProjects {
+    /// File every task written with no project in the configured `project`, and write no
+    /// project: reads are narrowed to `project`, and every project write is refused.
+    Reuse,
+    /// Create new projects in the configured team, and read the whole team.
+    Create,
 }
 
 /// The id of one Linear project, which a scoped source holds alone.
@@ -1355,6 +1396,7 @@ impl Default for LinearConfig {
             endpoint: Endpoint(DEFAULT_ENDPOINT.into()),
             status_mapping: StatusMapping::default(),
             project: None,
+            new_projects: None,
             link_types: std::collections::BTreeMap::new(),
             assignees: false,
             metadata_fields: Vec::new(),
@@ -1983,8 +2025,13 @@ struct LinearSource {
     name: SourceName,
     /// Which name each status category is, for a task and for a project.
     statuses: StatusMapping,
-    /// The one Linear project this source is scoped to, when it is.
-    project: Option<ProjectScope>,
+    /// The one Linear project this source is scoped to — every read narrowed to it and every
+    /// project write refused — when its `new_projects` is `reuse`.
+    scope: Option<ProjectScope>,
+    /// The Linear project a task or a document written with no project is filed in, when the
+    /// configuration names one: [`Self::scope`] under `reuse`, and under `create` the project
+    /// it names while reads span the team.
+    home: Option<ProjectScope>,
     /// What a status write resolves, once it has been read; see [`Vocabulary`].
     vocabulary: std::sync::Mutex<Option<std::sync::Arc<Vocabulary>>>,
     /// Whether the store's cache stands in front of this source — [`TaskSource::attach_cache`]
@@ -2104,6 +2151,20 @@ impl LinearSource {
             },
             other => other,
         })?;
+        let new_projects = match (config.new_projects, &config.project) {
+            (Some(NewProjects::Reuse), None) => {
+                return Err(SourceError::Config {
+                    message: format!(
+                        "source {name}: `new_projects: reuse` needs `project`, the Linear \
+                         project to reuse; next: set `project` to the id of the Linear project \
+                         to file new work in, or set `new_projects: create`"
+                    ),
+                });
+            }
+            (Some(chosen), _) => chosen,
+            (None, Some(_)) => NewProjects::Reuse,
+            (None, None) => NewProjects::Create,
+        };
         let metadata_fields = fields::MetadataField::resolve(config.metadata_fields, name)?;
         let key = secrets
             .get(&config.api_key_env.0)
@@ -2119,7 +2180,10 @@ impl LinearSource {
             team: config.team,
             name: name.clone(),
             statuses: config.status_mapping,
-            project: config.project,
+            scope: (new_projects == NewProjects::Reuse)
+                .then(|| config.project.clone())
+                .flatten(),
+            home: config.project,
             vocabulary: std::sync::Mutex::new(None),
             attached: std::sync::atomic::AtomicBool::new(false),
             edges_versions: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -3054,7 +3118,7 @@ impl LinearSource {
         if let Some(team) = &self.team {
             parts.push(json!({"team": {"key": {"eqIgnoreCase": team.0}}}));
         }
-        if let Some(project) = &self.project {
+        if let Some(project) = &self.scope {
             parts.push(json!({"project": {"id": {"eq": project.0}}}));
         }
         parts
@@ -3156,7 +3220,7 @@ impl LinearSource {
         if let Some(team) = &self.team {
             parts.push(json!({"accessibleTeams": {"some": {"key": {"eqIgnoreCase": team.0}}}}));
         }
-        if let Some(project) = &self.project {
+        if let Some(project) = &self.scope {
             parts.push(json!({"id": {"eq": project.0}}));
         }
         parts
@@ -3183,7 +3247,7 @@ impl LinearSource {
     /// hanging off its team or off a project that team reaches — a document hangs off either.
     fn addressed_documents(&self, slugs: &[String], ids: &[String]) -> Value {
         let mut parts = vec![json!({"or": [{"slugId": {"in": slugs}}, {"id": {"in": ids}}]})];
-        if let Some(project) = &self.project {
+        if let Some(project) = &self.scope {
             parts.push(json!({"project": {"id": {"eq": project.0}}}));
         } else if let Some(team) = &self.team {
             let key = json!({"key": {"eqIgnoreCase": team.0}});
@@ -3198,20 +3262,23 @@ impl LinearSource {
     /// Whether an item filed under `project` is one this source holds: always, unless it is
     /// scoped to one project and this is not filed under it.
     fn in_scope(&self, project: Option<&NativeId>) -> bool {
-        self.project
+        self.scope
             .as_ref()
             .is_none_or(|scope| project.is_some_and(|project| project.0 == scope.0))
     }
 
     /// The project a task or a document written with `project` is filed under: that one, or
-    /// the scope when it names none — and a refusal naming both when it names another.
+    /// the configured `project` when it names none — and, under `new_projects: reuse`, a
+    /// refusal naming both when it names another.
     fn filed_in(
         &self,
         project: Option<&NativeId>,
         what: &str,
     ) -> Result<Option<String>, SourceError> {
-        match (&self.project, project) {
-            (None, project) => Ok(project.map(|id| id.0.clone())),
+        match (&self.scope, project) {
+            (None, project) => Ok(project
+                .map(|id| id.0.clone())
+                .or_else(|| self.home.as_ref().map(|home| home.0.clone()))),
             (Some(scope), None) => Ok(Some(scope.0.clone())),
             (Some(scope), Some(project)) if project.0 == scope.0 => Ok(Some(scope.0.clone())),
             (Some(scope), Some(project)) => Err(SourceError::Refused {
@@ -3229,7 +3296,7 @@ impl LinearSource {
     /// because a project it created would be one none of its reads could find. Asked before
     /// any request is sent.
     fn project_out_of_scope(&self, target: Option<&NativeId>) -> Option<SourceError> {
-        let scope = self.project.as_ref()?;
+        let scope = self.scope.as_ref()?;
         if target.is_some_and(|target| target.0 == scope.0) {
             return None;
         }
@@ -4732,6 +4799,11 @@ impl TaskSource for LinearSource {
             .get(&(root, direction, id.clone()))
             .cloned()
     }
+    /// `false` exactly when this source's `new_projects` is `reuse`: every task written with
+    /// no project is filed in the configured `project`, and no other project is written.
+    fn creates_projects(&self) -> bool {
+        self.scope.is_none()
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             projects: Support::Native,
@@ -5290,7 +5362,7 @@ impl TaskSource for LinearSource {
                 return Ok(Page::last(Vec::new()));
             }
             filter.insert("project".into(), json!({"id": {"eq": id.0}}));
-        } else if let Some(scope) = &self.project {
+        } else if let Some(scope) = &self.scope {
             filter.insert("project".into(), json!({"id": {"eq": scope.0}}));
         }
         let filter = Value::Object(filter);

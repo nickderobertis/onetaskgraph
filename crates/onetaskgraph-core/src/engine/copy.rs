@@ -3549,7 +3549,7 @@ impl Engine {
         let mut running = Running::default();
         let mut journal = Journal::default();
         let mut filed = self
-            .member_in(false, home, to, None, &mut running, &mut journal)
+            .member_in(true, home, to, None, &mut running, &mut journal)
             .await;
         if filed.is_ok() {
             let homes = std::mem::take(&mut running.homes);
@@ -4426,7 +4426,7 @@ impl Engine {
                         repositories: Vec::new(),
                     };
                     if let Some(member) = self
-                        .member_in(request.dry_run, home, &to, Some(&files), running, journal)
+                        .member_in(!request.dry_run, home, &to, Some(&files), running, journal)
                         .await?
                     {
                         filing.insert(to, member);
@@ -9097,6 +9097,10 @@ impl Engine {
     ///
     /// A routed item whose project's home landed in another source than it does is filed
     /// under that home's member project in its own source — see [`Engine::member_in`].
+    /// Where that source declares native projects and answers
+    /// [`TaskSource::creates_projects`] `false`, a routed task is
+    /// written no project there — neither a counterpart nor a member — and goes with none when
+    /// no counterpart of its project is already held there, so the source places it.
     async fn counterpart(
         &self,
         request: &CopyRequest,
@@ -9156,10 +9160,13 @@ impl Engine {
                     .await?
             }
             Some(home) => {
-                self.member_in(request.dry_run, &home, &item.to, None, running, journal)
+                self.member_in(!request.dry_run, &home, &item.to, None, running, journal)
                     .await?
             }
             None if self.withholds_project(&qualified, &item.to, running).await => None,
+            // A source that files every project-less task under a project of its own is written
+            // no counterpart: the task goes with no project, and the source places it.
+            None if routed_task && files_its_own(self.writable(&item.to)?.source()) => None,
             // A routed copy files a task under a counterpart of its project where it lands, made
             // there once: a source project's id means nothing to another source, and a board
             // cannot file anything under it.
@@ -9200,15 +9207,11 @@ impl Engine {
             repositories: repositories_of(&item.item).to_vec(),
         };
         let before = journal.entries.len();
+        // A source that files every project-less task under a project of its own is written no
+        // member: one it already holds is used, and otherwise the task is written with none.
+        let create = !request.dry_run && !files_its_own(self.writable(&item.to)?.source());
         let member = self
-            .member_in(
-                request.dry_run,
-                home,
-                &item.to,
-                Some(&filing),
-                running,
-                journal,
-            )
+            .member_in(create, home, &item.to, Some(&filing), running, journal)
             .await?;
         let created = journal.entries[before..].iter().any(|entry| {
             matches!(entry, Undo::Created { at, kind: Level::Project, .. } if at == &item.to)
@@ -9590,14 +9593,17 @@ impl Engine {
         Ok(None)
     }
 
-    /// The member project `home` names in `to`, creating it when it names none there.
+    /// The member project `home` names in `to`, creating it when it names none there and
+    /// `create` allows it.
     ///
     /// Found through the home's `onetaskgraph.members`, read once per command — or, when the
     /// home names none `to` still holds, as the project in `to` whose `onetaskgraph.member_of`
     /// names the home, which is recorded on the home rather than created beside. A member it
     /// names that `to` no longer holds is otherwise replaced rather than refused: the member
     /// exists only to file the home's routed tasks, and nothing a person wrote lives on it. A
-    /// dry run creates nothing, so a member it would create files its tasks under nothing.
+    /// dry run passes `create` as `false` and creates nothing, so a member it would create files
+    /// its tasks under nothing; so does a routed task bound for a source answering
+    /// [`TaskSource::creates_projects`] `false`, which is then placed by that source.
     ///
     /// A member it creates is as private as its home and `classification`, the tasks it is
     /// created to file, together — or as `classification` alone where the home is in a source
@@ -9607,7 +9613,7 @@ impl Engine {
     /// `onetaskgraph.member_of`.
     async fn member_in(
         &self,
-        dry_run: bool,
+        create: bool,
         home: &GlobalId,
         to: &SourceName,
         filing: Option<&MemberFiling>,
@@ -9671,7 +9677,7 @@ impl Engine {
             entry.changed = true;
             return Ok(Some(found));
         }
-        if dry_run {
+        if !create {
             return Ok(None);
         }
         let held = &running.homes[&key];
@@ -12041,6 +12047,13 @@ fn classification_of(item: &Item) -> Classification {
         Item::Project(project) => project.classification,
         Item::Document(document) => document.classification,
     }
+}
+
+/// Whether `source` files every task written to it with no project under a project of its own:
+/// it declares native projects and answers [`TaskSource::creates_projects`] `false`. A source
+/// with no projects answers `false` by default too, and is left to the routed copy as before.
+fn files_its_own(source: &dyn onetaskgraph_plugin_api::TaskSource) -> bool {
+    source.capabilities().projects.is_native() && !source.creates_projects()
 }
 
 fn repositories_of(item: &Item) -> &[Repository] {

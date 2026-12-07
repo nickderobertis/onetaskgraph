@@ -12232,10 +12232,22 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "default": {}
       },
       "project": {
-        "description": "The id of one Linear project of the configured team, scoping this source to it.\n\nWhen set, every task read is narrowed to that project's issues, project and document\nreads return only that project and its documents, a task or a document written with\nno project is placed in it, and one naming another project is refused. Absent, the\nsource reads and writes team-wide.",
+        "description": "The id of one Linear project of the configured team: where a task or a document\nwritten with no project is filed, and — under `new_projects: reuse`, its default — the\none project this source reads and writes.\n\nUnder `reuse`, every task read is narrowed to that project's issues, project and\ndocument reads return only that project and its documents, and a write naming another\nproject is refused. Under `new_projects: create` it is only where an item written with\nno project is filed. Absent, the source reads and writes team-wide.",
         "anyOf": [
           {
             "$ref": "#/$defs/LinearProjectId"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      },
+      "new_projects": {
+        "description": "What a write needing a new project does: `reuse` or `create`.\n\n- Absent: `reuse` when `project` is set, and `create` when it is not.\n- `reuse` needs `project`. Reads are narrowed to `project`; every project write, a new\n  one or one naming another project, is refused; a task or a document written with no\n  project is filed in `project`; and a routed copy writes no project here, so each task\n  it routes here with no counterpart project already here is filed in `project`.\n  Configured with no `project`, it is refused when the configuration is read, before\n  any request.\n- `create` with `project`: new projects are created in the configured team, a task or a\n  document written with no project is still filed in `project`, a write naming another\n  project of the team is accepted, and reads of tasks, projects and documents span the\n  team, so what this source creates reads back through it.\n- `create` with no `project`: the team-wide source.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/LinearNewProjects"
           },
           {
             "type": "null"
@@ -12397,6 +12409,21 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "The id of one Linear project, which a scoped source holds alone.",
         "type": "string",
         "minLength": 1
+      },
+      "LinearNewProjects": {
+        "description": "What a `linear` source does with a write needing a new project; see\n[`LinearConfig`]'s `new_projects`.",
+        "oneOf": [
+          {
+            "description": "File every task written with no project in the configured `project`, and write no\nproject: reads are narrowed to `project`, and every project write is refused.",
+            "type": "string",
+            "const": "reuse"
+          },
+          {
+            "description": "Create new projects in the configured team, and read the whole team.",
+            "type": "string",
+            "const": "create"
+          }
+        ]
       },
       "LinkTypeConfig": {
         "description": "One entry of a source's `link_types` configuration, as written.",
