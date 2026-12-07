@@ -1952,6 +1952,7 @@ enum AttestationOrigin {
 enum AttestationValidity {
     Valid,
     Stale,
+    Malformed,
 }
 
 #[derive(Clone)]
@@ -2002,9 +2003,9 @@ fn transfer_attestations(
             &attestation.record.excludes,
         );
         entries.remove(attestation.record.kind.as_str());
-        if attestation.state == AttestationValidity::Stale {
-            // Carry a stale source record verbatim, unless destination formatting would
-            // accidentally turn that old decision into clearance.
+        if attestation.state != AttestationValidity::Valid {
+            // Carry an ineligible source record verbatim, unless destination formatting
+            // would accidentally turn that old decision into clearance.
             if current != attestation.record.content_digest {
                 entries.insert(
                     attestation.record.kind.to_string(),
@@ -10959,7 +10960,9 @@ impl Engine {
                 origin,
                 state: AttestationValidity::Valid,
             };
-            if attestation.record.content_digest
+            if !attestation.value.is_object() {
+                attestation.state = AttestationValidity::Malformed;
+            } else if attestation.record.content_digest
                 != attestation.digest(attestation.content.as_deref())
             {
                 attestation.state = AttestationValidity::Stale;
@@ -13164,7 +13167,7 @@ fn follow_up_of(
             .iter()
             .filter(|attestation| {
                 attestation.origin != AttestationOrigin::Source
-                    || attestation.state == AttestationValidity::Stale
+                    || attestation.state != AttestationValidity::Valid
                     || eligible.contains_key(attestation.record.kind.as_str())
             })
             .cloned()

@@ -82,8 +82,8 @@ it. It preserves kind, attester, timestamp, bar, note and exclusions, and comput
 content digest using the existing attestation digest and dependency lineage rules. The record
 format and digest algorithm are unchanged. Invalid source records are carried unchanged and cannot
 acquire clearance through copying; if destination formatting would accidentally validate a stale record, it is
-omitted instead. Malformed records stay malformed. A check against a different bar still refuses
-clearance.
+omitted instead. Malformed records stay malformed; only JSON objects are eligible for re-keying.
+A check against a different bar still refuses clearance.
 
 The store's Markdown comparison in `engine/stored.rs` accepts equivalent bullet markers,
 emphasis spelling, table delimiter formatting, escaped prose, self-labelled autolinks and prose

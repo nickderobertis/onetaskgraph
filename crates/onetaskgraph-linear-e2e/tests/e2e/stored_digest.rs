@@ -1832,3 +1832,136 @@ fn destination_only_project_approval_does_not_clear_an_incoming_dependency_chang
     plan.copy(&["project", "copy", "plan:goal", "--to", "linear"], 0);
     check_approval(&plan, "project", destination, "design-approval", false);
 }
+
+#[test]
+fn positional_sequences_are_never_rekeyed_as_attestation_records() {
+    let plan = Plan::new();
+    let (task, design) = plan.rendered_plan();
+    let sequence = |record: &Value| {
+        let sequence = Value::Array(
+            [
+                "kind",
+                "by",
+                "at",
+                "content_digest",
+                "bar",
+                "note",
+                "excludes",
+            ]
+            .into_iter()
+            .map(|field| record[field].clone())
+            .collect(),
+        );
+        let decoded: onetaskgraph_core::attestation::Attestation =
+            serde_json::from_value(sequence.clone())
+                .expect("the positional fixture reaches the authoritative record decoder");
+        assert_eq!(
+            serde_json::to_value(decoded).expect("a record serializes"),
+            *record,
+            "the positional fixture still decodes to the same record"
+        );
+        sequence
+    };
+    let record = attest(&plan, "task", &task, "plan-review");
+    let positional = sequence(&record);
+    let path = plan
+        .plan
+        .join(format!("tasks/{}.md", task.trim_start_matches("plan:")));
+    let text = std::fs::read_to_string(&path).expect("attested source");
+    let held = text
+        .lines()
+        .find(|line| line.contains("onetaskgraph.attestations"))
+        .expect("record line");
+    let malformed = text.replace(
+        held,
+        &format!("  onetaskgraph.attestations: {{\"plan-review\":{positional}}}"),
+    );
+    std::fs::write(&path, malformed).expect("sequence-shaped source record");
+    assert!(
+        plan.show("task", &task)["metadata"]["onetaskgraph.attestations"]["plan-review"].is_array()
+    );
+    let (copied, errors, _) = plan.copy(&["task", "copy", &task, "--to", "linear"], 0);
+    assert!(errors.is_empty(), "{errors}");
+    let destination = copied["items"][0]["destination"].as_str().expect("task");
+    assert_eq!(
+        plan.show("task", destination)["metadata"]["onetaskgraph.attestations"]["plan-review"],
+        positional
+    );
+    check_approval(&plan, "task", destination, "plan-review", false);
+
+    let body = plan.sandbox.subdirectory("positional").join("plain.md");
+    std::fs::write(&body, "No formatting changes.").expect("plain authored body");
+    let plain = plan.printed(&[
+        "task",
+        "create",
+        "plan",
+        "--project",
+        "goal",
+        "--title",
+        "Plain positional",
+        "--body-file",
+        body.to_str().expect("path"),
+    ]);
+    let record = attest(&plan, "task", &plain, "plan-review");
+    let path = plan
+        .plan
+        .join(format!("tasks/{}.md", plain.trim_start_matches("plan:")));
+    let text = std::fs::read_to_string(&path).expect("plain source");
+    let held = text
+        .lines()
+        .find(|line| line.contains("onetaskgraph.attestations"))
+        .expect("record line");
+    std::fs::write(
+        &path,
+        text.replace(
+            held,
+            &format!(
+                "  onetaskgraph.attestations: {{\"plan-review\":{}}}",
+                sequence(&record)
+            ),
+        ),
+    )
+    .expect("positional source with unchanged destination bytes");
+    let (copied, _, _) = plan.copy(&["task", "copy", &plain, "--to", "linear"], 0);
+    let destination = copied["items"][0]["destination"]
+        .as_str()
+        .expect("plain task");
+    let (output, _) = plan.exits(
+        &[
+            "task",
+            "digest",
+            destination,
+            "--exclude",
+            "workflow.counter",
+            "--json",
+        ],
+        0,
+    );
+    let digest: Value = serde_json::from_str(&stdout(&output)).expect("digest");
+    assert_eq!(
+        digest["content_digest"], record["content_digest"],
+        "the sequence would validate here if it were carried"
+    );
+    assert!(
+        plan.show("task", destination)["metadata"]["onetaskgraph.attestations"]["plan-review"]
+            .is_null()
+    );
+    check_approval(&plan, "task", destination, "plan-review", false);
+
+    let (copied, _, _) = plan.copy(&["document", "copy", &design, "--to", "linear"], 0);
+    let destination = copied["items"][0]["destination"]
+        .as_str()
+        .expect("document");
+    let record = attest(&plan, "document", destination, "design-approval");
+    let native = destination.split_once(':').expect("qualified").1;
+    let text = plan
+        .workspace
+        .long_form("documents", native)
+        .expect("held document");
+    let malformed = text.replace(&record.to_string(), &sequence(&record).to_string());
+    assert_ne!(malformed, text, "replace the stored record");
+    plan.workspace.edit_document_content(native, &malformed);
+    assert!(plan.show("document", destination)["metadata"]["onetaskgraph.attestations"]["design-approval"].is_array());
+    plan.copy(&["document", "copy", &design, "--to", "linear"], 0);
+    check_approval(&plan, "document", destination, "design-approval", false);
+}
