@@ -19,6 +19,7 @@ use onetaskgraph_e2e_support::{common, fixtures};
 mod github_schema;
 
 mod approval;
+mod attestation_copy;
 // Opt-in assignees on a board, against the loopback board.
 mod assignees;
 // The `plan-approval-seconds` workload runs in this crate's `test` target, whose saved telemetry

@@ -3247,6 +3247,12 @@ impl LinearSource {
     /// hanging off its team or off a project that team reaches — a document hangs off either.
     fn addressed_documents(&self, slugs: &[String], ids: &[String]) -> Value {
         let mut parts = vec![json!({"or": [{"slugId": {"in": slugs}}, {"id": {"in": ids}}]})];
+        parts.extend(self.document_scope());
+        Self::narrowed(parts)
+    }
+
+    fn document_scope(&self) -> Vec<Value> {
+        let mut parts = Vec::new();
         if let Some(project) = &self.scope {
             parts.push(json!({"project": {"id": {"eq": project.0}}}));
         } else if let Some(team) = &self.team {
@@ -3256,7 +3262,7 @@ impl LinearSource {
                 {"project": {"accessibleTeams": {"some": key}}},
             ]}));
         }
-        Self::narrowed(parts)
+        parts
     }
 
     /// Whether an item filed under `project` is one this source holds: always, unless it is
@@ -5356,16 +5362,14 @@ impl TaskSource for LinearSource {
         // A document's text is applied over each fetched page with the labels and the
         // orphans, by the contract's own rule: both searches are declared for every level.
         let want = page.limit.min(MAX_PAGE_SIZE) as usize;
-        let mut filter = serde_json::Map::new();
+        let mut parts = self.document_scope();
         if let ProjectFilter::Is(id) = &query.project {
             if !self.in_scope(Some(id)) {
                 return Ok(Page::last(Vec::new()));
             }
-            filter.insert("project".into(), json!({"id": {"eq": id.0}}));
-        } else if let Some(scope) = &self.scope {
-            filter.insert("project".into(), json!({"id": {"eq": scope.0}}));
+            parts.push(json!({"project": {"id": {"eq": id.0}}}));
         }
-        let filter = Value::Object(filter);
+        let filter = Self::narrowed(parts);
         let mut items = Vec::new();
         let mut cursor = page.cursor.clone();
         loop {

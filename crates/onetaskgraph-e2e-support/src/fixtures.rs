@@ -6964,6 +6964,8 @@ pub enum LinearMarkdown {
     /// Stores it as [`LinearMarkdown::Measured`] does, with a line a person added after its first:
     /// a person's edit that a write's answer reports, as [`PERSON_EDIT`] spells it.
     PersonEdited,
+    /// A stable, meaning-changing rewrite, to distinguish equivalence from idempotence.
+    Substantive,
 }
 
 /// The line [`LinearMarkdown::PersonEdited`] adds.
@@ -6994,6 +6996,9 @@ fn linear_stored(data: &Value, written: Option<&Value>) -> Value {
             json!(stored)
         }
         Some("angled") => json!(linear_angled(text)),
+        Some("substantive") => {
+            json!(crate::linear_markdown::stored(text).replace("build it", "delete it"))
+        }
         Some("person-edited") => json!(crate::linear_markdown::stored(text).replacen(
             '\n',
             &format!("\n{PERSON_EDIT}\n"),
@@ -7629,6 +7634,7 @@ impl LinearWorkspace {
             LinearMarkdown::Unstable => "unstable",
             LinearMarkdown::Angled => "angled",
             LinearMarkdown::PersonEdited => "person-edited",
+            LinearMarkdown::Substantive => "substantive",
         });
     }
 
@@ -7952,7 +7958,7 @@ fn linear_serve(
                         .lines()
                         .find_map(|line| line.strip_prefix("content-length: "))
                         .and_then(|value| value.parse::<usize>().ok());
-                    if length.is_some_and(|length| bytes.len() >= split + 4 + length) {
+                    if bytes.len() >= split + 4 + length.unwrap_or(0) {
                         break;
                     }
                 }
@@ -7983,7 +7989,10 @@ fn linear_serve(
                         .map(str::to_owned)
                 })
                 .and_then(|value| value.parse::<usize>().ok());
-            if declared_length.is_none_or(|length| bytes.len() != split + length) {
+            let asset_read = request_head.starts_with("GET /asset/");
+            if !(asset_read && declared_length.is_none())
+                && declared_length.is_none_or(|length| bytes.len() != split + length)
+            {
                 let text = r#"{"errors":[{"message":"invalid content length"}]}"#;
                 let _ = write!(
                     stream,
@@ -8017,6 +8026,7 @@ fn linear_serve(
                 let status = match pending {
                     Some(size) if size == sent => {
                         held["_linear_uploads"][upload]["bytes"] = json!(sent);
+                        held["_linear_uploads"][upload]["content"] = json!(&bytes[split..]);
                         "200 OK"
                     }
                     Some(_) => "400 Bad Request",
@@ -8027,6 +8037,38 @@ fn linear_serve(
                     stream,
                     "HTTP/1.1 {status}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
                 );
+                continue;
+            }
+            if let Some(number) = request_line
+                .strip_prefix("GET /asset/")
+                .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
+            {
+                let held = state.lock().unwrap();
+                let content = held["_linear_uploads"][number]["content"]
+                    .as_array()
+                    .map(|bytes| {
+                        bytes
+                            .iter()
+                            .filter_map(Value::as_u64)
+                            .map(|byte| byte as u8)
+                            .collect::<Vec<_>>()
+                    });
+                match content {
+                    Some(content) => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            content.len()
+                        );
+                        let _ = stream.write_all(&content);
+                    }
+                    None => {
+                        let _ = write!(
+                            stream,
+                            "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        );
+                    }
+                }
                 continue;
             }
             if request_line != "POST /graphql HTTP/1.1" {
@@ -8105,10 +8147,15 @@ fn linear_serve(
                     "size": request["variables"]["size"].clone(),
                     "bytes": null,
                 });
+                let asset_url = if held["_linear_local_assets"] == true {
+                    format!("{address}/asset/{number}")
+                } else {
+                    format!("https://uploads.linear.app/loopback/{number}")
+                };
                 drop(held);
                 let body = json!({"data": {"fileUpload": {"success": true, "uploadFile": {
                     "uploadUrl": format!("{address}/upload/{number}"),
-                    "assetUrl": format!("https://uploads.linear.app/loopback/{number}"),
+                    "assetUrl": asset_url,
                     "headers": [],
                 }}}});
                 let text = body.to_string();
@@ -9172,7 +9219,16 @@ fn linear_response(
         // The team, its states and the workspace's project statuses, as this workspace holds
         // them now — so a name `sources fields --apply` created is in the next answer.
         let team = vars["key"].as_str().unwrap_or_default();
-        let teams = if team.eq_ignore_ascii_case(LINEAR_TEAM) {
+        let configured = data["_linear_teams"].as_array().and_then(|teams| {
+            teams.iter().find(|held| {
+                held["key"]
+                    .as_str()
+                    .is_some_and(|key| key.eq_ignore_ascii_case(team))
+            })
+        });
+        let teams = if let Some(configured) = configured {
+            json!([{"id":configured["id"],"states":{"nodes":data["_linear_states"],"pageInfo":{"hasNextPage":false}}}])
+        } else if team.eq_ignore_ascii_case(LINEAR_TEAM) {
             json!([{"id":"TEAM-1","states":{"nodes":data["_linear_states"],
                 "pageInfo":{"hasNextPage":false}}}])
         } else {
@@ -9737,6 +9793,18 @@ fn linear_write_item(
         "projects": data["projects"].clone(),
     });
     let stateless = data["_linear_stateless"] == true;
+    let team_id = if project {
+        input
+            .get("teamIds")
+            .and_then(Value::as_array)
+            .and_then(|teams| teams.first())
+    } else {
+        input.get("teamId")
+    };
+    let team_key = data["_linear_teams"]
+        .as_array()
+        .and_then(|teams| teams.iter().find(|team| Some(&team["id"]) == team_id))
+        .map(|team| team["key"].clone());
     let web_workspace = data["_linear_web_workspace"].as_str().map(str::to_owned);
     let burnt = linear_burnt(data);
     let lagging = linear_lagging(data);
@@ -9814,6 +9882,9 @@ fn linear_write_item(
     }
     if !project && let Some(project_id) = input.get("projectId").filter(|v| !v.is_null()) {
         row["project"] = project_id.clone();
+    }
+    if let Some(team) = team_key {
+        row["team"] = team;
     }
     // What an update does not send it does not move: the team an issue is in.
     if let Some(team) = existing.and_then(|index| rows[index].get("team").cloned()) {
@@ -10863,7 +10934,7 @@ fn linear_priority_name(number: &Value) -> Value {
 fn linear_derive_relations(data: &mut Value) {
     if !matches!(
         data["_linear_markdown"].as_str(),
-        Some("measured" | "angled" | "person-edited")
+        Some("measured" | "angled" | "person-edited" | "substantive")
     ) {
         return;
     }
@@ -11172,10 +11243,13 @@ fn linear_holds(row: &Value, filter: &Value, kind: LinearRow, data: &Value) -> b
             "or" => wanted
                 .as_array()
                 .is_some_and(|parts| parts.iter().any(|part| linear_holds(row, part, kind, data))),
-            "team" => linear_compares(
-                Some(row["team"].as_str().unwrap_or(LINEAR_TEAM)),
-                &wanted["key"],
-            ),
+            "team" => {
+                (!matches!(kind, LinearRow::Document) || row["project"].is_null())
+                    && linear_compares(
+                        Some(row["team"].as_str().unwrap_or(LINEAR_TEAM)),
+                        &wanted["key"],
+                    )
+            }
             "accessibleTeams" => linear_compares(
                 Some(row["team"].as_str().unwrap_or(LINEAR_TEAM)),
                 &wanted["some"]["key"],
@@ -11224,6 +11298,21 @@ fn linear_holds(row: &Value, filter: &Value, kind: LinearRow, data: &Value) -> b
                     parts.iter().all(|(part, cmp)| match part.as_str() {
                         "null" => cmp.as_bool() == Some(held.is_none()),
                         "id" => linear_compares(held, cmp),
+                        "accessibleTeams" => data["projects"]
+                            .as_array()
+                            .and_then(|projects| {
+                                projects
+                                    .iter()
+                                    .find(|project| project["id"].as_str() == held)
+                            })
+                            .is_some_and(|project| {
+                                linear_holds(
+                                    project,
+                                    &json!({"accessibleTeams": cmp}),
+                                    LinearRow::Project,
+                                    data,
+                                )
+                            }),
                         _ => false,
                     })
                 })
