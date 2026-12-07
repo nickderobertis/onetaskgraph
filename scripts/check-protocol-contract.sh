@@ -210,6 +210,10 @@ NOT_METHODS = {
         "not a message: §4.9 says the engine answers it for a hosted source as the trait's "
         "default does"
     ),
+    "creates_projects": (
+        "not a message: §4.9 says the engine answers it for a hosted source as the trait's "
+        "default does, from the handshake's `projects` capability"
+    ),
     "placement_context": (
         "not a message: §4.9 says the engine answers it for a hosted source as the trait's "
         "default does, keeping no placement between processes"
