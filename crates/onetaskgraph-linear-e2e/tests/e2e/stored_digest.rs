@@ -116,16 +116,30 @@ impl Plan {
 
     /// [`Plan::new`], with the Linear source reached as `hosting` says.
     fn configured(hosting: Hosting) -> Self {
+        Self::configured_teams(hosting, false)
+    }
+
+    fn configured_teams(hosting: Hosting, two_teams: bool) -> Self {
         let sandbox = Sandbox::new();
-        let held = json!({
+        let mut held = json!({
             "tasks": [], "documents": [], "labels": [],
             "task_dependencies": [], "project_dependencies": [],
             "projects": [{"id": "P-1", "title": "Home", "content": "Where it lives.",
                           "status": {"category": "todo", "name": "Scheduled"}, "labels": []}],
         });
+        if two_teams {
+            held["_linear_teams"] =
+                json!([{"key":"ALPHA","id":"TEAM-A"},{"key":"BETA","id":"TEAM-B"}]);
+            held["_linear_local_assets"] = json!(true);
+        }
         let (mut config, workspace) =
             linear_workspace_with(&sandbox, held, TEAM_STATES, PROJECT_STATUSES);
         config["status_mapping"] = mapping();
+        let mut second = config.clone();
+        if two_teams {
+            config["team"] = json!("ALPHA");
+            second["team"] = json!("BETA");
+        }
         workspace.rewrite_markdown_on_write(LinearMarkdown::Measured);
         let plan = sandbox.subdirectory("plan");
         for kind in ["tasks", "projects", "documents"] {
@@ -150,10 +164,14 @@ impl Plan {
                 },
             }),
         };
-        sandbox.project_document(&document(&json!({
+        let mut sources = json!({
             "linear": linear,
             "plan": {"plugin": "local-md", "config": {"root": plan}},
-        })));
+        });
+        if two_teams {
+            sources["second"] = json!({"plugin":"linear", "config": second});
+        }
+        sandbox.project_document(&document(&sources));
         let inputs = sandbox.subdirectory("inputs");
         let write = |name: &str, text: String| {
             let path = inputs.join(name);
@@ -1030,6 +1048,170 @@ fn plan_create_table(plan: &Plan) -> (Output, String) {
     )
 }
 
+fn attest(plan: &Plan, kind: &str, id: &str, approval: &str) -> Value {
+    let (output, _) = plan.exits(
+        &[
+            kind,
+            "attest",
+            id,
+            "--kind",
+            approval,
+            "--by",
+            "reviewer",
+            "--bar",
+            "bar-v1",
+            "--note",
+            "Reviewed carefully",
+            "--exclude",
+            "workflow.counter",
+            "--json",
+        ],
+        0,
+    );
+    serde_json::from_str::<Value>(&stdout(&output)).expect("attestation")["record"].clone()
+}
+
+fn check_approval(plan: &Plan, kind: &str, id: &str, approval: &str, valid: bool) {
+    check_named_approval(plan, kind, id, approval, valid, id);
+}
+
+fn check_named_approval(
+    plan: &Plan,
+    kind: &str,
+    id: &str,
+    approval: &str,
+    valid: bool,
+    context: &str,
+) {
+    let (output, _) = plan.run(&[
+        kind,
+        "attestation",
+        "check",
+        id,
+        "--kind",
+        approval,
+        "--bar",
+        "bar-v1",
+        "--json",
+    ]);
+    let checked: Value = serde_json::from_str(&stdout(&output)).expect("check");
+    assert_eq!(
+        output.status.code(),
+        Some(if valid { 0 } else { 3 }),
+        "{context}: {checked}"
+    );
+    assert_eq!(checked["state"] == "valid", valid, "{context}: {checked}");
+}
+
+#[test]
+fn copied_attestations_cover_stored_markdown_and_destination_design_approval_survives_recopy() {
+    let plan = Plan::new();
+    let (task, design) = plan.rendered_plan();
+    std::fs::write(
+        plan.plan.join("tasks/upstream.md"),
+        "---\ntitle: Upstream\nstatus: todo\nproject: goal\n---\nReady.\n",
+    )
+    .expect("upstream");
+    let path = plan
+        .plan
+        .join(format!("tasks/{}.md", task.trim_start_matches("plan:")));
+    let text = std::fs::read_to_string(&path).expect("task");
+    std::fs::write(
+        &path,
+        text.replacen("---\n", "---\ndepends_on: [upstream]\n", 1),
+    )
+    .expect("dependency");
+    let sources = [
+        ("project", "plan:goal"),
+        ("task", "plan:upstream"),
+        ("task", task.as_str()),
+        ("document", design.as_str()),
+    ];
+    let records: Vec<_> = sources
+        .iter()
+        .map(|(kind, id)| attest(&plan, kind, id, "plan-review"))
+        .collect();
+    for (kind, id) in &sources {
+        plan.exits(
+            &[
+                kind,
+                "metadata",
+                "set",
+                id,
+                "workflow.counter",
+                "7",
+                "--json",
+            ],
+            0,
+        );
+        check_approval(&plan, kind, id, "plan-review", true);
+    }
+    let (report, errors, _) = plan.copy(
+        &[
+            "project",
+            "copy",
+            "plan:goal",
+            "--documents",
+            "--to",
+            "linear",
+        ],
+        0,
+    );
+    let items = report["items"]
+        .as_array()
+        .expect("project, tasks and design")
+        .clone();
+    assert!(errors.is_empty(), "{errors}");
+    for ((kind, source), original) in sources.iter().zip(&records) {
+        let destination = outcome(&items, source)["destination"]
+            .as_str()
+            .expect("destination");
+        check_approval(&plan, kind, destination, "plan-review", true);
+        let landed = plan.show(kind, destination);
+        let mut record = landed["metadata"]["onetaskgraph.attestations"]["plan-review"].clone();
+        record["content_digest"] = original["content_digest"].clone();
+        assert_eq!(&record, original);
+    }
+    let destination = outcome(&items, &design)["destination"]
+        .as_str()
+        .expect("design");
+    let approval = attest(&plan, "document", destination, "design-approval");
+    let signoff = attest(&plan, "document", destination, "architecture-signoff");
+    let (_, errors, _) = plan.copy(
+        &[
+            "project",
+            "copy",
+            "plan:goal",
+            "--documents",
+            "--to",
+            "linear",
+        ],
+        0,
+    );
+    assert!(errors.is_empty(), "{errors}");
+    check_approval(&plan, "document", destination, "design-approval", true);
+    assert_eq!(
+        plan.show("document", destination)["metadata"]["onetaskgraph.attestations"]["design-approval"],
+        approval
+    );
+    check_approval(&plan, "document", destination, "architecture-signoff", true);
+    assert_eq!(
+        plan.show("document", destination)["metadata"]["onetaskgraph.attestations"]["architecture-signoff"],
+        signoff
+    );
+    for (kind, source) in sources {
+        check_approval(
+            &plan,
+            kind,
+            outcome(&items, source)["destination"]
+                .as_str()
+                .expect("destination"),
+            "plan-review",
+            true,
+        );
+    }
+}
+
 /// A rendering ending in a table, copied to Linear with its slot after it, where the loopback
 /// stores the slot's separator after the table's own line break as one line break, as the spike
 /// measured: the item lands after exactly one follow-up write and no second, the table keeps its
@@ -1131,4 +1313,522 @@ fn a_rendering_ending_in_a_table_copies_to_linear_verifiably_and_recopies_as_not
         reread["metadata"]["onetaskgraph.template"]["body_digest"],
         sha256(&content)
     );
+}
+
+#[test]
+fn one_plan_copied_to_two_linear_teams_keeps_each_design_and_diagram_in_its_own_project() {
+    let plan = Plan::configured_teams(Hosting::InProcess, true);
+    plan.rendered_plan();
+    let inputs = plan.sandbox.subdirectory("diagram");
+    let image = inputs.join("diagram.png");
+    let expected = include_bytes!("../fixtures/linear_rewrites/first.png");
+    std::fs::write(&image, expected).expect("diagram");
+    let body = inputs.join("design.md");
+    std::fs::write(
+        &body,
+        "# Architecture\n\nThe worker calls the store.\n\n![Architecture](./diagram.png)\n",
+    )
+    .expect("body");
+    let design = plan.printed(&[
+        "document",
+        "create",
+        "plan",
+        "--project",
+        "goal",
+        "--title",
+        "Architecture",
+        "--body-file",
+        body.to_str().expect("path"),
+        "--asset",
+        image.to_str().expect("path"),
+    ]);
+    let copy = |destination| {
+        let (report, errors, _) = plan.copy(
+            &[
+                "project",
+                "copy",
+                "plan:goal",
+                "--documents",
+                "--to",
+                destination,
+            ],
+            0,
+        );
+        assert!(errors.is_empty(), "{errors}");
+        let rows = report["items"].as_array().expect("items");
+        (
+            outcome(rows, "plan:goal")["destination"]
+                .as_str()
+                .expect("project")
+                .to_owned(),
+            outcome(rows, &design)["destination"]
+                .as_str()
+                .expect("design")
+                .to_owned(),
+        )
+    };
+    let first = copy("linear");
+    let before = plan.show("document", &first.1);
+    let first_project = plan.show("project", &first.0);
+    let first_raw = plan
+        .workspace
+        .long_form("documents", first.1.split_once(':').expect("qualified").1)
+        .expect("stored document");
+    let second = copy("second");
+    assert_ne!(
+        first.0.split_once(':').expect("project").1,
+        second.0.split_once(':').expect("project").1
+    );
+    assert_ne!(
+        first.1.split_once(':').expect("design").1,
+        second.1.split_once(':').expect("design").1
+    );
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let verify = |id: &str, project: &str| {
+        let shown = plan.show("document", id);
+        assert_eq!(
+            shown["project"],
+            project.split_once(':').expect("project").1
+        );
+        let content = shown["content"].as_str().expect("body");
+        assert!(content.contains("The worker calls the store."), "{shown}");
+        let assets = shown["metadata"]["onetaskgraph.assets"]
+            .as_object()
+            .expect("assets");
+        assert_eq!(assets.len(), 1, "{shown}");
+        let url = assets.values().next().expect("diagram")["url"]
+            .as_str()
+            .expect("asset URL");
+        assert!(content.contains(url), "{shown}");
+        let bytes = runtime.block_on(async {
+            reqwest::get(url)
+                .await
+                .expect("asset response")
+                .error_for_status()
+                .expect("accessible asset")
+                .bytes()
+                .await
+                .expect("asset bytes")
+        });
+        assert_eq!(bytes.as_ref(), expected);
+        shown
+    };
+    verify(&first.1, &first.0);
+    verify(&second.1, &second.0);
+    assert_eq!(plan.show("document", &first.1), before);
+    assert_eq!(plan.show("project", &first.0), first_project);
+    assert_eq!(
+        plan.workspace
+            .long_form("documents", first.1.split_once(':').expect("qualified").1)
+            .as_deref(),
+        Some(first_raw.as_str())
+    );
+    assert_eq!(copy("second"), second);
+    verify(&second.1, &second.0);
+    assert_eq!(plan.show("document", &first.1), before);
+    assert_eq!(plan.show("project", &first.0), first_project);
+    assert_eq!(
+        plan.workspace
+            .long_form("documents", first.1.split_once(':').expect("qualified").1)
+            .as_deref(),
+        Some(first_raw.as_str())
+    );
+}
+
+#[test]
+fn substantive_source_edits_and_void_records_never_gain_clearance_in_copy() {
+    for change in [
+        "prose",
+        "fenced-code",
+        "inline-code",
+        "link",
+        "list",
+        "table",
+        "heading",
+        "title",
+        "answers",
+        "metadata",
+        "repository",
+        "dependency",
+        "malformed",
+    ] {
+        let plan = Plan::new();
+        let (task, _) = plan.rendered_plan();
+        let path = plan
+            .plan
+            .join(format!("tasks/{}.md", task.trim_start_matches("plan:")));
+        let mut text = std::fs::read_to_string(&path).expect("task");
+        text.push_str("\n[Reference](https://example.org/original)\n");
+        std::fs::write(&path, &text).expect("body with link");
+        attest(&plan, "task", &task, "plan-review");
+        let (initial, _, _) = plan.copy(&["task", "copy", &task, "--to", "linear"], 0);
+        let existing = initial["items"][0]["destination"]
+            .as_str()
+            .expect("destination");
+        attest(&plan, "task", existing, "design-approval");
+        text = std::fs::read_to_string(&path).expect("attested task");
+        let changed = match change {
+            "prose" => text.replace("build it", "delete it"),
+            "fenced-code" => text.replace("```text\n- [x]", "```text\n+ [x]"),
+            "inline-code" => text.replace("`- [x]", "`+ [x]"),
+            "link" => text.replace("https://example.org/original", "https://example.org/other"),
+            "list" => text.replace("- ship it", "  - ship it"),
+            "table" => text.replace("| build | ops |", "| build | security |"),
+            "heading" => text.replace("# Step", "## Step"),
+            "title" => text.replace("Build it", "Remove it"),
+            "answers" => {
+                let shown = plan.show("task", &task);
+                let digest = shown["metadata"]["onetaskgraph.template"]["answers_digest"]
+                    .as_str()
+                    .expect("answers");
+                text.replace(digest, &format!("sha256:{}", "0".repeat(64)))
+            }
+            "metadata" => {
+                plan.exits(
+                    &[
+                        "task",
+                        "metadata",
+                        "set",
+                        &task,
+                        "caller.decision",
+                        "true",
+                        "--json",
+                    ],
+                    0,
+                );
+                std::fs::read_to_string(&path).expect("metadata edit")
+            }
+            "repository" => text.replacen(
+                "---\n",
+                "---\nrepositories: [github.com/example/other]\n",
+                1,
+            ),
+            "dependency" => {
+                std::fs::write(
+                    plan.plan.join("tasks/new.md"),
+                    "---\ntitle: New dependency\nstatus: todo\n---\nNew.\n",
+                )
+                .expect("dependency");
+                text.replacen("---\n", "---\ndepends_on: [new]\n", 1)
+            }
+            "malformed" => text.replace("\"kind\":\"plan-review\"", "\"kind\":\"wrong-kind\""),
+            _ => unreachable!(),
+        };
+        assert_ne!(changed, text, "{change} edits authored input");
+        std::fs::write(&path, changed).expect("source edit");
+        check_approval(&plan, "task", &task, "plan-review", false);
+        let (copied, errors, _) = plan.copy(&["task", "copy", &task, "--to", "linear"], 0);
+        assert!(errors.is_empty(), "{change}: {errors}");
+        let destination = copied["items"][0]["destination"]
+            .as_str()
+            .expect("destination");
+        check_approval(&plan, "task", destination, "plan-review", false);
+        check_approval(
+            &plan,
+            "task",
+            destination,
+            "design-approval",
+            change == "malformed",
+        );
+    }
+}
+
+#[test]
+fn a_destination_only_approval_is_neither_revived_after_an_edit_nor_transferred_to_different_meaning()
+ {
+    for (before, after) in [
+        ("Reviewed prose.", "Different prose."),
+        ("```text\nkeep  spaces\n```", "```text\nkeep spaces\n```"),
+        ("`old()`", "`new()`"),
+        ("token", "[token](token)"),
+        (
+            "https://example.org/a/b",
+            "[https://example.org/a/b](https://example.org/a%2Fb)",
+        ),
+        (
+            "[old label](https://example.org)",
+            "[new label](https://example.org)",
+        ),
+        (
+            "[Read](https://example.org/old)",
+            "[Read](https://example.org/new)",
+        ),
+        ("- first\n- second", "- second\n- first"),
+        ("- first\n  - second", "- first\n- second"),
+        (
+            "| A | B |\n| --- | --- |\n| 1 | 2 |",
+            "| A | B |\n| --- | --- |\n| 2 | 1 |",
+        ),
+        ("# Heading\n\nBody", "## Heading\n\nBody"),
+    ] {
+        let plan = Plan::new();
+        plan.rendered_plan();
+        let body = plan.sandbox.subdirectory("review").join("design.md");
+        std::fs::write(&body, before).expect("body");
+        let design = plan.printed(&[
+            "document",
+            "create",
+            "plan",
+            "--project",
+            "goal",
+            "--title",
+            "Reviewed design",
+            "--body-file",
+            body.to_str().expect("path"),
+        ]);
+        let (copied, _, _) = plan.copy(&["document", "copy", &design, "--to", "linear"], 0);
+        let destination = copied["items"][0]["destination"]
+            .as_str()
+            .expect("destination");
+        attest(&plan, "document", destination, "design-approval");
+        let path = plan.plan.join(format!(
+            "documents/{}.md",
+            design.trim_start_matches("plan:")
+        ));
+        let text = std::fs::read_to_string(&path).expect("source");
+        std::fs::write(&path, text.replace(before, after)).expect("edit source");
+        plan.copy(&["document", "copy", &design, "--to", "linear"], 0);
+        check_named_approval(
+            &plan,
+            "document",
+            destination,
+            "design-approval",
+            false,
+            &format!("incoming {before:?} -> {after:?}"),
+        );
+        attest(&plan, "document", destination, "design-approval");
+        plan.workspace.prepend_long_form(
+            "documents",
+            destination.split_once(':').expect("id").1,
+            "A substantive destination edit.\n\n",
+        );
+        check_named_approval(
+            &plan,
+            "document",
+            destination,
+            "design-approval",
+            false,
+            &format!("void destination over {after:?}"),
+        );
+        plan.copy(&["document", "copy", &design, "--to", "linear"], 0);
+        check_named_approval(
+            &plan,
+            "document",
+            destination,
+            "design-approval",
+            false,
+            &format!("void destination over {after:?}"),
+        );
+    }
+}
+
+#[test]
+fn a_backend_adding_prose_cannot_transfer_a_source_review() {
+    let plan = Plan::new();
+    let (task, _) = plan.rendered_plan();
+    attest(&plan, "task", &task, "plan-review");
+    plan.workspace
+        .rewrite_markdown_on_write(LinearMarkdown::PersonEdited);
+    let (report, _, _) = plan.copy(&["task", "copy", &task, "--to", "linear"], 4);
+    let source = outcome(report["items"].as_array().expect("items"), &task);
+    assert_eq!(source["action"], "failed", "{report}");
+}
+
+#[test]
+fn source_reviews_transfer_only_across_meaning_preserving_measured_linear_fixtures() {
+    let plan = Plan::new();
+    plan.rendered_plan();
+    for (name, body) in [
+        (
+            "autolinks",
+            "Read https://example.org/日本語 and example.com. Use _emphasis_, [x] and ~2 days.\n",
+        ),
+        (
+            "bullet-list",
+            include_str!("../fixtures/linear_rewrites/bullet-list.md"),
+        ),
+        (
+            "pipe-table",
+            include_str!("../fixtures/linear_rewrites/pipe-table.md"),
+        ),
+        (
+            "indented-code",
+            include_str!("../fixtures/linear_rewrites/indented-code.md"),
+        ),
+        (
+            "code-span-wrap",
+            include_str!("../fixtures/linear_rewrites/code-span-wrap.md"),
+        ),
+        (
+            "bold-wrap",
+            include_str!("../fixtures/linear_rewrites/bold-wrap.md"),
+        ),
+        (
+            "lazy-ordered-item",
+            include_str!("../fixtures/linear_rewrites/lazy-ordered-item.md"),
+        ),
+        (
+            "list-after-heading",
+            include_str!("../fixtures/linear_rewrites/list-after-heading.md"),
+        ),
+        (
+            "list-after-paragraph",
+            include_str!("../fixtures/linear_rewrites/list-after-paragraph.md"),
+        ),
+        (
+            "adjacent-images",
+            include_str!("../fixtures/linear_rewrites/adjacent-images.md"),
+        ),
+    ] {
+        let inputs = plan.sandbox.subdirectory(name);
+        let path = inputs.join("body.md");
+        std::fs::write(&path, body).expect("measured Markdown");
+        let first = inputs.join("first.png");
+        let second = inputs.join("second.png");
+        std::fs::write(
+            &first,
+            include_bytes!("../fixtures/linear_rewrites/first.png"),
+        )
+        .expect("first diagram");
+        std::fs::write(
+            &second,
+            include_bytes!("../fixtures/linear_rewrites/second.png"),
+        )
+        .expect("second diagram");
+        let mut arguments = vec![
+            "document",
+            "create",
+            "plan",
+            "--project",
+            "goal",
+            "--title",
+            name,
+            "--body-file",
+            path.to_str().expect("path"),
+        ];
+        if name == "adjacent-images" {
+            arguments.extend([
+                "--asset",
+                first.to_str().expect("path"),
+                "--asset",
+                second.to_str().expect("path"),
+            ]);
+        }
+        let id = plan.printed(&arguments);
+        attest(&plan, "document", &id, "plan-review");
+        let (report, errors, _) = plan.copy(&["document", "copy", &id, "--to", "linear"], 0);
+        assert!(errors.is_empty(), "{name}: {errors}");
+        let destination = report["items"][0]["destination"]
+            .as_str()
+            .expect("destination");
+        assert!(!plan.show("document", destination)["metadata"]["onetaskgraph.attestations"]["plan-review"].is_null(), "fixture {name}");
+        check_named_approval(
+            &plan,
+            "document",
+            destination,
+            "plan-review",
+            name != "lazy-ordered-item",
+            &format!(
+                "fixture {name}: source {} stored {}",
+                plan.show("document", &id)["content"],
+                plan.show("document", destination)["content"]
+            ),
+        );
+    }
+}
+
+#[test]
+fn stable_backend_prose_changes_keep_a_source_review_void() {
+    let plan = Plan::new();
+    let (task, _) = plan.rendered_plan();
+    let record = attest(&plan, "task", &task, "plan-review");
+    plan.workspace
+        .rewrite_markdown_on_write(LinearMarkdown::Substantive);
+    let (report, errors, _) = plan.copy(&["task", "copy", &task, "--to", "linear"], 0);
+    assert!(errors.is_empty(), "{errors}");
+    let destination = report["items"][0]["destination"]
+        .as_str()
+        .expect("destination");
+    check_approval(&plan, "task", &task, "plan-review", true);
+    check_approval(&plan, "task", destination, "plan-review", false);
+    let shown = plan.show("task", destination);
+    assert!(
+        shown["content"]
+            .as_str()
+            .expect("body")
+            .contains("delete it")
+    );
+    assert_eq!(
+        shown["metadata"]["onetaskgraph.attestations"]["plan-review"],
+        record
+    );
+}
+
+#[test]
+fn formatting_never_revives_a_stale_source_record_and_malformed_destination_records_stay_uncleared()
+{
+    let plan = Plan::new();
+    let (task, design) = plan.rendered_plan();
+    let (items, _, _) = plan.copy_plan(&design, 0);
+    let destination = outcome(&items, &task)["destination"]
+        .as_str()
+        .expect("task");
+    let record = attest(&plan, "task", destination, "plan-review");
+    let path = plan
+        .plan
+        .join(format!("tasks/{}.md", task.trim_start_matches("plan:")));
+    let text = std::fs::read_to_string(&path).expect("source task");
+    let changed = text.replacen(
+        "metadata:\n",
+        &format!("metadata:\n  onetaskgraph.attestations: {{\"plan-review\":{record}}}\n"),
+        1,
+    );
+    assert_ne!(changed, text);
+    std::fs::write(&path, changed).expect("stale source record");
+    check_approval(&plan, "task", &task, "plan-review", false);
+    for _ in 0..2 {
+        plan.copy(&["task", "copy", &task, "--to", "linear"], 0);
+        check_approval(&plan, "task", destination, "plan-review", false);
+    }
+    let destination = outcome(&items, &design)["destination"]
+        .as_str()
+        .expect("design");
+    attest(&plan, "document", destination, "design-approval");
+    let native = destination.split_once(':').expect("qualified").1;
+    let content = plan
+        .workspace
+        .long_form("documents", native)
+        .expect("held document");
+    let malformed = content.replace("\"kind\":\"design-approval\"", "\"kind\":37");
+    assert_ne!(malformed, content, "corrupt the actual record");
+    plan.workspace.edit_document_content(native, &malformed);
+    check_approval(&plan, "document", destination, "design-approval", false);
+    plan.copy(&["document", "copy", &design, "--to", "linear"], 0);
+    check_approval(&plan, "document", destination, "design-approval", false);
+}
+
+#[test]
+fn destination_only_project_approval_does_not_clear_an_incoming_dependency_change() {
+    let plan = Plan::new();
+    plan.rendered_plan();
+    let (report, _, _) = plan.copy(&["project", "copy", "plan:goal", "--to", "linear"], 0);
+    let destination =
+        outcome(report["items"].as_array().expect("items"), "plan:goal")["destination"]
+            .as_str()
+            .expect("project");
+    attest(&plan, "project", destination, "design-approval");
+    std::fs::write(
+        plan.plan.join("projects/upstream.md"),
+        "---\ntitle: Upstream\nstatus: todo\n---\nUpstream plan.\n",
+    )
+    .expect("upstream project");
+    let path = plan.plan.join("projects/goal.md");
+    let text = std::fs::read_to_string(&path).expect("source project");
+    std::fs::write(
+        &path,
+        text.replacen("---\n", "---\ndepends_on: [upstream]\n", 1),
+    )
+    .expect("new dependency");
+    plan.copy(&["project", "copy", "plan:goal", "--to", "linear"], 0);
+    check_approval(&plan, "project", destination, "design-approval", false);
 }

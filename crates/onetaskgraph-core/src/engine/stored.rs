@@ -29,6 +29,173 @@ use crate::resolve::ResolvedSource;
 use crate::section_links::SectionForm;
 use crate::template::{Sha256Digest, TemplateProvenance};
 
+/// Markdown presentation equivalence for attestation transfer. Structural events and code
+/// remain exact; prose layout and self-labelled autolinks have one spelling.
+pub(super) fn equivalent(before: Option<&str>, after: Option<&str>) -> bool {
+    equivalent_with_titles(before, after, &BTreeMap::new())
+}
+
+pub(super) fn equivalent_with_titles(
+    before: Option<&str>,
+    after: Option<&str>,
+    titles: &BTreeMap<String, String>,
+) -> bool {
+    use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+    fn tokens(body: &str, titles: &BTreeMap<String, String>) -> Vec<String> {
+        let events: Vec<_> = Parser::new_ext(
+            body,
+            Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+        )
+        .collect();
+        let mut result = Vec::new();
+        let mut text = String::new();
+        let mut code = false;
+        let mut code_text = String::new();
+        let flush = |text: &mut String, result: &mut Vec<String>| {
+            if !text.is_empty() {
+                result.push(format!(
+                    "text:{}",
+                    text.split_whitespace().collect::<Vec<_>>().join(" ")
+                ));
+                text.clear();
+            }
+        };
+        let mut index = 0;
+        while index < events.len() {
+            let event = &events[index];
+            if matches!(event, Event::End(TagEnd::Strong | TagEnd::Emphasis))
+                && matches!(events.get(index + 1), Some(Event::SoftBreak))
+                && matches!(
+                    (event, events.get(index + 2)),
+                    (Event::End(TagEnd::Strong), Some(Event::Start(Tag::Strong)))
+                        | (
+                            Event::End(TagEnd::Emphasis),
+                            Some(Event::Start(Tag::Emphasis))
+                        )
+                )
+            {
+                text.push(' ');
+                index += 3;
+                continue;
+            }
+            if let Event::Start(Tag::Link {
+                dest_url, title, ..
+            }) = event
+                && title.is_empty()
+                && let (Some(Event::Text(label)), Some(Event::End(TagEnd::Link))) =
+                    (events.get(index + 1), events.get(index + 2))
+            {
+                let inline = format!("[{label}](<{dest_url}>)");
+                let form = SectionForm::for_kind("linear");
+                let address = label.starts_with("https://")
+                    || label.starts_with("http://")
+                    || (label.contains('.') && !label.contains(char::is_whitespace));
+                let same_encoding =
+                    dest_url
+                        .as_bytes()
+                        .split(|byte| *byte == b'%')
+                        .skip(1)
+                        .all(|part| {
+                            let Some(pair) = part
+                                .get(..2)
+                                .and_then(|pair| std::str::from_utf8(pair).ok())
+                            else {
+                                return false;
+                            };
+                            u8::from_str_radix(pair, 16).is_ok_and(|byte| {
+                                byte >= 128
+                                    || byte.is_ascii_alphanumeric()
+                                    || b"-._~".contains(&byte)
+                            })
+                        });
+                if address
+                    && (dest_url == label || same_encoding)
+                    && form.is_some_and(|form| form.reads_as_sent(label, &inline, titles))
+                {
+                    text.push_str(label);
+                    index += 3;
+                    continue;
+                }
+                if (dest_url.starts_with("https://") || dest_url.starts_with("http://"))
+                    && form.is_some_and(|form| form.reads_as_sent(dest_url, &inline, titles))
+                {
+                    text.push_str(dest_url);
+                    index += 3;
+                    continue;
+                }
+            }
+            match event {
+                Event::Start(Tag::Paragraph) => {}
+                Event::End(TagEnd::Paragraph) => text.push(' '),
+                Event::Text(value) if code => code_text.push_str(value),
+                Event::Text(value) => text.push_str(value),
+                Event::SoftBreak if !code => text.push(' '),
+                Event::Code(value) => {
+                    flush(&mut text, &mut result);
+                    result.push(format!("inline-code:{:?}", value.as_ref()));
+                }
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    flush(&mut text, &mut result);
+                    result.push(format!(
+                        "link:{link_type:?}:{:?}:{:?}:{:?}",
+                        dest_url.as_ref(),
+                        title.as_ref(),
+                        id.as_ref()
+                    ));
+                }
+                Event::Start(Tag::Image {
+                    link_type,
+                    dest_url,
+                    title,
+                    id,
+                }) => {
+                    flush(&mut text, &mut result);
+                    result.push(format!(
+                        "image:{link_type:?}:{:?}:{:?}:{:?}",
+                        dest_url.as_ref(),
+                        title.as_ref(),
+                        id.as_ref()
+                    ));
+                }
+                Event::Start(Tag::CodeBlock(kind)) => {
+                    flush(&mut text, &mut result);
+                    code = true;
+                    let info = match kind {
+                        CodeBlockKind::Indented => "",
+                        CodeBlockKind::Fenced(info) => info.as_ref(),
+                    };
+                    result.push(format!("code-block:{info}"));
+                }
+                Event::End(TagEnd::CodeBlock) => {
+                    code = false;
+                    result.push(format!("code:{code_text:?}"));
+                    code_text.clear();
+                    result.push(format!("{event:?}"));
+                }
+                _ => {
+                    flush(&mut text, &mut result);
+                    result.push(format!("{event:?}"));
+                }
+            }
+            index += 1;
+        }
+        flush(&mut text, &mut result);
+        result
+    }
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            before == after || tokens(before, titles) == tokens(after, titles)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// Let go of what `destination` still holds from an earlier write of the `record` `id`, before
 /// a write of it whose answer is the one to read.
 pub(super) fn forget(destination: &ResolvedSource, record: MetadataRecord, id: &NativeId) {

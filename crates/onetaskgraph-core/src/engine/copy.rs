@@ -1508,6 +1508,7 @@ enum FollowUpAnswer {
 /// it was sent: that stored content verbatim, with every fingerprint the item keeps recomputed
 /// over it — see `stored`.
 struct FollowUp {
+    attestations: Vec<CopyAttestation>,
     /// The source the destination item is in.
     at: SourceName,
     /// The destination item.
@@ -1941,8 +1942,125 @@ struct Deliverer {
     before: Vec<GlobalId>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttestationOrigin {
+    Source,
+    Destination,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AttestationValidity {
+    Valid,
+    Stale,
+}
+
+#[derive(Clone)]
+struct CopyAttestation {
+    record: crate::attestation::Attestation,
+    value: Value,
+    title: String,
+    content: Option<String>,
+    repositories: Vec<Repository>,
+    metadata: BTreeMap<String, Value>,
+    edges: Vec<crate::attestation::AuthoredEdge>,
+    origin: AttestationOrigin,
+    state: AttestationValidity,
+}
+
+impl CopyAttestation {
+    fn digest(&self, content: Option<&str>) -> crate::template::Sha256Digest {
+        crate::attestation::content_digest(
+            &crate::attestation::Authored {
+                title: &self.title,
+                content,
+                repositories: &self.repositories,
+                metadata: &self.metadata,
+                depends_on: self.edges.clone(),
+            },
+            &self.record.excludes,
+        )
+    }
+}
+
+fn transfer_attestations(
+    item: &mut Item,
+    edges: &[crate::attestation::AuthoredEdge],
+    attestations: &[CopyAttestation],
+    titles: &BTreeMap<String, String>,
+) {
+    let mut entries = crate::attestation::records(described(item).1);
+    for attestation in attestations {
+        let content = content_of(item);
+        let current = crate::attestation::content_digest(
+            &crate::attestation::Authored {
+                title: described(item).0,
+                content,
+                repositories: repositories_of(item),
+                metadata: described(item).1,
+                depends_on: edges.to_vec(),
+            },
+            &attestation.record.excludes,
+        );
+        entries.remove(attestation.record.kind.as_str());
+        if attestation.state == AttestationValidity::Stale {
+            // Carry a stale source record verbatim, unless destination formatting would
+            // accidentally turn that old decision into clearance.
+            if current != attestation.record.content_digest {
+                entries.insert(
+                    attestation.record.kind.to_string(),
+                    attestation.value.clone(),
+                );
+            }
+            continue;
+        }
+        if !stored::equivalent_with_titles(attestation.content.as_deref(), content, titles) {
+            if attestation.origin == AttestationOrigin::Source
+                && current != attestation.record.content_digest
+            {
+                entries.insert(
+                    attestation.record.kind.to_string(),
+                    attestation.value.clone(),
+                );
+            }
+            continue;
+        }
+        let authored = crate::attestation::Authored {
+            title: described(item).0,
+            content: attestation.content.as_deref(),
+            repositories: repositories_of(item),
+            metadata: described(item).1,
+            depends_on: edges.to_vec(),
+        };
+        if crate::attestation::content_digest(&authored, &attestation.record.excludes)
+            != attestation.digest(attestation.content.as_deref())
+        {
+            if attestation.origin == AttestationOrigin::Source
+                && current != attestation.record.content_digest
+            {
+                entries.insert(
+                    attestation.record.kind.to_string(),
+                    attestation.value.clone(),
+                );
+            }
+            continue;
+        }
+        let mut value = attestation.value.clone();
+        value["content_digest"] = Value::String(current.as_str().to_owned());
+        entries.insert(attestation.record.kind.to_string(), value);
+    }
+    let metadata = metadata_of(item);
+    metadata.remove(MetadataKey::ATTESTATIONS_KEY);
+    if !entries.is_empty() {
+        metadata.insert(
+            MetadataKey::ATTESTATIONS_KEY.to_owned(),
+            Value::Object(entries.into_iter().collect()),
+        );
+    }
+}
+
 /// One item, read and resolved, on its way into the destination.
 struct Planned {
+    attestations: Vec<CopyAttestation>,
     /// The caller's status policy, applied at comparison and write.
     status_policy: StatusPolicy,
     /// What the caller asked the copy to write beyond what it carries: see [`CopyWrites`].
@@ -7774,12 +7892,32 @@ impl Engine {
                 reason,
             });
         }
+        let mut attestations = self
+            .copy_attestations(&item, &edges, source.name(), AttestationOrigin::Source)
+            .await?;
+        if let Some(prior) = &held {
+            attestations.extend(
+                self.copy_attestations(
+                    &prior.item,
+                    &prior.edges,
+                    destination.name(),
+                    AttestationOrigin::Destination,
+                )
+                .await?
+                .into_iter()
+                .filter(|attestation| {
+                    !crate::attestation::records(described(&item).1)
+                        .contains_key(attestation.record.kind.as_str())
+                }),
+            );
+        }
         let writes = self.held_copy_writes();
         // Set on the item as planned, so the copy screens the values it sets exactly as it
         // screens every other value it writes.
         let mut item = item;
         writes.apply(metadata_of(&mut item));
         Ok(Planned {
+            attestations,
             status_policy: request.status_policy,
             writes,
             source: id,
@@ -8945,6 +9083,7 @@ impl Engine {
             record: Some(stamped.record.clone()),
             comments: Some(comments),
             stored: content_of(&stamped.item).unwrap_or_default().to_owned(),
+            attestations: Vec::new(),
             answer: FollowUpAnswer::Exact,
         };
         journal.follow_ups.push(follow);
@@ -10557,7 +10696,9 @@ impl Engine {
             );
         }
         if let Some(stored) =
-            stored::rewritten(destination, created_kind.record(), &landed, sent.as_deref())
+            stored::rewritten(destination, created_kind.record(), &landed, sent.as_deref()).or_else(
+                || (!item.attestations.is_empty()).then(|| sent.clone().unwrap_or_default()),
+            )
             && let Some(follow) = follow_up_of(
                 item,
                 composed,
@@ -10741,6 +10882,13 @@ impl Engine {
                 if finished != stored {
                     stored::restamp(metadata_of(&mut follow.item), &[&stored], &finished);
                     set_content(&mut follow.item, finished.clone());
+                    for attestation in &mut follow.attestations {
+                        if attestation.origin == AttestationOrigin::Source
+                            && attestation.state == AttestationValidity::Valid
+                        {
+                            attestation.content = Some(finished.clone());
+                        }
+                    }
                     follow.stored = finished;
                     follow.answer = FollowUpAnswer::MayNormalize;
                 }
@@ -10768,10 +10916,61 @@ impl Engine {
                 record: held.record,
                 comments: held.comments,
                 stored: finished,
+                attestations: Vec::new(),
                 answer: FollowUpAnswer::MayNormalize,
             });
         }
         Ok(())
+    }
+
+    async fn copy_attestations(
+        &self,
+        item: &Item,
+        edges: &[DependencyEdge],
+        source: &SourceName,
+        origin: AttestationOrigin,
+    ) -> Result<Vec<CopyAttestation>, EngineError> {
+        let records = crate::attestation::records(described(item).1);
+        if records.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut authored_edges = Vec::new();
+        for edge in edges {
+            authored_edges.push(self.edge_entry(source, edge).await?);
+        }
+        let mut attestations = Vec::new();
+        for (kind, value) in records {
+            let Ok(record) =
+                serde_json::from_value::<crate::attestation::Attestation>(value.clone())
+            else {
+                continue;
+            };
+            if record.kind.as_str() != kind {
+                continue;
+            }
+            let mut attestation = CopyAttestation {
+                record,
+                value,
+                title: described(item).0.to_owned(),
+                content: content_of(item).map(str::to_owned),
+                repositories: repositories_of(item).to_vec(),
+                metadata: described(item).1.clone(),
+                edges: authored_edges.clone(),
+                origin,
+                state: AttestationValidity::Valid,
+            };
+            if attestation.record.content_digest
+                != attestation.digest(attestation.content.as_deref())
+            {
+                attestation.state = AttestationValidity::Stale;
+            }
+            if attestation.state == AttestationValidity::Valid
+                || origin == AttestationOrigin::Source
+            {
+                attestations.push(attestation);
+            }
+        }
+        Ok(attestations)
     }
 
     async fn follow_up(
@@ -10782,6 +10981,14 @@ impl Engine {
         let mut owed = std::collections::VecDeque::from(std::mem::take(&mut journal.follow_ups));
         while let Some(mut follow) = owed.pop_front() {
             let destination = self.writable(&follow.at)?;
+            if !follow.attestations.is_empty() {
+                let mut edges = Vec::new();
+                for edge in &follow.edges {
+                    edges.push(self.edge_entry(&follow.at, edge).await?);
+                }
+                let titles = journal.titles.get(&follow.at).cloned().unwrap_or_default();
+                transfer_attestations(&mut follow.item, &edges, &follow.attestations, &titles);
+            }
             let record_again = follow.record.clone();
             if let Some(mut record) = follow.record.take() {
                 if let record::SourceVersion::Token(token) = &mut record.version
@@ -11946,7 +12153,7 @@ fn outgoing(
     let classification = item
         .classification
         .strictest(held.map_or(Classification::Public, |held| classification_of(&held.item)));
-    match &item.item {
+    let mut outgoing = match &item.item {
         Item::Task(task) => Item::Task(Box::new(Task {
             id,
             url: None,
@@ -12021,7 +12228,19 @@ fn outgoing(
             classification,
             ..(**document).clone()
         })),
+    };
+    let edges = item
+        .attestations
+        .iter()
+        .find(|attestation| attestation.origin == AttestationOrigin::Source)
+        .map(|attestation| attestation.edges.clone())
+        .unwrap_or_default();
+    metadata_of(&mut outgoing).remove(MetadataKey::ATTESTATIONS_KEY);
+    if let Some(value) = described(&item.item).1.get(MetadataKey::ATTESTATIONS_KEY) {
+        metadata_of(&mut outgoing).insert(MetadataKey::ATTESTATIONS_KEY.to_owned(), value.clone());
     }
+    transfer_attestations(&mut outgoing, &edges, &item.attestations, &BTreeMap::new());
+    outgoing
 }
 
 /// A create carries its key, written with the create itself.
@@ -12167,6 +12386,13 @@ fn rewritten(item: &mut Planned, rewrite: &Rewrite) -> Result<(), EngineError> {
             }
         }
     }
+    let metadata = described(&item.item).1;
+    item.attestations.retain(|attestation| {
+        attestation.origin != AttestationOrigin::Source
+            || (crate::attestation::records(metadata).get(attestation.record.kind.as_str())
+                == Some(&attestation.value)
+                && stored::equivalent(attestation.content.as_deref(), content_of(&item.item)))
+    });
     if let Some(links) = &mut item.links {
         links.original = rewrite.text(&links.original);
     }
@@ -12282,7 +12508,7 @@ fn carried_from_source(key: &str) -> bool {
 /// its home — kept as `own`, the destination item, holds them.
 ///
 /// An update starts from what `own` holds and lays the source's keys over it, so a key only
-/// the destination holds — an approval recorded on the copy, say — survives the copy and a
+/// the destination holds — an attestation recorded on the copy, say — survives the copy and a
 /// key both hold takes the source's value: a copy never deletes a key the destination holds.
 /// `onetaskgraph.template` and `onetaskgraph.item_kind` are the exception, because they
 /// describe the item's content and kind rather than annotate it: they are the source's, and
@@ -12896,7 +13122,9 @@ fn follow_up_of(
     record: Option<record::Record>,
     comments: Option<Vec<Value>>,
 ) -> Option<FollowUp> {
+    let eligible = crate::attestation::records(described(&composed).1);
     let before = content_of(&composed).unwrap_or_default().to_owned();
+    let sent_content = sent.map(str::to_owned);
     let sent = sent.unwrap_or_default();
     let metadata = metadata_of(&mut composed);
     if !item.assets.is_empty()
@@ -12909,13 +13137,11 @@ fn follow_up_of(
         }
     }
     let restamped = stored::restamp(metadata, &[&before, sent], &stored);
-    if record.is_none() && !restamped {
+    if record.is_none() && !restamped && item.attestations.is_empty() {
         return None;
     }
-    match &mut composed {
-        Item::Task(task) => task.content = Some(stored.clone()),
-        Item::Project(project) => project.content = Some(stored.clone()),
-        Item::Document(document) => document.content = Some(stored.clone()),
+    if content_of(&composed).is_some() || !stored.is_empty() {
+        set_content(&mut composed, stored.clone());
     }
     let record = record.map(|mut record| {
         // A composed digest is of what was sent, now that the copy has sent it.
@@ -12933,6 +13159,24 @@ fn follow_up_of(
         record,
         comments,
         stored,
+        attestations: item
+            .attestations
+            .iter()
+            .filter(|attestation| {
+                attestation.origin != AttestationOrigin::Source
+                    || attestation.state == AttestationValidity::Stale
+                    || eligible.contains_key(attestation.record.kind.as_str())
+            })
+            .cloned()
+            .map(|mut attestation| {
+                if attestation.origin == AttestationOrigin::Source
+                    && attestation.state == AttestationValidity::Valid
+                {
+                    attestation.content.clone_from(&sent_content);
+                }
+                attestation
+            })
+            .collect(),
         answer: FollowUpAnswer::Exact,
     })
 }

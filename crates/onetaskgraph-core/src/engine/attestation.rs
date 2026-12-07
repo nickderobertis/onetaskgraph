@@ -439,7 +439,7 @@ impl Engine {
 
     /// One edge as the digest names it: its kind, its far end's kind, and its far end by its
     /// lineage root — see [`lineage_root`](Self::lineage_root).
-    async fn edge_entry(
+    pub(super) async fn edge_entry(
         &self,
         near: &SourceName,
         edge: &DependencyEdge,
