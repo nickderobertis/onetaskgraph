@@ -293,7 +293,14 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 75
+    assert emitted_bundle["version"] == 76
+    # Version 76: a Linear source states what a write needing a new project does.
+    linear = emitted_bundle["roots"]["LinearConfig"]
+    assert "new_projects" in linear["properties"]
+    assert [value["const"] for value in linear["$defs"]["LinearNewProjects"]["oneOf"]] == [
+        "reuse",
+        "create",
+    ]
     # Version 75: a listing's projected matches and values, and each commented task.
     assert "ProjectedField" in emitted_bundle["roots"]["CommentsSince"]["$defs"]
     assert "tasks" in emitted_bundle["roots"]["CommentsSince"]["properties"]
