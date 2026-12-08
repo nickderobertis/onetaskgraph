@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.18.1...onetaskgraph-github-projects-v0.18.2) - 2026-12-08
+
+### Fixed
+
+- *(live)* let the live GitHub Projects pair coordinate on release branches and re-runs ([#4162](https://github.com/nickderobertis/onetaskgraph/pull/4162))
+
 ## [0.18.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.18.0...onetaskgraph-github-projects-v0.18.1) - 2026-12-06
 
 ### Added
