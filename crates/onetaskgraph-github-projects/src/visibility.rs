@@ -252,7 +252,13 @@ impl GitHubProjectsSource {
             },
         )
         .await?;
-        let sending = self.sending(endpoint.name(), crate::reporting::kind::REST, 1, 0, false);
+        let sending = self.sending(
+            endpoint.name(),
+            crate::reporting::kind::REST,
+            1,
+            0,
+            endpoint.method().mode(),
+        );
         let response = client
             .get(url)
             .bearer_auth(self.token.expose_secret())

@@ -116,6 +116,7 @@ pub enum RequestOutcome {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RequestReport {
     /// The name the configuration gives the source that sent it.
+    // llmlint: ignore[invalid_states_unrepresentable] The surface two other tasks build against states it as a plain string (`source: String`): a report is a record an embedder keeps and reads back, and a caller never constructs one, so there is no name of its making to validate; a source fills it from the `SourceName` it was built with.
     pub source: String,
     /// When the request was sent.
     pub sent_at: DateTime<Utc>,
@@ -137,6 +138,7 @@ pub struct RequestReport {
     pub idle_ms: Option<u64>,
     /// Milliseconds from the send to the response read, or to the failure.
     pub elapsed_ms: u64,
+    // llmlint: ignore-block[invalid_states_unrepresentable] The agreed surface states these three as flat fields beside one another, so an embedder's record of a report has one column each and a transport error after the headers keeps its status; folding the status and the error into the outcome's variants would change the serialized shape the engine's task is built against. Only a source fills them, through `RequestReport::sent` and its own one place that ends a report, which sets all three together.
     /// How it ended.
     pub outcome: RequestOutcome,
     /// The status of the response whose headers arrived; `None` only when none arrived, so a
@@ -145,6 +147,7 @@ pub struct RequestReport {
     /// The transport error's text; `None` unless [`outcome`](Self::outcome) is
     /// [`RequestOutcome::TransportError`].
     pub error: Option<String>,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
 }
 
 impl RequestReport {

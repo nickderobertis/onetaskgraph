@@ -2258,6 +2258,7 @@ fn every_attachment_request_is_reported_once_with_its_stage_however_it_ended() {
     // … and the document's through the source's read of one, inside the same gate's scope as
     // the engine makes each of its calls: the engine itself reads a document's image only to
     // carry it into a render.
+    let through_the_engine = gate.reports().len();
     struct Secrets;
     impl onetaskgraph_plugin_api::SecretResolver for Secrets {
         fn get(&self, variable: &str) -> Option<secrecy::SecretString> {
@@ -2331,6 +2332,28 @@ fn every_attachment_request_is_reported_once_with_its_stage_however_it_ended() {
         assert_eq!(report.error, None);
     }
     assert!(reports.iter().any(|report| report.kind == "mutation"));
+    // On the simulated clock each time is exact: a request took as long as the board held its
+    // answer, and the source had been idle since the board released the answer before it —
+    // none before, for the first request the engine's source sent.
+    let millis = |time: Duration| u64::try_from(time.as_millis()).unwrap();
+    assert_eq!(reports[0].idle_ms, None);
+    for at in 0..through_the_engine {
+        assert_eq!(
+            reports[at].elapsed_ms,
+            millis(calls[at].answered - calls[at].at),
+            "request {at}: {:?}",
+            reports[at]
+        );
+        assert!(reports[at].elapsed_ms > 0, "the board held every answer");
+        if at > 0 {
+            assert_eq!(
+                reports[at].idle_ms,
+                Some(millis(calls[at].at - calls[at - 1].answered)),
+                "request {at}: {:?}",
+                reports[at]
+            );
+        }
+    }
     let sizes = |operation: &str, size: fn(&onetaskgraph_plugin_api::RequestReport) -> u64| {
         gate.reports_of(operation)
             .iter()

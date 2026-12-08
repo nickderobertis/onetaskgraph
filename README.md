@@ -3742,7 +3742,7 @@ repository-visibility read and each attachment request; a Linear source and a fo
 Markdown do not report yet, and a stdio plugin's own requests are not carried over the protocol.
 
 **A request that fails in transit says what it was doing.** A GitHub board keeps no connection
-idle longer than ten seconds — GitHub closes an idle one within thirty, and a request written
+idle longer than 10 seconds — GitHub closes an idle one within thirty, and a request written
 onto a connection closed during a pause fails — and a send that fails, or an answer that cannot
 be read to its end, names the operation, says when it was a write whose outcome is unknown, and
 says how long the source had been idle: `GitHub GraphQL request failed while updating an

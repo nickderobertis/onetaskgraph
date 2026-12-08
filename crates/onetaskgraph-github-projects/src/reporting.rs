@@ -19,6 +19,7 @@ use onetaskgraph_plugin_api::{RequestOutcome, RequestReport};
 use secrecy::ExposeSecret;
 
 use crate::GitHubProjectsSource;
+use crate::accounting::Mode;
 
 /// The longest a connection may sit idle in either of this source's clients and still be sent
 /// on: past it the pool discards the connection at checkout and the request opens a new one.
@@ -53,8 +54,8 @@ pub(crate) mod kind {
 pub(crate) struct Sending {
     report: RequestReport,
     started: Duration,
-    /// Whether it changes something at GitHub, so that an outcome nobody read is unknown.
-    write: bool,
+    /// Whether it reads or writes: a write's outcome is unknown when nobody read its answer.
+    mode: Mode,
 }
 
 /// How a request ended, as [`GitHubProjectsSource::ended`] is told it.
@@ -75,10 +76,9 @@ impl Sending {
     /// it was a write of unknown outcome, when it was one, and how long this source had been
     /// idle. Leads with whatever separates it from the words before it.
     pub(crate) fn circumstances(&self) -> String {
-        let write = if self.write {
-            " (a write: it may or may not have taken effect)"
-        } else {
-            ""
+        let write = match self.mode {
+            Mode::Write => " (a write: it may or may not have taken effect)",
+            Mode::Read => "",
         };
         match self.report.idle_ms {
             Some(idle) => format!(
@@ -112,7 +112,7 @@ impl GitHubProjectsSource {
         kind: &'static str,
         attempt: u32,
         request_bytes: usize,
-        write: bool,
+        mode: Mode,
     ) -> Sending {
         let started = self.clock.now();
         let previous = *self
@@ -126,7 +126,7 @@ impl GitHubProjectsSource {
         Sending {
             report,
             started,
-            write,
+            mode,
         }
     }
 

@@ -6938,7 +6938,11 @@ impl GitHubProjectsSource {
             },
             number,
             body.len(),
-            mutation,
+            if mutation {
+                accounting::Mode::Write
+            } else {
+                accounting::Mode::Read
+            },
         );
         let response = match client
             .post(self.endpoint.clone())

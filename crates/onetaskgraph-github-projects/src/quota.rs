@@ -113,7 +113,13 @@ impl GitHubProjectsSource {
         .await?;
         let endpoint = accounting::Endpoint::parse(accounting::Method::Get, "/rate_limit")
             .expect("a literal REST endpoint template");
-        let sending = self.sending(endpoint.name(), crate::reporting::kind::REST, 1, 0, false);
+        let sending = self.sending(
+            endpoint.name(),
+            crate::reporting::kind::REST,
+            1,
+            0,
+            endpoint.method().mode(),
+        );
         let response = match client
             .get(url)
             .bearer_auth(self.token.expose_secret())

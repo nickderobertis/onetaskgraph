@@ -335,7 +335,7 @@ impl GitHubProjectsSource {
                     .body()
                     .and_then(reqwest::Body::as_bytes)
                     .map_or(0, <[u8]>::len),
-                mutation,
+                method.mode(),
             );
             let response = client.execute(attempt).await;
             self.paced(ticket, mutation);
