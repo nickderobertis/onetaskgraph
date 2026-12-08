@@ -943,7 +943,12 @@ fn every_request_answered_with_readings_or_without_ends_once_and_a_refused_one_n
 fn a_request_failing_in_transport_before_any_header_ends_once() {
     // A port nothing listens on: the connection is refused before any byte of an answer.
     let unbound = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-    let endpoint = format!("http://{}/graphql", unbound.local_addr().unwrap());
+    // An endpoint that spells the credential, as one behind a proxy keyed by it would: the
+    // client's error names the address it could not reach, and the address holds the key.
+    let endpoint = format!(
+        "http://{}/graphql?key={CREDENTIAL}",
+        unbound.local_addr().unwrap()
+    );
     drop(unbound);
     let setup = Setup::at_endpoint(1, &endpoint);
     let gate = Recording::new(&setup.board, None);
@@ -955,6 +960,11 @@ fn a_request_failing_in_transport_before_any_header_ends_once() {
         Err(error) => error.to_string(),
     };
     assert!(said.contains("request failed"), "{said}");
+    // The report's error is that text with the credential taken out of it.
+    let reports = gate.reports();
+    let error = reports[0].error.as_deref().expect("a transport error");
+    assert!(error.contains("/graphql?key=[credential]"), "{error}");
+    assert!(!serialized(&reports).contains(CREDENTIAL), "{reports:#?}");
     let quota = runtime.block_on(engine.quota(&board()));
     assert!(quota.is_err(), "the quota read fails in transport too");
     let asked = gate.asked().len();
@@ -997,8 +1007,13 @@ fn a_request_dropped_while_in_flight_ends_once() {
 #[test]
 fn a_repository_visibility_read_failing_in_transport_ends_once() {
     // The repository read's connection closed with nothing answered — a transport failure
-    // before any header — and its answer cut short part way through the body, after them.
-    for (fault, status) in [(Fault::Unanswered, None), (Fault::CutShort, Some(200))] {
+    // before any header — its answer cut short part way through the body, after them, and its
+    // answer a non-success status, which is no transport failure at all.
+    for (fault, status) in [
+        (Fault::Unanswered, None),
+        (Fault::CutShort, Some(200)),
+        (Fault::Status(500), Some(500)),
+    ] {
         let (setup, front) = Setup::fronted(2, Some("private"));
         front.fault_next(A_REPOSITORY_READ, fault);
         let gate = Recording::new(&setup.board, None);
@@ -1027,16 +1042,25 @@ fn a_repository_visibility_read_failing_in_transport_ends_once() {
             "every admitted request ended once, the failed repository read among them"
         );
         assert_eq!(setup.board.status(&ticket(1)).as_deref(), Some("Todo"));
-        // One report for each repository read sent, saying it failed in transit — with the
-        // status of the answer whose headers arrived, when they did.
+        // One report for each repository read sent, saying how it ended — with the status of
+        // the answer whose headers arrived, when they did.
         let reports = gate.reports();
         let reported = repository_reads(&reports);
         assert_eq!(reported.len(), reads, "{fault:?}: {reported:#?}");
+        let in_transit = !matches!(fault, Fault::Status(_));
         for report in &reported {
             assert_eq!(report.kind, "rest", "{fault:?}");
-            assert_eq!(report.outcome, RequestOutcome::TransportError, "{fault:?}");
+            assert_eq!(
+                report.outcome,
+                if in_transit {
+                    RequestOutcome::TransportError
+                } else {
+                    RequestOutcome::Refused
+                },
+                "{fault:?}"
+            );
             assert_eq!(report.http_status, status, "{fault:?}");
-            assert!(report.error.is_some(), "{fault:?}: {report:?}");
+            assert_eq!(report.error.is_some(), in_transit, "{fault:?}: {report:?}");
         }
         gate.assert_each_report_precedes_its_end();
         assert!(!serialized(&reports).contains(CREDENTIAL));
@@ -1079,7 +1103,6 @@ fn every_request_the_board_receives_is_reported_once_in_order_however_it_ended()
     let engine = setup.engine().with_request_gate(gate.clone());
     let runtime = runtime();
 
-    // A read; a batch of writes; a quota read.
     runtime
         .block_on(engine.task(&ticket_id(0)))
         .expect("the task is read");

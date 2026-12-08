@@ -2424,6 +2424,34 @@ fn every_attachment_request_is_reported_once_with_its_stage_however_it_ended() {
         assert_reports_hold_no_credential_and_no_image(&gate.reports(), &images);
     }
 
+    // An upload the board refuses outright, with a status that is no rate limit: one report,
+    // refused, and it is not sent again.
+    let clock = SimulatedClock::start(1);
+    let plan = Plan::new(&clock, 0, None);
+    let linked = Linked::to(&plan, &clock);
+    let images = landed_and_changed(&plan, &linked);
+    let gate = UploadGate::new(false);
+    let engine = linked.engine(gate.clone());
+    plan.board.refuse(Refusal {
+        stage: Stage::Upload,
+        status: 422,
+        headers: String::new(),
+        body: "Unprocessable".into(),
+        remaining: 1,
+    });
+    let refused = runtime.block_on(engine.copy(&to_board()));
+    let said = match &refused {
+        Ok(report) => serde_json::to_string(report).unwrap(),
+        Err(error) => error.to_string(),
+    };
+    assert!(said.contains("upload returned HTTP 422"), "{said}");
+    let reported = gate.reports_of(UPLOAD);
+    assert_eq!(reported.len(), 1, "{reported:#?}");
+    assert_eq!(reported[0].outcome, RequestOutcome::Refused);
+    assert_eq!(reported[0].http_status, Some(422));
+    assert_eq!(reported[0].error, None);
+    assert_reports_hold_no_credential_and_no_image(&gate.reports(), &images);
+
     // An upload the board refuses with a rate limit, and answers when it is sent again.
     let clock = SimulatedClock::start(1);
     let plan = Plan::new(&clock, 0, None);
