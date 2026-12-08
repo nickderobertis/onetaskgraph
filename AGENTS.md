@@ -1728,7 +1728,8 @@ them do; this is the inventory of what is owed, not a status board.
      decided on what it left, in a folder of Markdown and, from one machine, on a board and in
      Linear; an ordinary document write made at that same moment in a folder waits for the
      approval's write and lands beside it; and a source hosted over the stdio plugin protocol
-     refuses both writes as `approval-unconditional`, its file byte for byte.
+     refuses both writes as `approval-unconditional`, its file byte for byte; and a hosted
+     approval whose machine lock cannot be taken fails, writing nothing.
 
 ## The public boundary
 

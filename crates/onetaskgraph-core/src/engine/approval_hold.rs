@@ -48,8 +48,10 @@ pub(super) enum Hosted {
 /// accepting their residual race and refusing approvals there: change this one value.
 pub(super) const HOSTED: Hosted = Hosted::NarrowedRace;
 
+// llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] These two names are the seam this module exists for: which backends are given `HOSTED` while their owner decides between the two answers. A plugin declaring this for itself is a new member of the plugin contract, which rebuilds and re-tests every plugin and is that contract's owner's to add once the answer is settled.
 /// The plugins whose backend is hosted and takes no precondition on a write.
 const HOSTED_PLUGINS: [&str; 2] = ["github-projects", "linear"];
+// llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
 
 /// How long an approval waits for another on this host to let go of a hosted document.
 const PATIENCE: Duration = Duration::from_secs(60);
@@ -181,8 +183,13 @@ impl HostLock {
                     return Ok(Self { file, path });
                 }
                 Ok(()) | Err(std::fs::TryLockError::WouldBlock) => {}
+                // No journey reaches this: it is the kernel refusing a lock on a file this just
+                // opened, which nothing a test controls produces. It answers as the open above
+                // does, which the approval journeys drive to a failure that writes nothing.
                 Err(std::fs::TryLockError::Error(error)) => return Err(failed(error.to_string())),
             }
+            // No journey waits this out: it would hold a test for the whole of `PATIENCE`.
+            // The wait it ends is driven by the journeys in which two approvals take turns.
             if started.elapsed() > PATIENCE {
                 return Err(failed(
                     "another approval on this host still holds it".to_owned(),

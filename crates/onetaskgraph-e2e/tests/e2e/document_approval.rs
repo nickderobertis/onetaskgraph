@@ -624,9 +624,8 @@ fn in_turn(
             std::fs::remove_file(&entered).expect("the first write's mark");
         }
         let behind = scope.spawn(|| store.run(second.0, Some(&second.1.to_string())));
-        // llmlint: ignore-block[tests_hold_no_nonfunctional_thresholds] A writer waiting on a lock emits nothing to synchronise on, so what is observed is the absence of its next step for this long. It bounds nothing about speed: under the lock that step cannot happen however slow the machine is, so the wait can never fail a correct build, only give an unheld second writer time to be caught.
+        // llmlint: ignore-block[tests_hold_no_nonfunctional_thresholds] A writer waiting on a lock emits nothing to synchronise on, so what is observed, decided and asserted here is the absence of its next step for this long. It bounds nothing about speed: under the lock that step cannot happen however slow the machine is, so the wait can never fail a correct build, only give an unheld second writer time to be caught.
         std::thread::sleep(std::time::Duration::from_millis(750));
-        // llmlint: ignore-end[tests_hold_no_nonfunctional_thresholds]
         let overtook = match waits {
             Waits::BeforeItsRead => entered.exists() || behind.is_finished(),
             Waits::BeforeItsWrite => behind.is_finished(),
@@ -643,6 +642,7 @@ fn in_turn(
             !overtook,
             "the second writer got past the first while the first held the document"
         );
+        // llmlint: ignore-end[tests_hold_no_nonfunctional_thresholds]
         answers
     })
 }
@@ -766,6 +766,41 @@ fn two_approvals_of_one_hosted_document_from_one_machine_take_turns() {
     for name in ["board", "linear"] {
         let id = store.design_in(name);
         takes_turns(&store, &gate, &id);
+    }
+}
+
+#[test]
+fn a_hosted_approval_whose_machine_lock_cannot_be_taken_writes_nothing() {
+    let store = Store::hosted();
+    store.seed();
+    let nowhere = store
+        .sandbox
+        .subdirectory("inputs")
+        .join("no-such-directory");
+    for name in ["board", "linear"] {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), "ada", None).to_string();
+        for verb in [record(BAR).to_vec(), UNDO.to_vec()] {
+            let mut command = store.sandbox.command();
+            command
+                .args(&verb)
+                .arg("--json")
+                .write_stdin(approved.clone());
+            // Wherever this platform looks for its temporary directory, there is none.
+            for variable in ["TMPDIR", "TMP", "TEMP"] {
+                command.env(variable, &nowhere);
+            }
+            let output = command.assert().get_output().clone();
+            assert_eq!(output.status.code(), Some(1), "{name}: {}", stdout(&output));
+            let failed = answer(&output);
+            let message = failed["failure"]["message"].as_str().unwrap_or_default();
+            assert!(
+                message.contains("could not lock") && message.contains("next:"),
+                "{name}: {failed}"
+            );
+            assert!(failed.get("key").is_none(), "{name}: {failed}");
+        }
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
     }
 }
 
