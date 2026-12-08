@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.1...onetaskgraph-core-v0.18.2) - 2026-12-08
+
+### Fixed
+
+- *(copy)* preserve valid attestations across equivalent tracker formatting ([#4159](https://github.com/nickderobertis/onetaskgraph/pull/4159))
+
 ## [0.18.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.0...onetaskgraph-core-v0.18.1) - 2026-12-06
 
 ### Added
