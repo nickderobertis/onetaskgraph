@@ -15,7 +15,8 @@ use std::time::Duration;
 
 use onetaskgraph_core::{CommentBatch, Engine, GlobalId, UpdateBatch};
 use onetaskgraph_plugin_api::{
-    GatedRequest, NativeId, QuotaReading, RequestGate, SharedClock, SourceError, SourceName,
+    GatedRequest, NativeId, QuotaReading, RequestGate, RequestOutcome, RequestReport, SharedClock,
+    SourceError, SourceName,
 };
 use serde_json::{Value, json};
 
@@ -50,6 +51,15 @@ enum At {
     Refuse(usize),
     /// Sleep this long on the engine's clock before answering.
     Wait(usize, Duration, SharedClock),
+    /// Refuse every request drawing on this resource.
+    RefuseResource(&'static str),
+}
+
+/// One thing a gate was told about a request it admitted, in the order told.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Told {
+    Reported,
+    Ended,
 }
 
 /// A gate recording every ask — with how many requests the board had received when it was
@@ -59,6 +69,12 @@ struct Recording {
     asked: Mutex<Vec<(GatedRequest, usize)>>,
     told: Mutex<Vec<QuotaReading>>,
     ended: Mutex<usize>,
+    /// Every report the gate was handed, in the order handed.
+    reports: Mutex<Vec<RequestReport>>,
+    /// Every report and every end, in the order told.
+    order: Mutex<Vec<Told>>,
+    /// Once set, every request is refused.
+    shut: std::sync::atomic::AtomicBool,
     at: Option<At>,
 }
 
@@ -69,8 +85,31 @@ impl Recording {
             asked: Mutex::new(Vec::new()),
             told: Mutex::new(Vec::new()),
             ended: Mutex::new(0),
+            reports: Mutex::new(Vec::new()),
+            order: Mutex::new(Vec::new()),
+            shut: std::sync::atomic::AtomicBool::new(false),
             at,
         })
+    }
+
+    fn reports(&self) -> Vec<RequestReport> {
+        self.reports.lock().unwrap().clone()
+    }
+
+    /// Refuse every request asked about from here on.
+    fn shut(&self) {
+        self.shut.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    /// Every request this gate admitted was reported once, and each report reached it before
+    /// that request's end: the two alternate, a report and then its end, with nothing between.
+    #[track_caller]
+    fn assert_each_report_precedes_its_end(&self) {
+        let order = self.order.lock().unwrap().clone();
+        let expected: Vec<Told> = (0..self.reports().len())
+            .flat_map(|_| [Told::Reported, Told::Ended])
+            .collect();
+        assert_eq!(order, expected, "a report, then that request's end");
     }
 
     fn asked(&self) -> Vec<(GatedRequest, usize)> {
@@ -96,7 +135,11 @@ impl RequestGate for Recording {
             asked.push((request.clone(), self.board.served_count()));
             asked.len()
         };
+        if self.shut.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(refusal(n));
+        }
         match &self.at {
+            Some(At::RefuseResource(resource)) if request.resource == *resource => Err(refusal(n)),
             Some(At::Refuse(at)) if n == *at => Err(refusal(n)),
             Some(At::Wait(at, length, clock)) if n == *at => {
                 clock
@@ -117,7 +160,120 @@ impl RequestGate for Recording {
 
     fn request_ended(&self) {
         *self.ended.lock().unwrap() += 1;
+        self.order.lock().unwrap().push(Told::Ended);
     }
+
+    fn request_reported(&self, report: &RequestReport) {
+        self.reports.lock().unwrap().push(report.clone());
+        self.order.lock().unwrap().push(Told::Reported);
+    }
+}
+
+/// What a [`Front`] does to the answer of one request, having sent it on to the board.
+#[derive(Debug, Clone, Copy)]
+enum Fault {
+    /// Close the connection with nothing answered.
+    Unanswered,
+    /// Send the board's status line and headers and half the body they declare, then close.
+    CutShort,
+    /// Answer with this status in place of the board's answer.
+    Status(u16),
+}
+
+/// The board's own front door, for a journey that needs an answer to go wrong in transit: every
+/// request is sent on to the board, which receives and records it as ever, and the answer is
+/// relayed — but for the next request a [`Front::fault_next`] names.
+struct Front {
+    faults: Arc<Mutex<Vec<(&'static str, Fault)>>>,
+}
+
+impl Front {
+    /// Put a front before the board `config` names, and point `config` at it.
+    fn before(config: &mut Value) -> Self {
+        use onetaskgraph_e2e_support::loopback::{self, After, Upstream};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+        let board: std::net::SocketAddr = config["endpoint"]
+            .as_str()
+            .and_then(|endpoint| endpoint.strip_prefix("http://"))
+            .and_then(|rest| rest.split('/').next())
+            .and_then(|address| address.parse().ok())
+            .expect("the board's address");
+        config["endpoint"] = json!(format!("http://{}/graphql", listener.local_addr().unwrap()));
+        let faults: Arc<Mutex<Vec<(&'static str, Fault)>>> = Arc::default();
+        let owed = Arc::clone(&faults);
+        loopback::serve_each(listener, move || {
+            let mut upstream = Upstream::new(board);
+            let owed = Arc::clone(&owed);
+            move |sent: &loopback::Request, stream: &mut std::net::TcpStream| {
+                use std::io::Write;
+                let whole = String::from_utf8_lossy(&sent.bytes()).into_owned();
+                let fault = {
+                    let mut owed = owed.lock().unwrap();
+                    owed.iter()
+                        .position(|(needle, _)| whole.contains(needle))
+                        .map(|at| owed.remove(at).1)
+                };
+                let response = upstream.forward(&sent.bytes());
+                let answer = match fault {
+                    Some(Fault::Unanswered) => return After::Close,
+                    Some(Fault::CutShort) => {
+                        let head = response
+                            .windows(4)
+                            .position(|window| window == b"\r\n\r\n")
+                            .expect("the board's answer has a head")
+                            + 4;
+                        let kept = head + (response.len() - head) / 2;
+                        assert!(kept < response.len(), "a body to cut short");
+                        stream
+                            .write_all(&response[..kept])
+                            .expect("the cut answer is relayed");
+                        return After::Close;
+                    }
+                    Some(Fault::Status(status)) => format!(
+                        "HTTP/1.1 {status} Refused\r\nContent-Type: application/json\r\n\
+                         Content-Length: 2\r\n\r\n{{}}"
+                    )
+                    .into_bytes(),
+                    None => response,
+                };
+                if answer.is_empty() {
+                    return After::Close;
+                }
+                stream.write_all(&answer).expect("the answer is relayed");
+                After::KeepOpen
+            }
+        });
+        Self { faults }
+    }
+
+    /// Do `fault` to the answer of the next request whose head or body holds `needle`.
+    fn fault_next(&self, needle: &'static str, fault: Fault) {
+        self.faults.lock().unwrap().push((needle, fault));
+    }
+}
+
+/// The body of a GraphQL request carrying a mutation, as it is spelled on the wire.
+const A_MUTATION: &str = "\"query\":\"mutation";
+const A_GRAPHQL_REQUEST: &str = "POST /graphql";
+const A_QUOTA_READ: &str = "GET /rate_limit";
+const A_REPOSITORY_READ: &str = "GET /repos/";
+
+/// The fixture board's credential, as the sandbox's secrets file gives it.
+const CREDENTIAL: &str = "test-token";
+
+/// The name a report gives the GraphQL `document` the board received: the plugin's own
+/// inventory name for it, read from the one place the plugin keeps it.
+fn operation_of(document: &str) -> String {
+    use onetaskgraph_github_projects::accounting::{RateLimit, Request};
+    Request::graphql(document, &json!({}), None, None)
+        .answered(RateLimit::default())
+        .name()
+        .to_owned()
+}
+
+/// Every report serialized as the JSON an embedder would keep.
+fn serialized(reports: &[RequestReport]) -> String {
+    serde_json::to_string(reports).expect("reports serialize")
 }
 
 struct Setup {
@@ -142,6 +298,20 @@ impl Setup {
             "board": {"plugin":"github-projects","config":config},
         })));
         Self { sandbox, board }
+    }
+
+    /// A board holding `tickets` tickets behind a [`Front`], declared `visibility` when given.
+    fn fronted(tickets: usize, visibility: Option<&str>) -> (Self, Front) {
+        let sandbox = Sandbox::new();
+        let (mut config, board) =
+            github_projects_with_items(&sandbox, (0..tickets).map(|n| issue(&ticket(n))).collect());
+        let front = Front::before(&mut config);
+        let mut source = json!({"plugin":"github-projects","config":config});
+        if let Some(visibility) = visibility {
+            source["visibility"] = json!(visibility);
+        }
+        sandbox.project_document(&document(&json!({"board": source})));
+        (Self { sandbox, board }, front)
     }
 
     /// The same, its source sent to `endpoint` instead of the board.
@@ -309,6 +479,27 @@ fn with_no_gate_installed_the_board_receives_the_same_requests() {
         .block_on(plain.engine().update_tasks(&board(), &updates(0..100)))
         .expect("the batch runs");
     assert_eq!(gated.board.served(), plain.board.served());
+    // And a gate that implements none of `request_reported` — every gate written before there
+    // were reports — changes nothing either.
+    struct Unreporting;
+    #[async_trait::async_trait]
+    impl RequestGate for Unreporting {
+        async fn before_request(&self, _: &GatedRequest) -> Result<(), SourceError> {
+            Ok(())
+        }
+        fn after_response(&self, _: &[QuotaReading]) {}
+    }
+    let unreporting = Setup::new(100);
+    runtime
+        .block_on(
+            unreporting
+                .engine()
+                .with_request_gate(Arc::new(Unreporting))
+                .update_tasks(&board(), &updates(0..100)),
+        )
+        .expect("the batch runs");
+    assert_eq!(unreporting.board.served(), plain.board.served());
+    assert!(!plain.board.served().is_empty());
 }
 
 /// The 60 comments the comment batch adds, round the board's tickets.
@@ -636,71 +827,69 @@ fn a_wait_at_the_thirtieth_request_holds_it_on_the_simulated_clock() {
     assert!(calls[28].at < calls[28].answered + wait);
 }
 
+/// The reports among `reports` of a repository read, which a private board makes over REST.
+fn repository_reads(reports: &[RequestReport]) -> Vec<RequestReport> {
+    reports
+        .iter()
+        .filter(|report| report.operation == "GET /repos/{owner}/{repo}")
+        .cloned()
+        .collect()
+}
+
+/// How many repository reads the board received.
+fn repository_reads_received(board: &GitHubBoardFields) -> usize {
+    board
+        .documents()
+        .iter()
+        .filter(|document| document.starts_with("GET /repos/"))
+        .count()
+}
+
 #[test]
 fn a_private_board_s_repository_visibility_read_is_asked_and_its_refusal_sends_it_not() {
     for refusing in [false, true] {
-        let sandbox = Sandbox::new();
-        let (config, github) = github_projects_with_items(&sandbox, vec![issue(&ticket(1))]);
         // Declared private, the board reads each destination's visibility before a write: the
         // repository's over REST.
-        sandbox.project_document(&document(&json!({
-            "board": {"plugin":"github-projects","config":config,"visibility":"private"},
-        })));
-        let setup = Setup {
-            sandbox,
-            board: github,
-        };
-        struct Visibility {
-            asked: Mutex<Vec<GatedRequest>>,
-            refusing: bool,
-        }
-        #[async_trait::async_trait]
-        impl RequestGate for Visibility {
-            async fn before_request(&self, request: &GatedRequest) -> Result<(), SourceError> {
-                self.asked.lock().unwrap().push(request.clone());
-                if self.refusing && request.resource == "core" {
-                    return Err(SourceError::Refused {
-                        message: "the caller's gate refused the visibility read".into(),
-                    });
-                }
-                Ok(())
-            }
-            fn after_response(&self, _readings: &[QuotaReading]) {}
-        }
-        let gate = Arc::new(Visibility {
-            asked: Mutex::new(Vec::new()),
-            refusing,
-        });
+        let (setup, _front) = Setup::fronted(2, Some("private"));
+        let gate = Recording::new(&setup.board, refusing.then_some(At::RefuseResource("core")));
         let engine = setup.engine().with_request_gate(gate.clone());
-        let id = GlobalId {
-            source: board(),
-            native: NativeId(ticket(1)),
-        };
-        let written = runtime().block_on(
-            engine.set_task_status(&id, onetaskgraph_plugin_api::StatusCategory::InProgress),
-        );
-        let asked = gate.asked.lock().unwrap().clone();
+        let written = runtime().block_on(engine.set_task_status(
+            &ticket_id(1),
+            onetaskgraph_plugin_api::StatusCategory::InProgress,
+        ));
+        let asked = gate.asked();
         assert!(
             asked
                 .iter()
-                .any(|request| request.resource == "core" && !request.content_creating),
+                .any(|(request, _)| request.resource == "core" && !request.content_creating),
             "the repository read was asked about: {asked:?}"
         );
-        let reads = setup
-            .board
-            .documents()
-            .iter()
-            .filter(|document| document.starts_with("GET /repos/"))
-            .count();
+        let reads = repository_reads_received(&setup.board);
+        let reports = gate.reports();
+        let reported = repository_reads(&reports);
         if refusing {
             let said = written.expect_err("the write is refused").to_string();
-            assert!(said.contains("refused the visibility read"), "{said}");
+            assert!(said.contains("the caller's gate refused request"), "{said}");
             assert_eq!(reads, 0, "the repository was not read");
             assert_eq!(setup.board.status(&ticket(1)).as_deref(), Some("Todo"));
+            assert_eq!(reported, [], "a read never sent has no report");
         } else {
             written.expect("the write lands");
             assert!(reads >= 1);
+            // One report for each repository read the board received, each answered.
+            assert_eq!(reported.len(), reads, "{reported:#?}");
+            for report in &reported {
+                assert_eq!(report.kind, "rest");
+                assert_eq!(report.source, "board");
+                assert_eq!(report.outcome, RequestOutcome::Answered);
+                assert_eq!(report.http_status, Some(200));
+                assert_eq!(report.error, None);
+            }
         }
+        // Whichever way, one report per request the board received, each before its end.
+        assert_eq!(reports.len(), setup.board.documents().len());
+        gate.assert_each_report_precedes_its_end();
+        assert!(!serialized(&reports).contains(CREDENTIAL));
     }
 }
 
@@ -807,75 +996,328 @@ fn a_request_dropped_while_in_flight_ends_once() {
 
 #[test]
 fn a_repository_visibility_read_failing_in_transport_ends_once() {
-    use onetaskgraph_e2e_support::loopback::{self, After, Upstream};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let sandbox = Sandbox::new();
-    let (mut config, github) = github_projects_with_items(&sandbox, vec![issue(&ticket(1))]);
-    // In front of the board: every request forwarded but a repository read, whose connection
-    // is closed with nothing answered — a transport failure before any header.
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
-    let board_address: std::net::SocketAddr = config["endpoint"]
-        .as_str()
-        .and_then(|endpoint| endpoint.strip_prefix("http://"))
-        .and_then(|rest| rest.split('/').next())
-        .and_then(|address| address.parse().ok())
-        .expect("the board's address");
-    config["endpoint"] = json!(format!("http://{}/graphql", listener.local_addr().unwrap()));
-    let dropped = Arc::new(AtomicUsize::new(0));
-    let counted = Arc::clone(&dropped);
-    loopback::serve_each(listener, move || {
-        let mut upstream = Upstream::new(board_address);
-        let counted = Arc::clone(&counted);
-        move |sent: &loopback::Request, stream: &mut std::net::TcpStream| {
-            use std::io::Write;
-            if sent.line().starts_with("GET /repos/") {
-                counted.fetch_add(1, Ordering::SeqCst);
-                return After::Close;
-            }
-            let response = upstream.forward(&sent.bytes());
-            if response.is_empty() {
-                return After::Close;
-            }
-            stream.write_all(&response).expect("the answer is relayed");
-            After::KeepOpen
+    // The repository read's connection closed with nothing answered — a transport failure
+    // before any header — and its answer cut short part way through the body, after them.
+    for (fault, status) in [(Fault::Unanswered, None), (Fault::CutShort, Some(200))] {
+        let (setup, front) = Setup::fronted(2, Some("private"));
+        front.fault_next(A_REPOSITORY_READ, fault);
+        let gate = Recording::new(&setup.board, None);
+        let engine = setup.engine().with_request_gate(gate.clone());
+        let written = runtime().block_on(engine.set_task_status(
+            &ticket_id(1),
+            onetaskgraph_plugin_api::StatusCategory::InProgress,
+        ));
+        let said = written
+            .expect_err("an unreadable visibility refuses the write")
+            .to_string();
+        assert!(
+            said.contains("could not read whether repository"),
+            "{fault:?}: {said}"
+        );
+        let reads = repository_reads_received(&setup.board);
+        assert!(reads >= 1, "{fault:?}: the repository was read");
+        let asked = gate.asked();
+        assert!(
+            asked.iter().any(|(request, _)| request.resource == "core"),
+            "the repository read was asked about: {asked:?}"
+        );
+        assert_eq!(
+            gate.ended(),
+            asked.len(),
+            "every admitted request ended once, the failed repository read among them"
+        );
+        assert_eq!(setup.board.status(&ticket(1)).as_deref(), Some("Todo"));
+        // One report for each repository read sent, saying it failed in transit — with the
+        // status of the answer whose headers arrived, when they did.
+        let reports = gate.reports();
+        let reported = repository_reads(&reports);
+        assert_eq!(reported.len(), reads, "{fault:?}: {reported:#?}");
+        for report in &reported {
+            assert_eq!(report.kind, "rest", "{fault:?}");
+            assert_eq!(report.outcome, RequestOutcome::TransportError, "{fault:?}");
+            assert_eq!(report.http_status, status, "{fault:?}");
+            assert!(report.error.is_some(), "{fault:?}: {report:?}");
         }
-    });
-    sandbox.project_document(&document(&json!({
-        "board": {"plugin":"github-projects","config":config,"visibility":"private"},
-    })));
-    let setup = Setup {
-        sandbox,
-        board: github,
-    };
-    let gate = Recording::new(&setup.board, None);
-    let engine = setup.engine().with_request_gate(gate.clone());
-    let written = runtime().block_on(engine.set_task_status(
-        &ticket_id(1),
-        onetaskgraph_plugin_api::StatusCategory::InProgress,
-    ));
-    let said = written
-        .expect_err("an unreadable visibility refuses the write")
-        .to_string();
-    assert!(said.contains("could not read whether repository"), "{said}");
-    assert!(
-        dropped.load(Ordering::SeqCst) >= 1,
-        "the repository was read"
-    );
-    let asked = gate.asked();
-    assert!(
-        asked.iter().any(|(request, _)| request.resource == "core"),
-        "the repository read was asked about: {asked:?}"
-    );
-    assert_eq!(
-        gate.ended(),
-        asked.len(),
-        "every admitted request ended once, the failed repository read among them"
-    );
-    assert_eq!(setup.board.status(&ticket(1)).as_deref(), Some("Todo"));
+        gate.assert_each_report_precedes_its_end();
+        assert!(!serialized(&reports).contains(CREDENTIAL));
+    }
 }
 
-/// A gate writing down, in order, every ask, every response's readings, every cost reported
-/// and every end — so where a cost arrives among the others is what a test reads.
+/// What a read of ticket `n` through `engine` said, having failed: the engine's own error, or
+/// the one its answer carries for the source.
+fn read_failure(runtime: &tokio::runtime::Runtime, engine: &Engine, n: usize) -> String {
+    match runtime.block_on(engine.task(&ticket_id(n))) {
+        Ok(response) => {
+            let errors = serde_json::to_value(&response).unwrap()["errors"].clone();
+            assert!(
+                errors.as_array().is_some_and(|errors| !errors.is_empty()),
+                "the read of ticket {n} failed: {errors}"
+            );
+            errors.to_string()
+        }
+        Err(error) => error.to_string(),
+    }
+}
+
+/// One update per ticket in `tickets`, each a new title and a new body.
+fn retitled(tickets: impl Iterator<Item = usize>) -> UpdateBatch {
+    let updates: Vec<Value> = tickets
+        .map(|n| {
+            json!({"item": format!("board:{}", ticket(n)),
+                   "title": format!("Retitled {}", ticket(n)),
+                   "body": format!("{} rewritten", ticket(n))})
+        })
+        .collect();
+    serde_json::from_value(json!({"schema_version": 1, "updates": updates})).expect("a batch")
+}
+
+#[test]
+fn every_request_the_board_receives_is_reported_once_in_order_however_it_ended() {
+    let (setup, front) = Setup::fronted(8, None);
+    setup.board.answer_from_windows(windows());
+    let gate = Recording::new(&setup.board, None);
+    let engine = setup.engine().with_request_gate(gate.clone());
+    let runtime = runtime();
+
+    // A read; a batch of writes; a quota read.
+    runtime
+        .block_on(engine.task(&ticket_id(0)))
+        .expect("the task is read");
+    let answer = runtime
+        .block_on(engine.update_tasks(&board(), &retitled(1..4)))
+        .expect("the batch runs");
+    assert!(outcomes(&answer).iter().all(|outcome| outcome == "written"));
+    runtime.block_on(engine.quota(&board())).expect("a reading");
+    // A read the board rate-limits, and answers when it is sent again.
+    let limited_at = setup.board.documents().len();
+    setup.board.rate_limit_next(1);
+    runtime
+        .block_on(engine.task(&ticket_id(4)))
+        .expect("the task is read on the retry");
+    // A read refused with a non-success status.
+    let refused_at = setup.board.documents().len();
+    front.fault_next(A_GRAPHQL_REQUEST, Fault::Status(502));
+    let said = read_failure(&runtime, &engine, 5);
+    assert!(said.contains("HTTP 502"), "{said}");
+    // A read whose connection closes with nothing answered.
+    let closed_at = setup.board.documents().len();
+    front.fault_next(A_GRAPHQL_REQUEST, Fault::Unanswered);
+    let said = read_failure(&runtime, &engine, 6);
+    assert!(
+        said.contains("GitHub GraphQL request failed while "),
+        "{said}"
+    );
+    // And a read the gate's admission refuses, which the board never receives.
+    let received = setup.board.documents();
+    gate.shut();
+    let said = read_failure(&runtime, &engine, 7);
+    assert!(said.contains("the caller's gate refused request"), "{said}");
+    assert_eq!(setup.board.documents(), received, "nothing more was sent");
+
+    // Exactly one report per request the board received, in the order they were sent.
+    let reports = gate.reports();
+    assert_eq!(reports.len(), received.len(), "{reports:#?}");
+    assert_eq!(
+        gate.asked().len(),
+        reports.len() + 1,
+        "the refused request was asked about and has no report"
+    );
+    for (report, document) in reports.iter().zip(&received) {
+        assert_eq!(report.source, "board");
+        let (kind, operation) = if document.starts_with("GET ") {
+            ("rest", document.clone())
+        } else if document.trim_start().starts_with("mutation") {
+            ("mutation", operation_of(document))
+        } else {
+            ("query", operation_of(document))
+        };
+        assert_eq!(report.kind, kind, "{document}");
+        assert_eq!(report.operation, operation, "{document}");
+        assert!(report.request_bytes > 0 || kind == "rest", "{report:?}");
+    }
+    for kind in ["query", "mutation", "rest"] {
+        assert!(
+            reports.iter().any(|report| report.kind == kind),
+            "a {kind} was reported: {reports:#?}"
+        );
+    }
+    // Each ended as the board ended it: the retry is attempt 2 of the same operation, and
+    // everything else a first attempt.
+    assert_eq!(received[limited_at], received[limited_at + 1], "the retry");
+    for (at, report) in reports.iter().enumerate() {
+        let (attempt, outcome, status) = if at == limited_at {
+            (1, RequestOutcome::RateLimited, Some(429))
+        } else if at == limited_at + 1 {
+            (2, RequestOutcome::Answered, Some(200))
+        } else if at == refused_at {
+            (1, RequestOutcome::Refused, Some(502))
+        } else if at == closed_at {
+            (1, RequestOutcome::TransportError, None)
+        } else {
+            (1, RequestOutcome::Answered, Some(200))
+        };
+        assert_eq!(report.attempt, attempt, "request {at}: {report:?}");
+        assert_eq!(report.outcome, outcome, "request {at}: {report:?}");
+        assert_eq!(report.http_status, status, "request {at}: {report:?}");
+        assert_eq!(
+            report.error.is_some(),
+            at == closed_at,
+            "an error only for the transport failure: {report:?}"
+        );
+        assert_eq!(
+            report.response_bytes.is_some(),
+            at != closed_at,
+            "a body was read but for the transport failure: {report:?}"
+        );
+        // No previous response for the source's first request, and one for every later one.
+        assert_eq!(
+            report.idle_ms.is_some(),
+            at != 0,
+            "request {at}: {report:?}"
+        );
+    }
+    assert_eq!(
+        reports[limited_at].operation,
+        reports[limited_at + 1].operation
+    );
+    assert_eq!(refused_at + 1, closed_at, "one request each");
+    assert_eq!(closed_at + 1, received.len());
+    gate.assert_each_report_precedes_its_end();
+
+    // And no report holds the credential or anything of a task: as an embedder would keep them.
+    let kept = serialized(&reports);
+    for withheld in [CREDENTIAL, "Retitled", "rewritten", "as filed", "Ticket G-"] {
+        assert!(!kept.contains(withheld), "{withheld:?} in {kept}");
+    }
+    let one = serde_json::to_value(&reports[closed_at]).unwrap();
+    assert_eq!(one["outcome"], "transport-error");
+    assert_eq!(one["http_status"], Value::Null);
+    assert_eq!(
+        serde_json::to_value(&reports[limited_at]).unwrap()["outcome"],
+        "rate-limited"
+    );
+    assert_eq!(
+        serde_json::to_value(&reports[refused_at]).unwrap()["outcome"],
+        "refused"
+    );
+    assert_eq!(
+        serde_json::to_value(&reports[0]).unwrap()["idle_ms"],
+        Value::Null
+    );
+    assert_eq!(
+        serde_json::to_value(&reports[0]).unwrap()["outcome"],
+        "answered"
+    );
+}
+
+#[test]
+fn a_mutation_whose_answer_is_cut_short_after_its_headers_is_reported_once_with_its_status() {
+    let (setup, front) = Setup::fronted(1, None);
+    let gate = Recording::new(&setup.board, None);
+    let engine = setup.engine().with_request_gate(gate.clone());
+    // The board answers the mutation `200 OK` with its headers, and the connection closes part
+    // way through the body they declare.
+    front.fault_next(A_MUTATION, Fault::CutShort);
+    let said = runtime()
+        .block_on(engine.set_task_status(
+            &ticket_id(0),
+            onetaskgraph_plugin_api::StatusCategory::InProgress,
+        ))
+        .expect_err("a write whose answer could not be read fails")
+        .to_string();
+    let mutations: Vec<String> = setup
+        .board
+        .documents()
+        .into_iter()
+        .filter(|document| document.trim_start().starts_with("mutation"))
+        .collect();
+    assert_eq!(mutations.len(), 1, "the board received it exactly once");
+    let operation = operation_of(&mutations[0]);
+    let message = said
+        .split_once("GitHub GraphQL response could not be read")
+        .map(|(_, rest)| rest)
+        .unwrap_or_else(|| panic!("the leading words are kept: {said}"));
+    assert!(
+        message.starts_with(&format!(
+            " while {operation} (a write: it may or may not have taken effect), "
+        )),
+        "it names the operation and that the write's outcome is unknown: {said}"
+    );
+    assert!(
+        message.contains("s after this source's previous response: "),
+        "it states the idle time: {said}"
+    );
+    let reported: Vec<RequestReport> = gate
+        .reports()
+        .into_iter()
+        .filter(|report| report.kind == "mutation")
+        .collect();
+    assert_eq!(reported.len(), 1, "{reported:#?}");
+    assert_eq!(reported[0].operation, operation);
+    assert_eq!(reported[0].outcome, RequestOutcome::TransportError);
+    assert_eq!(
+        reported[0].http_status,
+        Some(200),
+        "the status the board sent"
+    );
+    assert!(reported[0].error.is_some());
+    assert_eq!(gate.reports().len(), setup.board.documents().len());
+    gate.assert_each_report_precedes_its_end();
+}
+
+#[test]
+fn a_quota_read_is_reported_once_however_it_ended_and_never_when_refused() {
+    let runtime = runtime();
+    // Its connection closed with nothing answered, and its answer cut short after the headers.
+    for (fault, status) in [(Fault::Unanswered, None), (Fault::CutShort, Some(200))] {
+        let (setup, front) = Setup::fronted(1, None);
+        front.fault_next(A_QUOTA_READ, fault);
+        let gate = Recording::new(&setup.board, None);
+        let engine = setup.engine().with_request_gate(gate.clone());
+        runtime
+            .block_on(engine.quota(&board()))
+            .expect_err("a quota read that failed in transit");
+        assert_eq!(setup.board.documents(), ["GET /rate_limit"], "{fault:?}");
+        let reports = gate.reports();
+        assert_eq!(reports.len(), 1, "{fault:?}: {reports:#?}");
+        assert_eq!(reports[0].kind, "rest");
+        assert_eq!(reports[0].operation, "GET /rate_limit");
+        assert_eq!(reports[0].outcome, RequestOutcome::TransportError);
+        assert_eq!(reports[0].http_status, status, "{fault:?}");
+        assert!(reports[0].error.is_some(), "{fault:?}");
+        gate.assert_each_report_precedes_its_end();
+        assert!(!serialized(&reports).contains(CREDENTIAL));
+    }
+
+    // Answered with a non-success status: refused, with that status.
+    let setup = Setup::new(1);
+    setup.board.refuse_rate_limit_read(500, "{}");
+    let gate = Recording::new(&setup.board, None);
+    let engine = setup.engine().with_request_gate(gate.clone());
+    runtime
+        .block_on(engine.quota(&board()))
+        .expect_err("a quota read GitHub refused");
+    let reports = gate.reports();
+    assert_eq!(reports.len(), 1, "{reports:#?}");
+    assert_eq!(reports[0].kind, "rest");
+    assert_eq!(reports[0].outcome, RequestOutcome::Refused);
+    assert_eq!(reports[0].http_status, Some(500));
+    assert_eq!(reports[0].error, None);
+    gate.assert_each_report_precedes_its_end();
+
+    // Refused at admission: the board receives nothing, and nothing is reported.
+    let setup = Setup::new(1);
+    let gate = Recording::new(&setup.board, Some(At::Refuse(1)));
+    let engine = setup.engine().with_request_gate(gate.clone());
+    runtime
+        .block_on(engine.quota(&board()))
+        .expect_err("the quota read is refused");
+    assert!(setup.board.documents().is_empty(), "nothing was sent");
+    assert_eq!(gate.reports(), []);
+}
+
+/// A gate writing down, in order, every ask, every response's readings, every cost reported,
+/// every report and every end — so where a cost arrives among the others is what a test reads.
 #[derive(Default)]
 struct Ledger {
     events: Mutex<Vec<Event>>,
@@ -886,6 +1328,7 @@ enum Event {
     Asked,
     Readings,
     Cost(onetaskgraph_plugin_api::ReportedCost),
+    Reported,
     Ended,
 }
 
@@ -906,6 +1349,10 @@ impl RequestGate for Ledger {
 
     fn request_ended(&self) {
         self.events.lock().unwrap().push(Event::Ended);
+    }
+
+    fn request_reported(&self, _: &RequestReport) {
+        self.events.lock().unwrap().push(Event::Reported);
     }
 }
 
@@ -1001,7 +1448,7 @@ fn every_answered_read_reports_its_own_cost_between_its_readings_and_its_end() {
         let expected = if mutation || at == refused_at {
             // A mutation selects no cost and a refused read reports none: neither delivers one.
             mutations += usize::from(mutation);
-            vec![Event::Asked, Event::Readings, Event::Ended]
+            vec![Event::Asked, Event::Readings, Event::Reported, Event::Ended]
         } else {
             // What its response reported: the board prices each request with the plugin's own
             // table, as GitHub prices it.
@@ -1015,6 +1462,7 @@ fn every_answered_read_reports_its_own_cost_between_its_readings_and_its_end() {
                     resource: "graphql".to_owned(),
                     cost,
                 }),
+                Event::Reported,
                 Event::Ended,
             ]
         };
