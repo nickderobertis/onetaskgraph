@@ -12,6 +12,8 @@ pub(super) fn client(endpoint: &Url) -> Result<Client, SourceError> {
         .then(|| endpoint.origin());
     Client::builder()
         .user_agent("onetaskgraph")
+        // As the API client: never send on a connection GitHub has had time to close.
+        .pool_idle_timeout(crate::reporting::IDLE_CONNECTION_BOUND)
         .redirect(reqwest::redirect::Policy::custom(move |attempt| {
             let url = attempt.url();
             let trusted = fixture_origin
@@ -56,6 +58,16 @@ impl AssetOperation {
             Self::Upload => "upload".into(),
             Self::Verification => format!("verification of {url}"),
             Self::Read => "reading attachment".into(),
+        }
+    }
+
+    /// The stage's name in a request report: what it is, with no URL and no asset's name.
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Repository => "asset repository lookup",
+            Self::Upload => "asset upload",
+            Self::Verification => "asset verification",
+            Self::Read => "asset read",
         }
     }
 }
@@ -311,16 +323,40 @@ impl GitHubProjectsSource {
                     return Err(refused);
                 }
             };
-            let response = self
-                .asset_client()?
-                .execute(request.try_clone().ok_or_else(|| SourceError::Refused {
-                    message: format!("GitHub asset {name} {stage} cannot be retried"),
-                })?)
-                .await;
+            let client = self.asset_client()?;
+            let attempt = request.try_clone().ok_or_else(|| SourceError::Refused {
+                message: format!("GitHub asset {name} {stage} cannot be retried"),
+            })?;
+            let sending = self.sending(
+                operation.name(),
+                crate::reporting::kind::ASSET,
+                waits + 1,
+                attempt
+                    .body()
+                    .and_then(reqwest::Body::as_bytes)
+                    .map_or(0, <[u8]>::len),
+                mutation,
+            );
+            let response = client.execute(attempt).await;
             self.paced(ticket, mutation);
             let response = match response {
                 Ok(response) => response,
                 Err(error) => {
+                    let error = super::transport_error(&error);
+                    let message = format!(
+                        "GitHub asset {name} {stage} request failed{}: {error}",
+                        sending.circumstances()
+                    );
+                    admitted.end_reported(
+                        None,
+                        &self.ended(
+                            sending,
+                            crate::reporting::End::Failed {
+                                status: None,
+                                error: &error,
+                            },
+                        ),
+                    );
                     self.ledger.record(
                         accounting::Request::rest(endpoint.clone())
                             .finished(
@@ -333,12 +369,7 @@ impl GitHubProjectsSource {
                                 waits + 1,
                             ),
                     );
-                    return Err(SourceError::Unavailable {
-                        message: format!(
-                            "GitHub asset {name} {stage} request failed: {}",
-                            super::transport_error(&error)
-                        ),
-                    });
+                    return Err(SourceError::Unavailable { message });
                 }
             };
             let status = response.status();
@@ -385,6 +416,21 @@ impl GitHubProjectsSource {
             let bytes = match response.bytes().await {
                 Ok(bytes) => bytes,
                 Err(error) => {
+                    let error = super::transport_error(&error);
+                    let message = format!(
+                        "GitHub asset {name} {stage} response could not be read{}: {error}",
+                        sending.circumstances()
+                    );
+                    admitted.end_reported(
+                        None,
+                        &self.ended(
+                            sending,
+                            crate::reporting::End::Failed {
+                                status: Some(status.as_u16()),
+                                error: &error,
+                            },
+                        ),
+                    );
                     self.ledger.record(
                         accounting::Request::rest(endpoint.clone())
                             .finished(accounting::Outcome::Refused, limits)
@@ -394,16 +440,28 @@ impl GitHubProjectsSource {
                                 waits + 1,
                             ),
                     );
-                    return Err(SourceError::Unavailable {
-                        message: format!(
-                            "GitHub asset {name} {stage} response could not be read: {error}"
-                        ),
-                    });
+                    return Err(SourceError::Unavailable { message });
                 }
             };
-            admitted.end();
             let body = String::from_utf8_lossy(&bytes);
             let limiter = Limiter::classify(status, exhausted, &body);
+            admitted.end_reported(
+                None,
+                &self.ended(
+                    sending,
+                    crate::reporting::End::Read {
+                        status: status.as_u16(),
+                        bytes: bytes.len(),
+                        outcome: if limiter.is_some() {
+                            onetaskgraph_plugin_api::RequestOutcome::RateLimited
+                        } else if status.is_success() {
+                            onetaskgraph_plugin_api::RequestOutcome::Answered
+                        } else {
+                            onetaskgraph_plugin_api::RequestOutcome::Refused
+                        },
+                    },
+                ),
+            );
             let outcome = if limiter.is_some() {
                 accounting::Outcome::RateLimited
             } else if status.is_success() {

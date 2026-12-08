@@ -14,7 +14,9 @@
 //! own response gave it and never merged with `GET /rate_limit`'s.
 
 use chrono::DateTime;
-use onetaskgraph_plugin_api::{GatedRequest, QuotaReading, RequestGate, SourceError};
+use onetaskgraph_plugin_api::{
+    GatedRequest, QuotaReading, RequestGate, RequestOutcome, SourceError,
+};
 use secrecy::ExposeSecret;
 use serde_json::Value;
 
@@ -102,20 +104,40 @@ impl GitHubProjectsSource {
         // Asked like every other request this source sends, at no cost: GitHub documents the
         // endpoint as not counting against the REST allowance.
         // Held until the body is read, or the request fails, and ended on every way out.
-        let _admitted = <dyn RequestGate>::before(&GatedRequest {
+        let client = self.client()?;
+        let admitted = <dyn RequestGate>::before(&GatedRequest {
             resource: "core".to_owned(),
             content_creating: false,
             cost_hint: Some(0),
         })
         .await?;
-        let response = self
-            .client()?
+        let endpoint = accounting::Endpoint::parse(accounting::Method::Get, "/rate_limit")
+            .expect("a literal REST endpoint template");
+        let sending = self.sending(endpoint.name(), crate::reporting::kind::REST, 1, 0, false);
+        let response = match client
             .get(url)
             .bearer_auth(self.token.expose_secret())
             .header("accept", "application/vnd.github+json")
             .send()
             .await
-            .map_err(|error| unreadable(crate::transport_error(&error)))?;
+        {
+            Ok(response) => response,
+            Err(error) => {
+                let error = crate::transport_error(&error);
+                let why = format!("the request failed{}: {error}", sending.circumstances());
+                admitted.end_reported(
+                    None,
+                    &self.ended(
+                        sending,
+                        crate::reporting::End::Failed {
+                            status: None,
+                            error: &error,
+                        },
+                    ),
+                );
+                return Err(unreadable(why));
+            }
+        };
         let status = response.status();
         let limits = accounting::RateLimit::read(|header| {
             response
@@ -125,10 +147,42 @@ impl GitHubProjectsSource {
                 .map(str::to_owned)
         });
         <dyn RequestGate>::after(&header_readings(&limits));
-        let body = response
-            .bytes()
-            .await
-            .map_err(|error| unreadable(error.to_string()))?;
+        let body = match response.bytes().await {
+            Ok(body) => body,
+            Err(error) => {
+                let error = crate::transport_error(&error);
+                let why = format!(
+                    "its answer could not be read{}: {error}",
+                    sending.circumstances()
+                );
+                admitted.end_reported(
+                    None,
+                    &self.ended(
+                        sending,
+                        crate::reporting::End::Failed {
+                            status: Some(status.as_u16()),
+                            error: &error,
+                        },
+                    ),
+                );
+                return Err(unreadable(why));
+            }
+        };
+        admitted.end_reported(
+            None,
+            &self.ended(
+                sending,
+                crate::reporting::End::Read {
+                    status: status.as_u16(),
+                    bytes: body.len(),
+                    outcome: if status.is_success() {
+                        RequestOutcome::Answered
+                    } else {
+                        RequestOutcome::Refused
+                    },
+                },
+            ),
+        );
         if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
             return Err(SourceError::Auth {
                 message: format!(
