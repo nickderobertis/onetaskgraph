@@ -390,6 +390,33 @@ pub enum ApprovalError {
     },
 }
 
+impl ApprovalError {
+    /// The kind a caller branches on for each refusal that is this protocol's own, in the
+    /// order the variants are declared.
+    pub const KINDS: [&'static str; 4] = [
+        "approval-moved",
+        "approval-overtaken",
+        "approval-superseded",
+        "approval-unconfirmed",
+    ];
+
+    /// The kind a caller branches on, one of [`Self::KINDS`] — or, for a failure of the read
+    /// or the write itself, that failure, which keeps the kind it has for every other verb.
+    ///
+    /// # Errors
+    ///
+    /// The engine's own failure, when this is one.
+    pub const fn kind(&self) -> Result<&'static str, &crate::EngineError> {
+        match self {
+            Self::Engine(failed) => Err(failed),
+            Self::Moved { .. } => Ok(Self::KINDS[0]),
+            Self::Overtaken { .. } => Ok(Self::KINDS[1]),
+            Self::Superseded { .. } => Ok(Self::KINDS[2]),
+            Self::Unconfirmed { .. } => Ok(Self::KINDS[3]),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use chrono::DateTime;

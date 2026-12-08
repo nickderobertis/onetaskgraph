@@ -803,3 +803,85 @@ fn a_request_named_by_input_is_read_from_that_file_and_a_missing_one_is_refused(
     }
     assert_eq!(store.check(&id, KIND, None)["state"], "absent");
 }
+
+/// The README's section on approvals, from its heading to the next section's.
+fn readme_section() -> String {
+    let readme = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
+    )
+    .expect("README.md is readable");
+    let start = readme
+        .find("### Approving the document a person read")
+        .expect("the README's section on approvals");
+    let end = readme[start..].find("\n## ").expect("a section after it");
+    readme[start..start + end].to_owned()
+}
+
+#[test]
+fn the_readme_s_approval_examples_are_what_the_binary_answers_reads_and_records() {
+    // The three JSON documents the README shows are the answer, the request and the note of
+    // one real approval: the document `seed` writes, of the README's kind against its bar.
+    let section = readme_section();
+    let examples: Vec<Value> = section
+        .split("```json\n")
+        .skip(1)
+        .map(|block| {
+            let text = block.split("\n```").next().expect("a closed block");
+            serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+        })
+        .collect();
+    let [answered, asked, noted] = &examples[..] else {
+        panic!("the section shows an answer, a request and a note: {examples:?}");
+    };
+
+    let store = Store::hosted();
+    let schemas = bundle(&store.sandbox);
+    validates(
+        &schemas,
+        "DocumentApproval",
+        answered,
+        "the README's answer",
+    );
+    validates(
+        &schemas,
+        "DocumentApprovalRequest",
+        asked,
+        "the README's request",
+    );
+    validates(&schemas, "ApprovalNote", noted, "the README's note");
+
+    let id = store.seed();
+    assert_eq!(&store.snapshot(&id, BAR), answered);
+    assert_eq!(&store.record(asked, BAR), answered);
+    let checked = store.check(&id, KIND, Some(BAR));
+    assert_eq!(checked["state"], "valid", "{checked}");
+    let note: Value = serde_json::from_str(
+        checked["record"]["note"]
+            .as_str()
+            .expect("the record's note"),
+    )
+    .expect("the note is JSON");
+    assert_eq!(&note, noted);
+    assert_eq!(&store.undo(asked), answered);
+
+    // Each verb's synopsis names flags that verb takes, and the refusal a request that is
+    // not one answers is the kind the table gives it.
+    for line in section
+        .lines()
+        .filter(|line| line.starts_with("onetaskgraph document approval "))
+    {
+        let verb = line.split(' ').nth(3).expect("a verb");
+        let help = stdout(&store.exits(&["document", "approval", verb, "--help"], None, 0));
+        for flag in line
+            .split([' ', '[', ']'])
+            .filter(|word| word.starts_with("--"))
+        {
+            assert!(help.contains(flag), "`{verb} --help` names no {flag}");
+        }
+    }
+    let (kind, _) = store.refused(&record(BAR), Some("{}"));
+    assert!(
+        section.contains(&format!("| `{kind}` |")),
+        "the README's table has no row for {kind}"
+    );
+}

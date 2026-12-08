@@ -10,10 +10,11 @@
 //! write, or misanswers the write, so the engine's confirmation of what the write left is
 //! driven for real: the engine and the source under it are the product's own.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use onetaskgraph_core::attestation::approval::{
-    ApprovalError, ApprovalNote, ApprovalRecorded, DocumentApprovalRequest,
+    ApprovalError, ApprovalNote, ApprovalRecorded, DocumentApproval, DocumentApprovalRequest,
 };
 use onetaskgraph_core::attestation::{AttestationKind, AttestationLabel, AttestationState};
 use onetaskgraph_core::{ConfiguredSource, Engine, EngineError, GlobalId, ResolvedSource};
@@ -321,6 +322,7 @@ async fn an_edit_landing_inside_the_write_is_answered_overtaken_and_never_reads_
         matches!(refused, Err(ApprovalError::Overtaken { .. })),
         "{refused:?}"
     );
+    assert_eq!(kind_of(&refused), "approval-overtaken");
     assert_eq!(
         state(&engine).await,
         AttestationState::Void,
@@ -359,6 +361,7 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
         ),
         "{undone:?}"
     );
+    assert_eq!(kind_of(&undone), "approval-unconfirmed");
     let held = metadata(&engine).await;
     assert_eq!(held[ATTESTATIONS][KIND]["by"], "grace");
     // Under its own key it is a different approval, which this request cannot undo.
@@ -367,6 +370,7 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
         matches!(superseded, Err(ApprovalError::Superseded { .. })),
         "{superseded:?}"
     );
+    assert_eq!(kind_of(&superseded), "approval-superseded");
     assert_eq!(metadata(&engine).await, held);
 }
 
@@ -385,6 +389,7 @@ async fn a_document_whose_source_reports_no_version_is_held_to_the_record_as_rea
         matches!(recorded, Err(ApprovalError::Moved { .. })),
         "{recorded:?}"
     );
+    assert_eq!(kind_of(&recorded), "approval-moved");
     assert_eq!(metadata(&engine).await, before);
 
     // Approved as it now reads, then an undo raced the same way removes nothing.
@@ -406,8 +411,72 @@ async fn a_document_whose_source_reports_no_version_is_held_to_the_record_as_rea
         &json!({"board_copy": "nowhere:D-1", "key": request.key, "actor": "ada"}).to_string(),
     )
     .expect("a request");
-    assert!(matches!(
-        engine.undo_document_approval(&elsewhere, &kind()).await,
-        Err(ApprovalError::Engine(EngineError::UnknownSource { .. }))
-    ));
+    let unknown = engine.undo_document_approval(&elsewhere, &kind()).await;
+    // It keeps the kind it has for every other verb, so the protocol gives it none.
+    assert!(
+        matches!(
+            unknown.as_ref().map_err(ApprovalError::kind),
+            Err(Err(EngineError::UnknownSource { .. }))
+        ),
+        "{unknown:?}"
+    );
+}
+
+/// The kind a caller branches on for the refusal `answer` is.
+fn kind_of<T: std::fmt::Debug>(answer: &Result<T, ApprovalError>) -> &'static str {
+    match answer {
+        Err(refused) => refused.kind().expect("a refusal of the protocol's own"),
+        Ok(answered) => panic!("not a refusal: {answered:?}"),
+    }
+}
+
+/// The README's section on approvals, from its heading to the next section's.
+fn readme_section() -> String {
+    let readme = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
+    )
+    .expect("the README is readable");
+    let start = readme
+        .find("### Approving the document a person read")
+        .expect("the README's section on approvals");
+    let end = readme[start..].find("\n## ").expect("a section after it");
+    readme[start..start + end].to_owned()
+}
+
+#[test]
+fn the_readme_states_the_request_the_key_and_every_refusal_as_they_are_declared() {
+    let section = readme_section();
+    let examples: Vec<&str> = section
+        .split("```json\n")
+        .skip(1)
+        .map(|block| block.split("\n```").next().expect("a closed block"))
+        .collect();
+    let [answered, asked, noted] = examples[..] else {
+        panic!("the section shows an answer, a request and a note: {examples:?}");
+    };
+
+    // The request is one the protocol reads, and what it carries is the answer shown.
+    let request = DocumentApprovalRequest::parse(asked).expect("the README's request is read");
+    let answer: DocumentApproval = serde_json::from_str(answered).expect("the README's answer");
+    assert_eq!(request.approval(), answer);
+    // The note is the note such a request's record keeps, member for member.
+    let note: ApprovalNote = serde_json::from_str(noted).expect("the README's note");
+    assert_eq!(note.actor, request.actor);
+    assert_eq!(note.on_behalf_of, request.on_behalf_of);
+    assert_eq!(
+        serde_json::to_value(&note).expect("a note"),
+        serde_json::from_str::<serde_json::Value>(noted).expect("JSON")
+    );
+
+    // The table's rows are the kinds the protocol declares, beside the two a malformed
+    // invocation answers before the protocol is reached.
+    let rows: BTreeSet<&str> = section
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|line| line.split('`').next())
+        .filter(|kind| *kind != "kind")
+        .collect();
+    let mut declared: BTreeSet<&str> = ApprovalError::KINDS.into_iter().collect();
+    declared.extend(["invalid-approval", "invalid-attestation"]);
+    assert_eq!(rows, declared);
 }

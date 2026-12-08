@@ -212,14 +212,10 @@ fn approval_request(path: &std::path::Path) -> Result<DocumentApprovalRequest, F
 
 /// The failure an approval's write came to: the write's own, or the protocol's by its kind.
 fn approval_failed(engine: &onetaskgraph_core::Engine, error: &ApprovalError) -> Failure {
-    let kind = match error {
-        ApprovalError::Engine(error) => return write_failed(engine, error),
-        ApprovalError::Moved { .. } => "approval-moved",
-        ApprovalError::Overtaken { .. } => "approval-overtaken",
-        ApprovalError::Superseded { .. } => "approval-superseded",
-        ApprovalError::Unconfirmed { .. } => "approval-unconfirmed",
-    };
-    Failure::decided(kind, error.to_string())
+    match error.kind() {
+        Ok(kind) => Failure::decided(kind, error.to_string()),
+        Err(failed) => write_failed(engine, failed),
+    }
 }
 
 /// Each `--exclude` key, refused by name when it is not one.

@@ -1709,6 +1709,19 @@ them do; this is the inventory of what is owed, not a status board.
      task's `projected` values, a shortened one included, and each commented task once under
      `tasks`, with no `updated:` board filter and no item read after the listing; a folder of
      Markdown, projecting nothing, holds the same match to its stored metadata.
+179. `document approval snapshot` answers a document's key and writes nothing; `record` under
+     that key writes the kind's attestation — `by` the actor, its note both identities as JSON —
+     which checks `valid`, and under a key the content or the bar has moved past answers the
+     current key, writing nothing; `undo` removes the record its key made, repeatably and
+     whatever the document and the bar have become, refuses a record another key made, and
+     leaves every other kind and metadata key — on a folder of Markdown, a GitHub board and
+     Linear, the request on standard input or from `--input`.
+180. A document changed between an approval's read and its write — on a board, in Linear, and a
+     file edited while the write is admitted — is refused `approval-moved`, writing nothing and
+     approving nothing; an older key never undoes a newer approval; and a request that is not
+     one, a key of another form, a source with no write side and an unknown document each exit
+     non-zero answering no approval. The README's three examples are what the binary answers,
+     reads and records for the document they name.
 
 ## The public boundary
 

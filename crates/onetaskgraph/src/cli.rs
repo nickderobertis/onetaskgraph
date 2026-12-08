@@ -1490,8 +1490,7 @@ pub enum ApprovalCommand {
 #[derive(Debug, Args)]
 pub struct ApprovalSnapshotArgs {
     /// The document's qualified id, `<source>:<native-id>`.
-    ///
-    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::id`.
+    // llmlint: ignore[invalid_states_unrepresentable] Clap collects the id as text so one that is not qualified is refused with the next action a user needs; the command converts it to a `GlobalId` before any source is read.
     #[arg(value_name = "ID")]
     pub id: String,
 
@@ -1503,15 +1502,13 @@ pub struct ApprovalSnapshotArgs {
 #[derive(Debug, Args)]
 pub struct ApprovalBoundArgs {
     /// The kind of attestation, such as `design-approval`: letters, digits, `.`, `_` and `-`.
-    ///
-    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::kind`.
+    // llmlint: ignore[invalid_states_unrepresentable] Clap collects the kind as text so a malformed one is refused as a failure document naming the flag; the command converts it to an `AttestationKind` before any source is read.
     #[arg(long, value_name = "KIND")]
     pub kind: String,
 
     /// The fingerprint of the bar the content is cleared against, as you compute it: one
     /// line, not blank.
-    ///
-    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::bar`.
+    // llmlint: ignore[invalid_states_unrepresentable] Clap collects the bar as text so a blank one is refused as a failure document naming the flag; the command converts it to an `AttestationLabel` before any source is read.
     #[arg(long, value_name = "FINGERPRINT")]
     pub bar: String,
 }
@@ -1534,8 +1531,7 @@ pub struct ApprovalRecordArgs {
 #[derive(Debug, Args)]
 pub struct ApprovalUndoArgs {
     /// The kind of attestation to remove.
-    ///
-    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::kind`.
+    // llmlint: ignore[invalid_states_unrepresentable] Clap collects the kind as text so a malformed one is refused as a failure document naming the flag; the command converts it to an `AttestationKind` before any source is read.
     #[arg(long, value_name = "KIND")]
     pub kind: String,
 
