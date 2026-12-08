@@ -28,8 +28,10 @@ use crate::GitHubProjectsSource;
 /// whose thread was parked for the whole pause: a connection was usable after 20 seconds idle
 /// and closed by 30, and at 30, 50, 65 and 80 seconds the next request failed `connection
 /// closed before message completed` — written onto a connection whose close nothing had read,
-/// because nothing was driving the runtime. Ten seconds is half the longest pause measured
-/// safe.
+/// because nothing was driving the runtime. The 30-second failure was observed again on
+/// 2026-12-08, on a request carrying no credential; one carrying a credential GitHub rejects is
+/// answered `401` with `Connection: close`, so it leaves no connection to go idle and shows
+/// nothing either way. Ten seconds is half the longest pause measured safe.
 ///
 /// **It holds by the clock, not by noticing the close.** The pool compares an idle
 /// connection's age with this bound when a request checks one out, so it holds when the
