@@ -6925,12 +6925,8 @@ impl GitHubProjectsSource {
     ) -> Result<Value, Attempt> {
         let client = self.client().map_err(Attempt::Failed)?;
         // Serialized here, as `RequestBuilder::json` would, so its size is the report's.
-        let body =
-            serde_json::to_vec(&json!({"query": sent, "variables": variables})).map_err(|e| {
-                Attempt::Failed(SourceError::Refused {
-                    message: format!("GitHub GraphQL request is invalid: {e}"),
-                })
-            })?;
+        let body = serde_json::to_vec(&json!({"query": sent, "variables": variables}))
+            .expect("a JSON value serializes");
         let doing = operation_description(query);
         let mutation = is_mutation(query);
         let sending = self.sending(

@@ -151,20 +151,19 @@ impl GitHubProjectsSource {
             End::Failed { status, error } => {
                 report.http_status = status;
                 report.outcome = RequestOutcome::TransportError;
-                report.error = Some(self.without_credential(error));
+                report.error = Some(without_credential(error, self.token.expose_secret()));
             }
         }
         report
     }
+}
 
-    /// `text` with this source's credential taken out, wherever a transport error spelled it.
-    fn without_credential(&self, text: &str) -> String {
-        let token = self.token.expose_secret();
-        if token.is_empty() {
-            text.to_owned()
-        } else {
-            text.replace(token, "[credential]")
-        }
+/// `text` with the credential `token` taken out, wherever a transport error spelled it.
+fn without_credential(text: &str, token: &str) -> String {
+    if token.is_empty() {
+        text.to_owned()
+    } else {
+        text.replace(token, "[credential]")
     }
 }
 
@@ -177,5 +176,21 @@ mod tests {
         assert_eq!(idle_time(Duration::from_millis(47_600)), "47s");
         assert_eq!(idle_time(Duration::from_millis(3_240)), "3.2s");
         assert_eq!(idle_time(Duration::ZERO), "0.0s");
+    }
+
+    #[test]
+    fn a_transport_error_spelling_the_credential_is_reported_without_it() {
+        assert_eq!(
+            without_credential(
+                "header Bearer ghp_secret was refused: ghp_secret",
+                "ghp_secret"
+            ),
+            "header Bearer [credential] was refused: [credential]"
+        );
+        // No credential to take out leaves the text as it was, rather than marking every gap.
+        assert_eq!(
+            without_credential("connection closed", ""),
+            "connection closed"
+        );
     }
 }
