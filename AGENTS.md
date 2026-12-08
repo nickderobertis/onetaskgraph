@@ -1945,7 +1945,7 @@ reads unavailable until the re-copy of create-repo's fix, which falls back to th
   merge here; `.github/governance.json` declares them, and `budgets` is added to branch protection
   only after it lands.** A pull request's last commit runs exactly those five and nothing else (`lint`
   carries the PR title, llmlint, notignored's comment, the supply chain and the visual docs
-  capture as steps, and Linux's distribution journey as a phase), `lint` and `budgets` held to `timeout-minutes: 30` and the three test jobs to 40, by the
+  capture as steps, and Linux's distribution journey as a phase), `lint` and `budgets` held to `timeout-minutes: 30` and the three test jobs to 40 (`test-linux` to 55 on the release pull request alone, where it also runs the pool-maintenance step), by the
   user's decision of 2026-10-31, because passing runs reached 29.8 minutes. Re-apply or verify the whole
   arrangement with the create-repo skill's `setup_github_governance.py`, which is its source
   of truth. Two values in it are load-bearing rather than conventional: **zero required
@@ -2131,7 +2131,7 @@ reads unavailable until the re-copy of create-repo's fix, which falls back to th
   onevcs and onebudgetspec, under a token granted `actions`, `contents` and `pull-requests`
   read — and are **reporting only**: over turns that step red with each figure's breakdown in
   its log, and nothing reads its result, so it never blocks, demotes or reverts a release. At
-  pull-request time each job's `timeout-minutes` (30 for `lint`, 40 for the test jobs) is what
+  pull-request time each job's `timeout-minutes` (30 for `lint`, 40 for the test jobs, 55 for `test-linux` on the release pull request) is what
   fails a check that runs over.
   The ninth, `onetaskgraph-gate-time` (1800 s), is `host-variable`: `just gate` runs its whole
   body inside `scripts/gate-time.sh`, which records its start and end to the gitignored
