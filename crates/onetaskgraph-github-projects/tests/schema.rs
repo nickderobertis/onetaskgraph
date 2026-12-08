@@ -2557,3 +2557,63 @@ fn the_readme_states_the_lookup_limit_this_plugin_splits_at() {
     let row = format!("| `github-projects` | {spelled} logins | GitHub's limit of {spelled} nodes");
     assert!(readme.contains(&row), "the README states {row:?}");
 }
+
+/// The README's table of a request report's fields is the report's own fields, no more and no
+/// fewer, its `outcome` row names every outcome, and the idle bound it states is the plugin's.
+#[test]
+fn the_readme_states_the_request_report_and_the_idle_bound_this_plugin_holds() {
+    use onetaskgraph_plugin_api::{RequestOutcome, RequestReport};
+    let readme = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../README.md"));
+    let table = readme
+        .split_once("defaulted to doing nothing, so a gate written before it compiles unchanged. A report holds:")
+        .and_then(|(_, rest)| rest.split_once("**When it is delivered.**"))
+        .map(|(table, _)| table)
+        .expect("the README documents the request report");
+    let documented: std::collections::BTreeSet<&str> = table
+        .lines()
+        .filter_map(|line| line.strip_prefix("| `"))
+        .filter_map(|row| row.split_once('`').map(|(field, _)| field))
+        .collect();
+    assert_eq!(
+        documented.len(),
+        table.lines().filter(|line| line.starts_with("| `")).count(),
+        "no field is documented twice"
+    );
+    let report = serde_json::to_value(RequestReport::sent(
+        "board",
+        chrono::DateTime::UNIX_EPOCH,
+        "reading the board",
+        "query",
+        1,
+    ))
+    .expect("a report serializes");
+    let fields: std::collections::BTreeSet<&str> = report
+        .as_object()
+        .expect("an object")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        documented, fields,
+        "the README's rows are the report's fields"
+    );
+    let outcomes = table
+        .lines()
+        .find(|line| line.starts_with("| `outcome` |"))
+        .expect("an outcome row");
+    for outcome in [
+        RequestOutcome::Answered,
+        RequestOutcome::RateLimited,
+        RequestOutcome::Refused,
+        RequestOutcome::TransportError,
+    ] {
+        let word = serde_json::to_value(outcome).expect("an outcome serializes");
+        let word = format!("`{}`", word.as_str().expect("a word"));
+        assert!(outcomes.contains(&word), "{word} in {outcomes}");
+    }
+    let bound = format!(
+        "keeps no connection\nidle longer than {} seconds",
+        onetaskgraph_github_projects::IDLE_CONNECTION_BOUND.as_secs()
+    );
+    assert!(readme.contains(&bound), "the README states {bound:?}");
+}

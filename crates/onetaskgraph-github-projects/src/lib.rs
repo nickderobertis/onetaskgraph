@@ -667,10 +667,12 @@ mod batch;
 pub mod change_token;
 mod expected;
 pub use expected::{CONTEXT_VERSION, WHOLE_MEMBERS, context_shapes};
+pub use reporting::IDLE_CONNECTION_BOUND;
 mod pacing;
 mod projection;
 mod quota;
 mod relations;
+mod reporting;
 mod visibility;
 
 use accounting::Accounting;
@@ -3543,6 +3545,28 @@ struct Attempted {
     /// GitHub's own reported cost for this call, for a document that asked for it.
     reported_cost: Option<u64>,
     response_outcome: accounting::ResponseOutcome,
+    /// What became of the request, for the caller's gate; none when nothing was sent.
+    report: Option<onetaskgraph_plugin_api::RequestReport>,
+}
+
+/// What one attempt learned as it went, filled in by [`GitHubProjectsSource::attempted`] at
+/// whichever of its exits it left by.
+struct Heard {
+    limits: accounting::RateLimit,
+    reported_cost: Option<u64>,
+    response_outcome: accounting::ResponseOutcome,
+    sent: Option<Sent>,
+}
+
+/// A request that was sent: failed in transit, its report already whole, or read to its end,
+/// its outcome still to be said by what the answer amounted to.
+enum Sent {
+    Failed(onetaskgraph_plugin_api::RequestReport),
+    Read {
+        sending: reporting::Sending,
+        status: u16,
+        bytes: usize,
+    },
 }
 
 /// One attempt's outcome: an error to report, or a rate limit to wait out.
@@ -4994,6 +5018,9 @@ pub struct GitHubProjectsSource {
     /// The `Date` GitHub stated on the last answer this source read: its own time, which the
     /// watermark of a comment read is set back from. See [`TaskSource::served_at`].
     last_served: Mutex<Option<DateTime<Utc>>>,
+    /// When, on [`Self::clock`], the last response this source read to its end finished: what
+    /// a request's idle time is counted from. See the `reporting` module.
+    last_response: Mutex<Option<Duration>>,
     /// GitHub's secondary windows as this source has charged them; see the `pacing` module.
     windows: Mutex<pacing::Windows>,
     /// The tasks a project holds, as a copy's batched read of the project and every one of them
@@ -6338,6 +6365,7 @@ impl GitHubProjectsSource {
             pacing: Pacing::resolve(config.pacing, name)?,
             last_mutation: Mutex::new(None),
             last_served: Mutex::new(None),
+            last_response: Mutex::new(None),
             windows: Mutex::new(pacing::Windows::default()),
             task_children: Mutex::new(BTreeMap::new()),
             written: Mutex::new(BTreeMap::new()),
@@ -6379,6 +6407,8 @@ impl GitHubProjectsSource {
         built(&self.client, || {
             Client::builder()
                 .user_agent("onetaskgraph")
+                // Never send on a connection GitHub has had time to close.
+                .pool_idle_timeout(reporting::IDLE_CONNECTION_BOUND)
                 .build()
                 .map_err(|e| SourceError::Config {
                     message: format!("cannot build HTTP client: {e}"),
@@ -6616,17 +6646,20 @@ impl GitHubProjectsSource {
                     return Err(refused);
                 }
             };
-            let (attempt, cost) = self.send_once(query, &variables, waits + 1).await;
+            let (attempt, cost, report) = self.send_once(query, &variables, waits + 1).await;
             // Over however it ended — answered, refused or failed before any header — and
             // ended before any wait for a retry, which is asked for as a request of its own;
             // an answered read is first told to the gate with what GitHub said it cost, after
-            // the readings its response carried.
-            match cost {
-                Some(cost) => admitted.end_reporting(&onetaskgraph_plugin_api::ReportedCost {
-                    resource: accounting::Budget::Graphql.name().to_owned(),
-                    cost,
-                }),
-                None => admitted.end(),
+            // the readings its response carried — and then, whatever it cost, with what became
+            // of it.
+            let cost = cost.map(|cost| onetaskgraph_plugin_api::ReportedCost {
+                resource: accounting::Budget::Graphql.name().to_owned(),
+                cost,
+            });
+            match (&report, &cost) {
+                (Some(report), cost) => admitted.end_reported(cost.as_ref(), report),
+                (None, Some(cost)) => admitted.end_reporting(cost),
+                (None, None) => admitted.end(),
             }
             self.paced(ticket, mutation);
             let remaining = self.pacing.retry_budget.saturating_sub(waited);
@@ -6767,7 +6800,11 @@ impl GitHubProjectsSource {
         query: &str,
         variables: &Value,
         number: u32,
-    ) -> (Result<Value, Attempt>, Option<u64>) {
+    ) -> (
+        Result<Value, Attempt>,
+        Option<u64>,
+        Option<onetaskgraph_plugin_api::RequestReport>,
+    ) {
         // A lookup goes out sized to the people it names, and the record names and counts it as
         // what it is; everything that decides how it is retried or read compares `query`, the
         // constant it was written as.
@@ -6783,8 +6820,9 @@ impl GitHubProjectsSource {
             limits,
             reported_cost,
             response_outcome,
+            report,
         } = self
-            .attempt(sized.as_ref(), executed.as_ref(), variables)
+            .attempt(sized.as_ref(), executed.as_ref(), variables, number)
             .await;
         // No `otherwise` name: every document this source sends is one of its own, and the
         // inventory gate on `graphql::DOCUMENTS` is what keeps that true.
@@ -6803,7 +6841,7 @@ impl GitHubProjectsSource {
         // Only an answered request's cost is the gate's to be told: a refused or failed one
         // delivers none, whatever its body said.
         let answered_cost = reported_cost.filter(|_| result.is_ok());
-        (result, answered_cost)
+        (result, answered_cost, report)
     }
 
     /// The attempt itself, with what its response said about the rate limit alongside.
@@ -6811,10 +6849,19 @@ impl GitHubProjectsSource {
     /// The two are returned together rather than recorded here because every one of the
     /// early exits below is a different outcome, and a record written at each of them is a
     /// record one of them can be added without.
-    async fn attempt(&self, query: &str, executed: &str, variables: &Value) -> Attempted {
-        let mut limits = accounting::RateLimit::default();
-        let mut reported_cost = None;
-        let mut response_outcome = accounting::ResponseOutcome::TransportError;
+    async fn attempt(
+        &self,
+        query: &str,
+        executed: &str,
+        variables: &Value,
+        number: u32,
+    ) -> Attempted {
+        let mut heard = Heard {
+            limits: accounting::RateLimit::default(),
+            reported_cost: None,
+            response_outcome: accounting::ResponseOutcome::TransportError,
+            sent: None,
+        };
         // Spelled here, at the one place a document leaves for GitHub, and nowhere earlier:
         // everything that decides how a document is retried or how its answer is read compares
         // it with the constant it was written as.
@@ -6829,16 +6876,41 @@ impl GitHubProjectsSource {
                 query,
                 spelled.as_deref().unwrap_or(executed),
                 variables,
-                &mut limits,
-                &mut reported_cost,
-                &mut response_outcome,
+                number,
+                &mut heard,
             )
             .await;
+        // A response read to its end is reported as what it amounted to: a rate limit that
+        // refused it, any other answer that did not do what was asked, or the answer.
+        let report = heard.sent.map(|sent| match sent {
+            Sent::Failed(report) => report,
+            Sent::Read {
+                sending,
+                status,
+                bytes,
+            } => self.ended(
+                sending,
+                reporting::End::Read {
+                    status,
+                    bytes,
+                    outcome: match &result {
+                        Ok(_) => onetaskgraph_plugin_api::RequestOutcome::Answered,
+                        Err(Attempt::Limited(_)) => {
+                            onetaskgraph_plugin_api::RequestOutcome::RateLimited
+                        }
+                        Err(Attempt::Failed(_) | Attempt::Conflicted(_)) => {
+                            onetaskgraph_plugin_api::RequestOutcome::Refused
+                        }
+                    },
+                },
+            ),
+        });
         Attempted {
             result,
-            limits,
-            reported_cost,
-            response_outcome,
+            limits: heard.limits,
+            reported_cost: heard.reported_cost,
+            response_outcome: heard.response_outcome,
+            report,
         }
     }
 
@@ -6848,26 +6920,58 @@ impl GitHubProjectsSource {
         query: &str,
         sent: &str,
         variables: &Value,
-        limits: &mut accounting::RateLimit,
-        reported_cost: &mut Option<u64>,
-        response_outcome: &mut accounting::ResponseOutcome,
+        number: u32,
+        heard: &mut Heard,
     ) -> Result<Value, Attempt> {
-        let response = self
-            .client()
-            .map_err(Attempt::Failed)?
+        let client = self.client().map_err(Attempt::Failed)?;
+        // Serialized here, as `RequestBuilder::json` would, so its size is the report's.
+        let body = serde_json::to_vec(&json!({"query": sent, "variables": variables}))
+            .expect("a JSON value serializes");
+        let doing = operation_description(query);
+        let mutation = is_mutation(query);
+        let sending = self.sending(
+            doing,
+            if mutation {
+                reporting::kind::MUTATION
+            } else {
+                reporting::kind::QUERY
+            },
+            number,
+            body.len(),
+            if mutation {
+                accounting::Mode::Write
+            } else {
+                accounting::Mode::Read
+            },
+        );
+        let response = match client
             .post(self.endpoint.clone())
             .bearer_auth(self.token.expose_secret())
-            .json(&json!({"query": sent, "variables": variables}))
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body)
             .send()
             .await
-            .map_err(|e| {
-                Attempt::Failed(SourceError::Unavailable {
-                    message: format!("GitHub GraphQL request failed: {}", transport_error(&e)),
-                })
-            })?;
+        {
+            Ok(response) => response,
+            Err(e) => {
+                let error = transport_error(&e);
+                let message = format!(
+                    "GitHub GraphQL request failed while {doing}{}: {error}",
+                    sending.circumstances()
+                );
+                heard.sent = Some(Sent::Failed(self.ended(
+                    sending,
+                    reporting::End::Failed {
+                        status: None,
+                        error: &error,
+                    },
+                )));
+                return Err(Attempt::Failed(SourceError::Unavailable { message }));
+            }
+        };
         let status = response.status();
         if !status.is_success() {
-            *response_outcome = accounting::ResponseOutcome::HttpError;
+            heard.response_outcome = accounting::ResponseOutcome::HttpError;
         }
         let header = |name: &str| whole_seconds(response.headers().get(name));
         let served = response
@@ -6876,7 +6980,7 @@ impl GitHubProjectsSource {
             .and_then(|value| value.to_str().ok())
             .and_then(|value| DateTime::parse_from_rfc2822(value).ok())
             .map(|at| at.with_timezone(&Utc));
-        *limits = accounting::RateLimit::read(|name| {
+        heard.limits = accounting::RateLimit::read(|name| {
             response
                 .headers()
                 .get(name)
@@ -6884,7 +6988,7 @@ impl GitHubProjectsSource {
                 .map(str::to_owned)
         });
         // Each response's own reading, as it gave it: never merged with another window's.
-        <dyn onetaskgraph_plugin_api::RequestGate>::after(&quota::header_readings(limits));
+        <dyn onetaskgraph_plugin_api::RequestGate>::after(&quota::header_readings(&heard.limits));
         // Exactly `0` is exhaustion and everything else — a count, an empty value, bytes
         // that are not text at all — is "not known to be exhausted". This never makes a
         // response a refusal on its own: it says which limiter a refusal is attributed to
@@ -6914,16 +7018,31 @@ impl GitHubProjectsSource {
         // Read before it is parsed, because the evidence which tells a secondary rate
         // limit from a rejected credential is in the body of a response whose status says
         // only "forbidden" — and a non-success response was never parsed at all.
-        let body = response.text().await.map_err(|e| {
-            Attempt::Failed(SourceError::Unavailable {
-                message: format!(
-                    "GitHub GraphQL response could not be read: {}",
-                    transport_error(&e)
-                ),
-            })
-        })?;
+        let body = match response.text().await {
+            Ok(body) => body,
+            Err(e) => {
+                let error = transport_error(&e);
+                let message = format!(
+                    "GitHub GraphQL response could not be read while {doing}{}: {error}",
+                    sending.circumstances()
+                );
+                heard.sent = Some(Sent::Failed(self.ended(
+                    sending,
+                    reporting::End::Failed {
+                        status: Some(status.as_u16()),
+                        error: &error,
+                    },
+                )));
+                return Err(Attempt::Failed(SourceError::Unavailable { message }));
+            }
+        };
+        heard.sent = Some(Sent::Read {
+            sending,
+            status: status.as_u16(),
+            bytes: body.len(),
+        });
         let parsed = serde_json::from_str::<Value>(&body).ok();
-        *reported_cost = parsed.as_ref().and_then(|body| {
+        heard.reported_cost = parsed.as_ref().and_then(|body| {
             let data = body.get("data")?;
             graphql::reported_cost(data).or_else(|| {
                 data.get("rateLimit")
@@ -6931,7 +7050,8 @@ impl GitHubProjectsSource {
                     .and_then(Value::as_u64)
             })
         });
-        *response_outcome = accounting::ResponseOutcome::of_graphql_reply(status, parsed.as_ref());
+        heard.response_outcome =
+            accounting::ResponseOutcome::of_graphql_reply(status, parsed.as_ref());
         if let Some(limiter) = Limiter::classify(status, exhausted, &body) {
             return Err(Attempt::Limited(Limited {
                 limiter,

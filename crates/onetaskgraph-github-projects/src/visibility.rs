@@ -241,7 +241,9 @@ impl GitHubProjectsSource {
                 repository.slug()
             ),
         };
-        // Held until the body is read, or the request fails, and ended on every way out.
+        let client = self.client()?;
+        // Held until the body is read, or the request fails, and ended on every way out — each
+        // with the report of what became of the request, made ahead of that end.
         let admitted = <dyn onetaskgraph_plugin_api::RequestGate>::before(
             &onetaskgraph_plugin_api::GatedRequest {
                 resource: "core".to_owned(),
@@ -250,8 +252,14 @@ impl GitHubProjectsSource {
             },
         )
         .await?;
-        let response = self
-            .client()?
+        let sending = self.sending(
+            endpoint.name(),
+            crate::reporting::kind::REST,
+            1,
+            0,
+            endpoint.method().mode(),
+        );
+        let response = client
             .get(url)
             .bearer_auth(self.token.expose_secret())
             .header("accept", "application/vnd.github+json")
@@ -260,12 +268,24 @@ impl GitHubProjectsSource {
         let response = match response {
             Ok(response) => response,
             Err(error) => {
+                let error = crate::transport_error(&error);
+                let why = format!("the request failed{}: {error}", sending.circumstances());
+                admitted.end_reported(
+                    None,
+                    &self.ended(
+                        sending,
+                        crate::reporting::End::Failed {
+                            status: None,
+                            error: &error,
+                        },
+                    ),
+                );
                 self.ledger
                     .record(accounting::Request::rest(endpoint).finished(
                         accounting::Outcome::Refused,
                         accounting::RateLimit::default(),
                     ));
-                return Err(unreadable(error.to_string()));
+                return Err(unreadable(why));
             }
         };
         let status = response.status();
@@ -278,7 +298,44 @@ impl GitHubProjectsSource {
         });
         <dyn onetaskgraph_plugin_api::RequestGate>::after(&crate::quota::header_readings(&limits));
         let body = response.bytes().await;
-        admitted.end();
+        let body = match body {
+            Ok(body) => {
+                admitted.end_reported(
+                    None,
+                    &self.ended(
+                        sending,
+                        crate::reporting::End::Read {
+                            status: status.as_u16(),
+                            bytes: body.len(),
+                            outcome: if status.is_success() {
+                                onetaskgraph_plugin_api::RequestOutcome::Answered
+                            } else {
+                                onetaskgraph_plugin_api::RequestOutcome::Refused
+                            },
+                        },
+                    ),
+                );
+                Ok(body)
+            }
+            Err(error) => {
+                let error = crate::transport_error(&error);
+                let why = format!(
+                    "its answer could not be read{}: {error}",
+                    sending.circumstances()
+                );
+                admitted.end_reported(
+                    None,
+                    &self.ended(
+                        sending,
+                        crate::reporting::End::Failed {
+                            status: Some(status.as_u16()),
+                            error: &error,
+                        },
+                    ),
+                );
+                Err(why)
+            }
+        };
         self.ledger
             .record(accounting::Request::rest(endpoint).finished(
                 if status.is_success() {
@@ -288,7 +345,7 @@ impl GitHubProjectsSource {
                 },
                 limits,
             ));
-        let body = body.map_err(|error| unreadable(error.to_string()))?;
+        let body = body.map_err(unreadable)?;
         if !status.is_success() {
             return Err(unreadable(format!("GitHub answered HTTP {status}")));
         }

@@ -14,7 +14,10 @@
 //! [`AdmittedRequest`] that ask answered until the request is over, whose drop tells the gate
 //! so through [`RequestGate::request_ended`]. A response that said what the request itself cost
 //! — GitHub's `rateLimit { cost }` on a GraphQL read — is told to the gate through
-//! [`RequestGate::cost_reported`], as a [`ReportedCost`], between the two. Like
+//! [`RequestGate::cost_reported`], as a [`ReportedCost`], between the two. A source that
+//! reports also hands the gate a [`RequestReport`] of every request it sent — what it was, how
+//! long it took and how it ended — through [`RequestGate::request_reported`], after the cost
+//! and before the end. Like
 //! [`WriteGuard`](crate::WriteGuard) the gate is task-local, installed by the engine for the
 //! length of each call it makes to a source: a source that never asks — every one that
 //! predates this — sends exactly what it sent, and one that asks outside a gated call is
@@ -81,6 +84,102 @@ pub struct ReportedCost {
     pub cost: u64,
 }
 
+/// How one request a source sent ended, as its [`RequestReport`] says it.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RequestOutcome {
+    /// The backend answered with what was asked for.
+    Answered,
+    /// A rate limiter refused it, so it never ran.
+    RateLimited,
+    /// The backend answered and did not do what was asked, for a reason that is not a rate
+    /// limit: a non-success status, or an answer that is itself a refusal.
+    Refused,
+    /// No whole response was read: the send failed before any header arrived, or the body
+    /// could not be read to its end. Whether the backend acted on it is not known.
+    TransportError,
+}
+
+/// One HTTP request a source sent, and what became of it, as the program that embeds the store
+/// is told through [`RequestGate::request_reported`].
+///
+/// **What it never holds:** the credential, the request's variables or body, or any of the
+/// response's body — sizes and names only, so a report can be kept wherever the embedder keeps
+/// its records. [`error`](Self::error) is the transport error's own text with anything
+/// credential-bearing removed.
+///
+/// `#[non_exhaustive]`, like [`RequestOutcome`]: a later field or outcome is an addition. A
+/// caller reads a report and never constructs one; a source builds one with [`Self::sent`] and
+/// fills in how it ended.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RequestReport {
+    /// The name the configuration gives the source that sent it.
+    // llmlint: ignore[invalid_states_unrepresentable] The surface two other tasks build against states it as a plain string (`source: String`): a report is a record an embedder keeps and reads back, and a caller never constructs one, so there is no name of its making to validate; a source fills it from the `SourceName` it was built with.
+    pub source: String,
+    /// When the request was sent.
+    pub sent_at: DateTime<Utc>,
+    /// The source's own name for what it sent: a GraphQL document's inventory name, a REST
+    /// endpoint's template name, an attachment request's stage. Never a URL holding an id.
+    pub operation: String,
+    /// What kind of request it was; the GitHub Projects source says `query`, `mutation`,
+    /// `rest` or `asset`.
+    // llmlint: ignore[invalid_states_unrepresentable] An open vocabulary each source names for itself and the store interprets none of: the agreed contract states it as a plain string, and a source reporting later would be refused by an enumeration for sending a kind of request GitHub has no word for.
+    pub kind: String,
+    /// 1 for a first send, 2 for its first retry, and so on.
+    pub attempt: u32,
+    /// The size of the request body sent, in bytes.
+    pub request_bytes: u64,
+    /// The size of the response body read, in bytes; `None` when none was read.
+    pub response_bytes: Option<u64>,
+    /// Milliseconds since this source's previous response finished; `None` for its first
+    /// request.
+    pub idle_ms: Option<u64>,
+    /// Milliseconds from the send to the response read, or to the failure.
+    pub elapsed_ms: u64,
+    // llmlint: ignore-block[invalid_states_unrepresentable] The agreed surface states these three as flat fields beside one another, so an embedder's record of a report has one column each and a transport error after the headers keeps its status; folding the status and the error into the outcome's variants would change the serialized shape the engine's task is built against. Only a source fills them, through `RequestReport::sent` and its own one place that ends a report, which sets all three together.
+    /// How it ended.
+    pub outcome: RequestOutcome,
+    /// The status of the response whose headers arrived; `None` only when none arrived, so a
+    /// transport error after the headers keeps it.
+    pub http_status: Option<u16>,
+    /// The transport error's text; `None` unless [`outcome`](Self::outcome) is
+    /// [`RequestOutcome::TransportError`].
+    pub error: Option<String>,
+    // llmlint: ignore-end[invalid_states_unrepresentable]
+}
+
+impl RequestReport {
+    /// The report of a request `source` is sending now, at `sent_at`: `attempt` 1 for a first
+    /// send. It reads as a transport failure with nothing read until the source fills in what
+    /// became of the request — every field is public for that — since that is what a request
+    /// whose report is delivered with nothing more known was.
+    #[must_use]
+    pub fn sent(
+        source: impl Into<String>,
+        sent_at: DateTime<Utc>,
+        operation: impl Into<String>,
+        kind: impl Into<String>,
+        attempt: u32,
+    ) -> Self {
+        Self {
+            source: source.into(),
+            sent_at,
+            operation: operation.into(),
+            kind: kind.into(),
+            attempt,
+            request_bytes: 0,
+            response_bytes: None,
+            idle_ms: None,
+            elapsed_ms: 0,
+            outcome: RequestOutcome::TransportError,
+            http_status: None,
+            error: None,
+        }
+    }
+}
+
 tokio::task_local! {
     static GATE: Arc<dyn RequestGate>;
 }
@@ -135,6 +234,22 @@ pub trait RequestGate: Send + Sync {
         reason = "the contract names the parameter `cost`, and a gate that keeps no costs needs nothing here"
     )]
     fn cost_reported(&self, cost: &ReportedCost) {}
+
+    /// One HTTP request a source sent, and what became of it.
+    ///
+    /// A source that reports calls this exactly once for every request it sends — each retry
+    /// as its own report with the next [`attempt`](RequestReport::attempt) — whatever became
+    /// of the request; after any `after_response` and `cost_reported` its response carried and
+    /// before its `request_ended`; and never for a request `before_request` refused, since
+    /// nothing was sent. It is delivered inline on the call that sent the request, so a failing
+    /// call's report reaches the gate before that call returns its error.
+    ///
+    /// Defaulted to doing nothing, so every existing gate compiles unchanged.
+    #[expect(
+        unused_variables,
+        reason = "the contract names the parameter `report`, and a gate that keeps no reports needs nothing here"
+    )]
+    fn request_reported(&self, report: &RequestReport) {}
 }
 
 /// A request a [`RequestGate`] admitted, held by the source for as long as the request is in
@@ -161,6 +276,20 @@ impl AdmittedRequest {
     pub fn end_reporting(self, cost: &ReportedCost) {
         if let Some(gate) = &self.gate {
             gate.cost_reported(cost);
+        }
+    }
+
+    /// End the request as [`Self::end`] does, first telling the gate that admitted it what its
+    /// response said it cost, when it said — as [`Self::end_reporting`] does — and then what
+    /// became of it, through [`RequestGate::request_reported`]: so the report follows whatever
+    /// [`<dyn RequestGate>::after`] and cost the response carried and precedes
+    /// [`RequestGate::request_ended`]. With no gate installed, nothing is told.
+    pub fn end_reported(self, cost: Option<&ReportedCost>, report: &RequestReport) {
+        if let Some(gate) = &self.gate {
+            if let Some(cost) = cost {
+                gate.cost_reported(cost);
+            }
+            gate.request_reported(report);
         }
     }
 }
@@ -288,6 +417,13 @@ mod tests {
                 .unwrap()
                 .push(format!("cost {} {}", cost.resource, cost.cost));
         }
+
+        fn request_reported(&self, report: &RequestReport) {
+            self.events
+                .lock()
+                .unwrap()
+                .push(format!("report {} {}", report.operation, report.attempt));
+        }
     }
 
     /// A gate that keeps no costs, relying on every default.
@@ -346,6 +482,99 @@ mod tests {
             .await
             .unwrap()
             .end_reporting(&charged(1));
+    }
+
+    fn sent(operation: &str, attempt: u32) -> RequestReport {
+        RequestReport::sent(
+            "board",
+            DateTime::from_timestamp(1_795_306_927, 0).unwrap(),
+            operation,
+            "query",
+            attempt,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_report_reaches_the_gate_after_the_cost_and_before_the_end_once_per_request() {
+        let gate = Recording::refusing_at(3);
+        let installed: Arc<dyn RequestGate> = gate.clone();
+        <dyn RequestGate>::scope(installed, async {
+            let answered = <dyn RequestGate>::before(&request("graphql"))
+                .await
+                .unwrap();
+            <dyn RequestGate>::after(&[reading()]);
+            answered.end_reported(Some(&charged(3)), &sent("reading the board", 1));
+            // A retry is a request of its own, reported with the next attempt and no cost.
+            let retried = <dyn RequestGate>::before(&request("graphql"))
+                .await
+                .unwrap();
+            retried.end_reported(None, &sent("reading the board", 2));
+            // A request the gate refused was never sent, so there is no admission to report.
+            assert!(
+                <dyn RequestGate>::before(&request("graphql"))
+                    .await
+                    .is_err()
+            );
+        })
+        .await;
+        assert_eq!(
+            *gate.events.lock().unwrap(),
+            [
+                "readings",
+                "cost graphql 3",
+                "report reading the board 1",
+                "ended",
+                "report reading the board 2",
+                "ended"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_gate_keeping_no_reports_is_told_one_by_its_default_and_ungated_requests_tell_none() {
+        let installed: Arc<dyn RequestGate> = Arc::new(Silent);
+        <dyn RequestGate>::scope(installed, async {
+            <dyn RequestGate>::before(&request("graphql"))
+                .await
+                .unwrap()
+                .end_reported(Some(&charged(1)), &sent("reading the board", 1));
+        })
+        .await;
+        <dyn RequestGate>::before(&request("graphql"))
+            .await
+            .unwrap()
+            .end_reported(None, &sent("reading the board", 1));
+    }
+
+    #[test]
+    fn a_report_serialises_as_the_contract_states_it() {
+        let mut report = sent("updating an issue's body", 2);
+        report.kind = "mutation".into();
+        report.request_bytes = 412;
+        report.idle_ms = Some(47_000);
+        report.elapsed_ms = 31;
+        report.error = Some("connection closed before message completed".into());
+        assert_eq!(
+            serde_json::to_value(&report).unwrap(),
+            serde_json::json!({"source":"board","sent_at":"2026-11-22T00:22:07Z",
+                "operation":"updating an issue's body","kind":"mutation","attempt":2,
+                "request_bytes":412,"response_bytes":null,"idle_ms":47000,"elapsed_ms":31,
+                "outcome":"transport-error","http_status":null,
+                "error":"connection closed before message completed"})
+        );
+        for (outcome, word) in [
+            (RequestOutcome::Answered, "answered"),
+            (RequestOutcome::RateLimited, "rate-limited"),
+            (RequestOutcome::Refused, "refused"),
+            (RequestOutcome::TransportError, "transport-error"),
+        ] {
+            assert_eq!(serde_json::to_value(outcome).unwrap(), word);
+        }
+        assert_eq!(
+            serde_json::from_value::<RequestReport>(serde_json::to_value(&report).unwrap())
+                .unwrap(),
+            report
+        );
     }
 
     #[test]
