@@ -230,9 +230,11 @@ impl Engine {
             Vec<onetaskgraph_plugin_api::Repository>,
             Option<onetaskgraph_plugin_api::NativeId>,
         )>,
-        held: Option<&onetaskgraph_plugin_api::Document>,
+        held: Option<HeldWrite<'_>>,
     ) -> Result<Option<onetaskgraph_plugin_api::Document>, EngineError> {
-        let read = stored.is_some();
+        // A write its source cannot condition is sent unprimed, so the source reads the
+        // document itself as the first half of its write and keeps what that read finds.
+        let read = stored.is_some() && held.as_ref().is_none_or(|held| held.conditional);
         let exposure = Exposure::of_entry(key.as_str(), value);
         let rewrite = match stored {
             Some(stored) => {
@@ -263,14 +265,14 @@ impl Engine {
         // Admission can take as long as the caller's policy does, so a write held to the read
         // it was decided on reads the document once more after it, immediately before the
         // write, and sends nothing when anything moved it since.
-        if let Some(held) = held {
+        if let Some(held) = &held {
             let now = source
                 .source()
                 .get_document(&id.native)
                 .await
                 .map_err(|error| source_failed(source, error))?
                 .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })?;
-            if !unmoved(source, held, &now) {
+            if !unmoved(source, held.read, &now) {
                 return Ok(None);
             }
         }
@@ -280,10 +282,25 @@ impl Engine {
                 .source()
                 .write_context(&id.native)
                 .is_some_and(|context| source.source().prime_write(&id.native, &context, None));
-        let written = source
+        let write = source
             .source()
-            .set_document_metadata(&id.native, key, value)
-            .await;
+            .set_document_metadata(&id.native, key, value);
+        let written = match &held {
+            // A source holding the document checks it and writes it as one step: the hold
+            // tells it which write is the one held.
+            Some(held) if held.conditional => {
+                let version = held.read.version.clone().unwrap_or_default();
+                onetaskgraph_plugin_api::HeldVersion::scope(
+                    std::sync::Arc::new(onetaskgraph_plugin_api::HeldVersion::new(
+                        id.native.clone(),
+                        version,
+                    )),
+                    write,
+                )
+                .await
+            }
+            _ => write.await,
+        };
         if primed {
             source.source().unprime(&id.native);
         }
@@ -306,7 +323,7 @@ impl Engine {
         id: &GlobalId,
         key: &MetadataKey,
         value: &Value,
-        read: &onetaskgraph_plugin_api::Document,
+        held: HeldWrite<'_>,
     ) -> Result<Option<onetaskgraph_plugin_api::Document>, EngineError> {
         self.write_document_entry(
             source,
@@ -314,11 +331,11 @@ impl Engine {
             key,
             value,
             Some((
-                read.classification,
-                read.repositories.clone(),
-                read.project.clone(),
+                held.read.classification,
+                held.read.repositories.clone(),
+                held.read.project.clone(),
             )),
-            Some(read),
+            Some(held),
         )
         .await
     }
@@ -378,7 +395,16 @@ impl Engine {
 /// gave both, where it gives one it can order, and otherwise — a source reporting no version
 /// of a document, as a folder of Markdown does — by the whole record, which is then all there
 /// is to hold a write to.
-fn unmoved(
+/// A document write held to the read it was decided on.
+pub(super) struct HeldWrite<'a> {
+    /// The document as it was read.
+    pub(super) read: &'a onetaskgraph_plugin_api::Document,
+    /// Whether the source holds the document and so checks and writes it as one step. When it
+    /// does not, the source is left to read the document itself immediately before its write.
+    pub(super) conditional: bool,
+}
+
+pub(super) fn unmoved(
     source: &ResolvedSource,
     read: &onetaskgraph_plugin_api::Document,
     now: &onetaskgraph_plugin_api::Document,

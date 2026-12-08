@@ -85,6 +85,9 @@ struct Held {
     /// upload by its digest — a copy undone, putting back what a record held before — finds
     /// the bytes it names even after the record itself was given others.
     blobs: BTreeMap<Digest, Vec<u8>>,
+    /// Each document a write in progress holds, as it read when the hold was taken: what a
+    /// held metadata write of it is compared with, under this mutex, before it writes.
+    document_holds: BTreeMap<NativeId, Document>,
 }
 
 impl Held {
@@ -237,6 +240,7 @@ impl InMemorySource {
                 parents: config.parents,
                 assets: Vec::new(),
                 blobs: BTreeMap::new(),
+                document_holds: BTreeMap::new(),
             }),
         })
     }
@@ -506,6 +510,42 @@ impl TaskSource for InMemorySource {
     /// `InMemorySource::held_for`.
     fn holds_versions(&self) -> bool {
         true
+    }
+
+    /// A hold on a document is the document as it reads now, kept under this source's mutex:
+    /// a held metadata write of it is compared with that and made in one step under the same
+    /// mutex, so it lands only on the document the holder read. One write holds a document at a
+    /// time; a second is refused rather than made to wait, since both run in this process.
+    /// A task and a project have no such hold here.
+    fn hold_item(
+        &self,
+        record: onetaskgraph_plugin_api::MetadataRecord,
+        id: &NativeId,
+    ) -> Result<bool, SourceError> {
+        if record != onetaskgraph_plugin_api::MetadataRecord::Document {
+            return Ok(false);
+        }
+        let mut held = self.held()?;
+        let Some(document) = held.documents.iter().find(|d| &d.id == id).cloned() else {
+            return Ok(false);
+        };
+        if held.document_holds.contains_key(id) {
+            return Err(SourceError::Refused {
+                message: format!(
+                    "document {id} is held by another write in progress, so nothing was written"
+                ),
+            });
+        }
+        held.document_holds.insert(id.clone(), document);
+        Ok(true)
+    }
+
+    fn release_item(&self, record: onetaskgraph_plugin_api::MetadataRecord, id: &NativeId) {
+        if record == onetaskgraph_plugin_api::MetadataRecord::Document
+            && let Ok(mut held) = self.held()
+        {
+            held.document_holds.remove(id);
+        }
     }
 
     /// Every part: `mem1` is the digest of the task's fields, its comments and its forward
@@ -1253,14 +1293,32 @@ impl TaskSource for InMemorySource {
         self.documentary()?;
         self.metadata_writable(key)?;
         let mut held = self.held()?;
-        Ok(held
-            .documents
-            .iter_mut()
-            .find(|document| &document.id == id)
-            .map(|document| {
-                set_key(&mut document.metadata, key, value);
-                document.clone()
-            }))
+        let Some(position) = held.documents.iter().position(|d| &d.id == id) else {
+            return Ok(None);
+        };
+        // The compare-and-set of a held write: the write the engine holds to this document
+        // lands only while the document is what the hold was taken on, checked under the
+        // mutex the write is made under. Any other write of it is made as it always was.
+        let conditional = HeldVersion::expected(id).is_some();
+        if conditional
+            && held
+                .document_holds
+                .get(id)
+                .is_some_and(|read| read != &held.documents[position])
+        {
+            return Err(SourceError::Refused {
+                message: format!(
+                    "document {id} changed after the write in progress read it, so nothing \
+                     was written"
+                ),
+            });
+        }
+        set_key(&mut held.documents[position].metadata, key, value);
+        let written = held.documents[position].clone();
+        if conditional && held.document_holds.contains_key(id) {
+            held.document_holds.insert(id.clone(), written.clone());
+        }
+        Ok(Some(written))
     }
 
     async fn read_relations(

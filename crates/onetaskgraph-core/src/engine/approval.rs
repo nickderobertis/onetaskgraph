@@ -2,18 +2,21 @@
 //! [`crate::attestation::approval`], which states the protocol and what a concurrent change
 //! comes to.
 //!
-//! A snapshot is one read. A record and an undo are each the read they are decided on and, when
-//! they write, a second read and the write: the narrow metadata write of the whole
-//! `onetaskgraph.attestations` entry [`Engine::attest`] makes, admitted on the first read and
-//! screened exactly as that one is, then held to the first read by the second, made
-//! immediately before the write. The document the source answers the write with is what each
-//! is confirmed against, so neither reads a third time.
+//! A snapshot is one read. A record and an undo each take the document's hold first
+//! ([`super::approval_hold`], which says what each backend's hold guarantees), then read the
+//! document they are decided on and, when they write, read it once more immediately before the
+//! narrow metadata write of the whole `onetaskgraph.attestations` entry [`Engine::attest`]
+//! makes — admitted on the first read and screened exactly as that one is. The document the
+//! source answers the write with is what each is confirmed against, and the hold is let go
+//! only after that.
 
 use onetaskgraph_plugin_api::{Document, MetadataKey, MetadataRecord};
 use serde_json::Value;
 
+use super::approval_hold::ApprovalHold;
 use super::attestation::Read;
 use super::delivery::source_failed;
+use super::metadata::{HeldWrite, unmoved};
 use super::{Engine, EngineError};
 use crate::GlobalId;
 use crate::attestation::approval::{
@@ -73,6 +76,8 @@ impl Engine {
     ) -> Result<ApprovalRecorded, ApprovalError> {
         let id = &request.board_copy;
         let source = self.metadata_writable(id, MetadataRecord::Document)?;
+        // Held before the read the write is decided on, and until the write is confirmed.
+        let hold = self.approval_hold(source, id, kind).await?;
         let document = self.approved_document(source, id).await?;
         let current = key_of(&document, kind, bar);
         if current != request.key {
@@ -99,18 +104,8 @@ impl Engine {
             records(&document.metadata).into_iter().collect();
         entries.insert(kind.as_str().to_owned(), attestation.to_value());
         let left = self
-            .write_held_document_entry(
-                source,
-                id,
-                &MetadataKey::attestations(),
-                &Value::Object(entries),
-                &document,
-            )
-            .await?
-            .ok_or_else(|| ApprovalError::Moved {
-                id: id.clone(),
-                kind: kind.clone(),
-            })?;
+            .approval_write(source, &hold, id, kind, &Value::Object(entries), &document)
+            .await?;
         // Screening may rewrite a label on its way to the source, so the record is held to the
         // key rather than to every member: a record under another key is one `undo` could not
         // find again.
@@ -153,6 +148,8 @@ impl Engine {
     ) -> Result<DocumentApproval, ApprovalError> {
         let id = &request.board_copy;
         let source = self.metadata_writable(id, MetadataRecord::Document)?;
+        // Held before the read the write is decided on, and until the write is confirmed.
+        let hold = self.approval_hold(source, id, kind).await?;
         let document = self.approved_document(source, id).await?;
         let mut entries = records(&document.metadata);
         if !entries.contains_key(kind.as_str()) {
@@ -169,18 +166,15 @@ impl Engine {
         entries.remove(kind.as_str());
         let kept: serde_json::Map<String, Value> = entries.into_iter().collect();
         let left = self
-            .write_held_document_entry(
+            .approval_write(
                 source,
+                &hold,
                 id,
-                &MetadataKey::attestations(),
+                kind,
                 &Value::Object(kept.clone()),
                 &document,
             )
-            .await?
-            .ok_or_else(|| ApprovalError::Moved {
-                id: id.clone(),
-                kind: kind.clone(),
-            })?;
+            .await?;
         let after: serde_json::Map<String, Value> = records(&left.metadata).into_iter().collect();
         if after != kept {
             return Err(ApprovalError::Unconfirmed {
@@ -190,6 +184,53 @@ impl Engine {
             });
         }
         Ok(request.approval())
+    }
+
+    /// Write the whole attestations entry of the document `read` was read as, under `hold`,
+    /// answering the document as the write left it.
+    ///
+    /// Admitted and screened as [`Engine::attest`]'s write is, then read once more, immediately
+    /// before the write, and refused as moved when that read is not `read`. A source holding
+    /// the document then checks it and writes it as one step; one that cannot is left to read
+    /// it itself as the first half of its write, so a change it finds there is kept.
+    async fn approval_write(
+        &self,
+        source: &ResolvedSource,
+        hold: &ApprovalHold<'_>,
+        id: &GlobalId,
+        kind: &AttestationKind,
+        entry: &Value,
+        read: &Document,
+    ) -> Result<Document, ApprovalError> {
+        let moved = || ApprovalError::Moved {
+            id: id.clone(),
+            kind: kind.clone(),
+        };
+        let written = self
+            .write_held_document_entry(
+                source,
+                id,
+                &MetadataKey::attestations(),
+                entry,
+                HeldWrite {
+                    read,
+                    conditional: hold.conditional(),
+                },
+            )
+            .await;
+        match written {
+            Ok(Some(left)) => Ok(left),
+            Ok(None) => Err(moved()),
+            // A source that checks and writes as one step refuses a document that moved: it
+            // is told from any other failure by what the document reads as now.
+            Err(failed) if hold.conditional() => {
+                match source.source().get_document(&id.native).await {
+                    Ok(Some(now)) if !unmoved(source, read, &now) => Err(moved()),
+                    _ => Err(failed.into()),
+                }
+            }
+            Err(failed) => Err(failed.into()),
+        }
     }
 
     /// The document `id` names, as an approval reads it.

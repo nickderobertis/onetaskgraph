@@ -4062,26 +4062,28 @@ Everything else exits `1` with the problem and a next action on standard error a
 | --- | --- |
 | `invalid-approval` | The request is not one: not JSON, an unknown or missing member, a blank or multi-line `actor` or `on_behalf_of`, an id that is not qualified, or a key of a form or version this build does not write. Refused before any source is read. |
 | `invalid-attestation` | `--kind` or `--bar` is malformed. Refused before any source is read. |
-| `approval-moved` | The document changed after the read the write was decided on. Nothing was written. |
-| `approval-overtaken` | The document changed while the write was on its way and the source kept the change: the record does not hold, and a check answers it `void`. |
+| `approval-moved` | The document changed after the read the write was decided on, or the store refused the write because it had. Nothing was written. |
+| `approval-overtaken` | On a GitHub board or Linear, what the write left is not the content that was approved: the record does not hold, and a check answers it `void`. |
 | `approval-superseded` | `undo` found a record of the kind that another key made. It was left. |
+| `approval-unconditional` | The source can make no write conditional on what was read, so the write is refused. Nothing was written. |
 | `approval-unconfirmed` | The source answered the write with a document that does not hold what was written. |
 
 A source that cannot be written, cannot be reached or does not hold the document fails as it
 does for `document metadata set`, which is the write both verbs make.
 
-**The guard is a read and a comparison, not an atomic conditional write.** No source this
-store writes documents to takes a precondition on a write, so once a write is admitted the
-document is read again immediately before it is sent and compared with the read the decision
-was made on — by the version the source gave both, where it gives one it can order, and by the
-whole record where it gives none, as a folder of Markdown does. A source without a document
-version is therefore guarded by that comparison alone, which is weaker than a true
-precondition: an edit landing between that last read and the write is not refused by the
-source. What the write left is then confirmed before anything is answered — a record whose
-digest is not the digest of the document as written is `approval-overtaken`, never a success —
-so no record reads `valid` over content nobody read. A library caller reaches the three as
-`Engine::document_approval_snapshot`, `record_document_approval` and `undo_document_approval`;
-the store decides nothing about who may approve or which kinds anything requires.
+**What holds each write to the document that was read is the backend's own, and it differs:**
+
+| Source | What a `record` or an `undo` is held by |
+| --- | --- |
+| A folder of Markdown | An exclusive lock on the lock file beside the document, taken before the read the write is decided on and held through the comparison, the replacement of the file — written whole beside it, then renamed over it — and the confirmation. Every document write this store makes takes that lock, from any process, so none lands in between. A program that edits the file without the lock is seen only up to the last comparison before the replacement. |
+| An `in-memory` source | The comparison and the write are one step under the source's own lock: a document that is not the one read is refused, nothing written. |
+| A GitHub board, Linear | **Neither takes a precondition on a write, so this is narrower than the two above and is not a conditional write.** Approvals of one document from one machine take turns on a lock file in its temporary directory, from before the read each is decided on. The document is read again immediately before the write and nothing is sent when it has moved. What the write left is then confirmed against the digest that was approved — any other is `approval-overtaken`, exit `1`, and reads `void`. **The race that remains:** these trackers store a document's metadata in its body, so the write sends the body as that last read found it. A change made in the tracker by a person, by another program or from another machine in the one request between that read and the write is written over, and nothing can detect it afterwards. |
+| Any other source, a stdio plugin included | Refused as `approval-unconditional` before anything is read for the write. `snapshot` still answers. |
+
+A record never reads `valid` over content other than the content it names, on any source. A library caller reaches
+the three as `Engine::document_approval_snapshot`, `record_document_approval` and
+`undo_document_approval`; the store decides nothing about who may approve or which kinds
+anything requires.
 
 ## Writing a source in another language
 

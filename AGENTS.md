@@ -1723,6 +1723,11 @@ them do; this is the inventory of what is owed, not a status board.
      with no write side or no documents and an unknown document each exit non-zero answering
      no approval. The README's three examples are what the binary answers,
      reads and records for the document they name.
+181. A second approval of one document — a newer record, and an undo against one both ways
+     round — started after the first's last read and before its write waits for it and is
+     decided on what it left, in a folder of Markdown and, from one machine, on a board and in
+     Linear; a source hosted over the stdio plugin protocol refuses both writes as
+     `approval-unconditional`, its file byte for byte.
 
 ## The public boundary
 

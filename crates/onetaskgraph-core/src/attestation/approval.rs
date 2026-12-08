@@ -35,26 +35,28 @@
 //!
 //! # What a concurrent change comes to
 //!
-//! No backend this build writes documents to takes a precondition on a write, so both writes
-//! are optimistic, held to the read the decision was made on. Once the write is admitted the
-//! document is read again, immediately before the write is sent, and compared with that first
-//! read — by the version its source gave both, where it gives one it can order, and by the
-//! whole record where it gives none, as a folder of Markdown does. A document that moved in
-//! between — an edit, or another approval — is refused as [`ApprovalError::Moved`] with
-//! nothing sent, so a change made at any time up to that read is never written over and
-//! never approved. A write is never sent without that read.
+//! Both writes are held to the read the decision was made on, and what holds them is the
+//! backend's own — taken before that read and kept until the write is confirmed:
 //!
-//! **This is a read and a comparison, not an atomic conditional write.** A source that gives
-//! its documents no version is guarded by the comparison of the whole record alone, which is
-//! weaker than a true precondition: nothing at the source refuses the write, so the guard is
-//! as wide as the time between that read and the write landing.
+//! - **A folder of Markdown** holds an exclusive lock on the lock file beside the document, in
+//!   any process, across the read, the comparison and the replacement of the file, which is
+//!   written whole beside it and renamed over it. Every document write this store makes takes
+//!   that lock. A program that edits the file without it is seen up to the last comparison.
+//! - **An `in-memory` source** compares the document with the one read and writes it as one
+//!   step under its own lock, refusing with nothing written when it is another.
+//! - **A GitHub board and Linear** take no precondition on a write and are given a narrower
+//!   guard, not a conditional write: approvals of one document on one host take turns, the
+//!   document is read again immediately before the write, and the write is confirmed
+//!   afterwards. They keep metadata in the body, so the write sends the body that last read
+//!   found, and a change made in the tracker or from another host in the one request between
+//!   the two is written over. Whether that race is accepted is one value in the engine.
+//! - **Any other source** is refused as [`ApprovalError::Unconditional`] before anything is
+//!   read for the write.
 //!
-//! What is left is the time one request takes, and there the document the source answers the
-//! write with decides: a record whose content digest is not the digest of the document as the
-//! write left it — an edit a backend that writes metadata narrowly kept — is answered as
-//! [`ApprovalError::Overtaken`], never as recorded, and is void as it stands; a backend that
-//! replaces the whole record with the write leaves the content that was read, which is the
-//! content the record names. Either way no record reads `valid` over content nobody read.
+//! A document that moved after the deciding read — an edit, or another approval — is refused
+//! as [`ApprovalError::Moved`] with nothing written. A record whose content digest is not the
+//! digest of the document as the write left it is answered as [`ApprovalError::Overtaken`],
+//! never as recorded, and is void as it stands.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -365,8 +367,8 @@ pub enum ApprovalError {
         /// The kind of attestation.
         kind: AttestationKind,
     },
-    /// The document changed while the write was on its way, and the source kept that change:
-    /// the record was written and does not hold.
+    /// What the write left is not the content that was approved: the record was written and
+    /// does not hold.
     #[error(
         "{id} changed while its {kind} approval was being written: the content the write left \
          is not the content that was read, so the record is void\n\
@@ -391,6 +393,22 @@ pub enum ApprovalError {
         /// The kind of attestation.
         kind: AttestationKind,
     },
+    /// The document's source can neither condition a write on what was read nor is one whose
+    /// race this build accepts: nothing was read for the write and nothing was written.
+    #[error(
+        "{id} is held by {store}, which cannot make a write conditional on the document it \
+         read, so its {kind} approval was not written\n\
+         next: approve it where it is held in a folder of Markdown, a GitHub board or Linear, \
+         or record it with `document attest`, which makes no such promise."
+    )]
+    Unconditional {
+        /// The document, by qualified id.
+        id: GlobalId,
+        /// The kind of attestation.
+        kind: AttestationKind,
+        /// The source, as its configuration names it and its plugin.
+        store: String,
+    },
     /// The source answered the write with a document that does not hold what was written.
     #[error(
         "{id} did not read back as written after its {kind} approval was {what}, so the write \
@@ -411,10 +429,11 @@ pub enum ApprovalError {
 impl ApprovalError {
     /// The kind a caller branches on for each refusal that is this protocol's own, in the
     /// order the variants are declared.
-    pub const KINDS: [&'static str; 4] = [
+    pub const KINDS: [&'static str; 5] = [
         "approval-moved",
         "approval-overtaken",
         "approval-superseded",
+        "approval-unconditional",
         "approval-unconfirmed",
     ];
 
@@ -430,7 +449,8 @@ impl ApprovalError {
             Self::Moved { .. } => Ok(Self::KINDS[0]),
             Self::Overtaken { .. } => Ok(Self::KINDS[1]),
             Self::Superseded { .. } => Ok(Self::KINDS[2]),
-            Self::Unconfirmed { .. } => Ok(Self::KINDS[3]),
+            Self::Unconditional { .. } => Ok(Self::KINDS[3]),
+            Self::Unconfirmed { .. } => Ok(Self::KINDS[4]),
         }
     }
 }

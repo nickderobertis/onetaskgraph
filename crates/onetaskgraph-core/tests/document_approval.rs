@@ -35,30 +35,47 @@ impl SecretResolver for NoSecrets {
     }
 }
 
-/// What a [`Racing`] source does with the next metadata write of a document.
+/// What another writer does around a [`Racing`] source's next read or write of a document.
 #[derive(Clone, Copy, PartialEq)]
 enum Race {
-    /// Writes it as the source does.
+    /// Nothing: the source reads and writes as it does.
     None,
     /// A person's edit of the body lands once the next read of the document is answered.
-    EditLandsAfterTheNextRead,
-    /// A person's edit of the body lands first, and the narrow write keeps it.
-    EditLandsInsideTheWrite,
-    /// Another writer's approval of the same kind lands first; the write is not made.
-    AnotherApprovalLandsInstead,
+    EditAfterTheNextRead,
+    /// A person's edit of the body lands after the last read made before the write, as the
+    /// write is about to be made.
+    EditBeforeTheWrite,
+    /// Another writer's approval of the same kind lands at that same moment.
+    ApprovalBeforeTheWrite,
     /// The write is made and answered with the document as it was before it.
     AnsweredAsItWas,
 }
 
-/// An `in-memory` source whose next document metadata write goes as [`Race`] says.
-struct Racing {
-    inner: Box<dyn TaskSource>,
-    race: Arc<Mutex<Race>>,
+/// What a [`Racing`] source offers a write that must be conditional.
+#[derive(Clone, Copy, PartialEq)]
+enum Backend {
+    /// The in-memory source's own hold: it checks and writes as one step.
+    Holding,
+    /// No hold, under a hosted tracker's plugin name: a write that keeps what it finds.
+    Hosted,
+    /// No hold, and not a backend whose race is accepted.
+    Bare,
 }
 
-impl Racing {
-    /// Rewrite the body of `held`, as a person editing the document would.
-    async fn edit(&self, mut held: Document) -> Result<(), SourceError> {
+/// An `in-memory` source another writer races, offering what [`Backend`] says.
+struct Racing {
+    inner: Arc<dyn TaskSource>,
+    race: Arc<Mutex<Race>>,
+    backend: Backend,
+}
+
+/// Rewrite the body of the document `id`, as a person editing it would: another writer, in a
+/// task of its own, so no hold the engine's write is made under is theirs.
+async fn edit(inner: Arc<dyn TaskSource>, id: NativeId) -> Result<(), SourceError> {
+    tokio::spawn(async move {
+        let Some(mut held) = inner.get_document(&id).await? else {
+            return Ok(());
+        };
         let body = held.content.take().unwrap_or_default();
         held.content = Some(format!("{body} And a line nobody approved."));
         let write = ItemWrite {
@@ -66,14 +83,55 @@ impl Racing {
             item: held,
             depends_on: Vec::new(),
         };
-        self.inner.write_document(&write).await.map(|_| ())
-    }
+        inner.write_document(&write).await.map(|_| ())
+    })
+    .await
+    .expect("the other writer finishes")
+}
+
+/// Record grace's approval of the kind on the document `id`, beside every other kind it
+/// holds: another writer, in a task of its own.
+async fn approve(inner: Arc<dyn TaskSource>, id: NativeId) -> Result<(), SourceError> {
+    tokio::spawn(async move {
+        let Some(held) = inner.get_document(&id).await? else {
+            return Ok(());
+        };
+        let mut records = held
+            .metadata
+            .get(ATTESTATIONS)
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        records[KIND] = json!({"kind": KIND, "by": "grace", "at": "2026-01-01T00:00:00Z",
+            "bar": "bar-9", "content_digest": format!("sha256:{}", "0".repeat(64))});
+        let key = MetadataKey::attestations();
+        inner
+            .set_document_metadata(&id, &key, &records)
+            .await
+            .map(|_| ())
+    })
+    .await
+    .expect("the other writer finishes")
 }
 
 #[async_trait::async_trait]
 impl TaskSource for Racing {
     fn kind(&self) -> &'static str {
-        self.inner.kind()
+        match self.backend {
+            Backend::Holding => self.inner.kind(),
+            Backend::Hosted => "linear",
+            Backend::Bare => "elsewhere",
+        }
+    }
+    fn hold_item(&self, record: MetadataRecord, id: &NativeId) -> Result<bool, SourceError> {
+        match self.backend {
+            Backend::Holding => self.inner.hold_item(record, id),
+            Backend::Hosted | Backend::Bare => Ok(false),
+        }
+    }
+    fn release_item(&self, record: MetadataRecord, id: &NativeId) {
+        if self.backend == Backend::Holding {
+            self.inner.release_item(record, id);
+        }
     }
     fn capabilities(&self) -> Capabilities {
         self.inner.capabilities()
@@ -94,14 +152,14 @@ impl TaskSource for Racing {
         let read = self.inner.get_document(id).await?;
         let armed = {
             let mut race = self.race.lock().expect("the race");
-            let armed = *race == Race::EditLandsAfterTheNextRead;
+            let armed = *race == Race::EditAfterTheNextRead;
             if armed {
                 *race = Race::None;
             }
             armed
         };
-        if let (true, Some(read)) = (armed, &read) {
-            self.edit(read.clone()).await?;
+        if armed {
+            edit(Arc::clone(&self.inner), id.clone()).await?;
         }
         Ok(read)
     }
@@ -155,24 +213,17 @@ impl TaskSource for Racing {
         value: &Value,
     ) -> Result<Option<Document>, SourceError> {
         let race = std::mem::replace(&mut *self.race.lock().expect("the race"), Race::None);
-        let before = self.inner.get_document(id).await?;
-        match (race, before) {
-            (Race::EditLandsInsideTheWrite, Some(held)) => {
-                self.edit(held).await?;
-                self.inner.set_document_metadata(id, key, value).await
-            }
-            (Race::AnotherApprovalLandsInstead, Some(_)) => {
-                let other = json!({"design-approval": {"kind": "design-approval",
-                    "by": "grace", "at": "2026-01-01T00:00:00Z", "bar": "bar-9",
-                    "content_digest": format!("sha256:{}", "0".repeat(64))}});
-                self.inner.set_document_metadata(id, key, &other).await
-            }
-            (Race::AnsweredAsItWas, before) => {
+        match race {
+            Race::EditBeforeTheWrite => edit(Arc::clone(&self.inner), id.clone()).await?,
+            Race::ApprovalBeforeTheWrite => approve(Arc::clone(&self.inner), id.clone()).await?,
+            Race::AnsweredAsItWas => {
+                let before = self.inner.get_document(id).await?;
                 self.inner.set_document_metadata(id, key, value).await?;
-                Ok(before)
+                return Ok(before);
             }
-            _ => self.inner.set_document_metadata(id, key, value).await,
+            Race::None | Race::EditAfterTheNextRead => {}
         }
+        self.inner.set_document_metadata(id, key, value).await
     }
 }
 
@@ -193,7 +244,7 @@ fn design() -> GlobalId {
 
 /// An engine over one in-memory source holding the design document, at `version` when it
 /// reports one, and the race its next document metadata write runs, for a test to arm.
-fn engine(version: Option<&str>) -> (Engine, Arc<Mutex<Race>>) {
+fn engine_on(backend: Backend, version: Option<&str>) -> (Engine, Arc<Mutex<Race>>) {
     let name = SourceName::new("store").expect("a source name");
     let mut document = json!({"id": "D-1", "title": "Design", "content": "The design.",
         "project": null, "labels": [],
@@ -209,11 +260,17 @@ fn engine(version: Option<&str>) -> (Engine, Arc<Mutex<Race>>) {
         .expect("the in-memory plugin builds");
     let race = Arc::new(Mutex::new(Race::None));
     let source = Racing {
-        inner,
+        inner: Arc::from(inner),
         race: Arc::clone(&race),
+        backend,
     };
     let source = ConfiguredSource::Ready(ResolvedSource::adopt(name.clone(), Box::new(source)));
     (Engine::new(vec![source], vec![name]), race)
+}
+
+/// [`engine_on`] the store that holds its documents.
+fn engine(version: Option<&str>) -> (Engine, Arc<Mutex<Race>>) {
+    engine_on(Backend::Holding, version)
 }
 
 fn arm(race: &Mutex<Race>, next: Race) {
@@ -311,11 +368,118 @@ async fn a_linking_caller_records_checks_and_undoes_one_approval_and_nothing_els
     );
 }
 
+/// The design document's body.
+async fn body(engine: &Engine) -> String {
+    let read = engine.document(&design()).await.expect("the document");
+    read.items
+        .into_iter()
+        .next()
+        .and_then(|held| held.item.content)
+        .unwrap_or_default()
+}
+
+const EDITED: &str = "And a line nobody approved.";
+
 #[tokio::test]
-async fn an_edit_landing_inside_the_write_is_answered_overtaken_and_never_reads_valid() {
-    let (engine, race) = engine(Some("v1"));
+async fn an_edit_after_the_final_read_is_refused_by_a_holding_store_and_kept() {
+    // Record: the edit lands after the last read made before the write. The store checks and
+    // writes as one step, so nothing is written, nothing is approved and the edit stands.
+    let (engine, race) = engine(None);
     let request = request(&engine, None).await;
-    arm(&race, Race::EditLandsInsideTheWrite);
+    let before = metadata(&engine).await;
+    arm(&race, Race::EditBeforeTheWrite);
+    let recorded = engine
+        .record_document_approval(&request, &kind(), &bar("bar-1"))
+        .await;
+    assert!(
+        matches!(recorded, Err(ApprovalError::Moved { .. })),
+        "{recorded:?}"
+    );
+    assert_eq!(kind_of(&recorded), "approval-moved");
+    assert_eq!(metadata(&engine).await, before);
+    assert!(body(&engine).await.ends_with(EDITED));
+    assert_eq!(state(&engine).await, AttestationState::Absent);
+
+    // Undo: approved as it now reads, then edited at that same moment of the undo. The record
+    // is left, with the other kind's and the caller's key, and the edit stands.
+    let request = self::request(&engine, None).await;
+    engine
+        .record_document_approval(&request, &kind(), &bar("bar-1"))
+        .await
+        .expect("a record");
+    let approved = metadata(&engine).await;
+    arm(&race, Race::EditBeforeTheWrite);
+    let undone = engine.undo_document_approval(&request, &kind()).await;
+    assert!(
+        matches!(undone, Err(ApprovalError::Moved { .. })),
+        "{undone:?}"
+    );
+    assert_eq!(metadata(&engine).await, approved);
+    assert!(body(&engine).await.ends_with(&format!("{EDITED} {EDITED}")));
+}
+
+#[tokio::test]
+async fn a_newer_approval_after_the_final_read_is_never_written_over_by_a_holding_store() {
+    // Record: grace's approval lands as ada's is about to be written. Ada's is refused and
+    // grace's stands, beside the other kind's record and the caller's key.
+    let (engine, race) = engine(None);
+    let request = request(&engine, None).await;
+    let before = metadata(&engine).await;
+    arm(&race, Race::ApprovalBeforeTheWrite);
+    let recorded = engine
+        .record_document_approval(&request, &kind(), &bar("bar-1"))
+        .await;
+    assert!(
+        matches!(recorded, Err(ApprovalError::Moved { .. })),
+        "{recorded:?}"
+    );
+    let held = metadata(&engine).await;
+    assert_eq!(held[ATTESTATIONS][KIND]["by"], "grace");
+    assert_eq!(
+        held[ATTESTATIONS]["plan-review"],
+        before[ATTESTATIONS]["plan-review"]
+    );
+    assert_eq!(held["myapp.size"], before["myapp.size"]);
+
+    // Undo: ada's approval is recorded, and grace's replaces it as ada's undo is about to
+    // remove it. The undo is refused and grace's stands.
+    let (engine, race) = self::engine(None);
+    let request = self::request(&engine, None).await;
+    engine
+        .record_document_approval(&request, &kind(), &bar("bar-1"))
+        .await
+        .expect("a record");
+    arm(&race, Race::ApprovalBeforeTheWrite);
+    let undone = engine.undo_document_approval(&request, &kind()).await;
+    assert!(
+        matches!(undone, Err(ApprovalError::Moved { .. })),
+        "{undone:?}"
+    );
+    let held = metadata(&engine).await;
+    assert_eq!(held[ATTESTATIONS][KIND]["by"], "grace");
+    assert_eq!(
+        held[ATTESTATIONS]["plan-review"],
+        before[ATTESTATIONS]["plan-review"]
+    );
+    assert_eq!(held["myapp.size"], before["myapp.size"]);
+    // Under its own key it is a different approval, which ada's request cannot undo.
+    let superseded = engine.undo_document_approval(&request, &kind()).await;
+    assert!(
+        matches!(superseded, Err(ApprovalError::Superseded { .. })),
+        "{superseded:?}"
+    );
+    assert_eq!(kind_of(&superseded), "approval-superseded");
+    assert_eq!(metadata(&engine).await, held);
+}
+
+#[tokio::test]
+async fn a_hosted_write_that_leaves_content_nobody_approved_is_overtaken_and_reads_void() {
+    // No hold to take. This stand-in keeps a change it finds as it writes, so what the write
+    // left is not what was approved: the record names the content that was read, and is
+    // answered as overtaken and reads void, never valid.
+    let (engine, race) = engine_on(Backend::Hosted, Some("v1"));
+    let request = request(&engine, None).await;
+    arm(&race, Race::EditBeforeTheWrite);
     let refused = engine
         .record_document_approval(&request, &kind(), &bar("bar-1"))
         .await;
@@ -324,11 +488,29 @@ async fn an_edit_landing_inside_the_write_is_answered_overtaken_and_never_reads_
         "{refused:?}"
     );
     assert_eq!(kind_of(&refused), "approval-overtaken");
-    assert_eq!(
-        state(&engine).await,
-        AttestationState::Void,
-        "the record names the content that was read, not the content that landed"
+    assert!(body(&engine).await.ends_with(EDITED));
+    assert_eq!(state(&engine).await, AttestationState::Void);
+}
+
+#[tokio::test]
+async fn a_store_that_can_make_no_write_conditional_answers_a_snapshot_and_refuses_both_writes() {
+    let (engine, _) = engine_on(Backend::Bare, None);
+    let request = request(&engine, None).await;
+    let before = metadata(&engine).await;
+    let recorded = engine
+        .record_document_approval(&request, &kind(), &bar("bar-1"))
+        .await;
+    assert!(
+        matches!(recorded, Err(ApprovalError::Unconditional { .. })),
+        "{recorded:?}"
     );
+    assert_eq!(kind_of(&recorded), "approval-unconditional");
+    let undone = engine.undo_document_approval(&request, &kind()).await;
+    assert!(
+        matches!(undone, Err(ApprovalError::Unconditional { .. })),
+        "{undone:?}"
+    );
+    assert_eq!(metadata(&engine).await, before);
 }
 
 #[tokio::test]
@@ -349,11 +531,9 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
         ),
         "{recorded:?}"
     );
-
-    // The record did land. An undo whose write another approval of the kind landed in place
-    // of is not confirmed either, and that approval stands.
+    // The record did land, and an undo answered the same way is not confirmed either.
     assert_eq!(state(&engine).await, AttestationState::Valid);
-    arm(&race, Race::AnotherApprovalLandsInstead);
+    arm(&race, Race::AnsweredAsItWas);
     let undone = engine.undo_document_approval(&request, &kind()).await;
     assert!(
         matches!(
@@ -366,16 +546,6 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
         "{undone:?}"
     );
     assert_eq!(kind_of(&undone), "approval-unconfirmed");
-    let held = metadata(&engine).await;
-    assert_eq!(held[ATTESTATIONS][KIND]["by"], "grace");
-    // Under its own key it is a different approval, which this request cannot undo.
-    let superseded = engine.undo_document_approval(&request, &kind()).await;
-    assert!(
-        matches!(superseded, Err(ApprovalError::Superseded { .. })),
-        "{superseded:?}"
-    );
-    assert_eq!(kind_of(&superseded), "approval-superseded");
-    assert_eq!(metadata(&engine).await, held);
 }
 
 #[tokio::test]
@@ -385,7 +555,7 @@ async fn a_document_whose_source_reports_no_version_is_held_to_the_record_as_rea
     let before = metadata(&engine).await;
 
     // Changed after the read the approval is decided on: nothing is written.
-    arm(&race, Race::EditLandsAfterTheNextRead);
+    arm(&race, Race::EditAfterTheNextRead);
     let recorded = engine
         .record_document_approval(&request, &kind(), &bar("bar-1"))
         .await;
@@ -395,20 +565,6 @@ async fn a_document_whose_source_reports_no_version_is_held_to_the_record_as_rea
     );
     assert_eq!(kind_of(&recorded), "approval-moved");
     assert_eq!(metadata(&engine).await, before);
-
-    // Approved as it now reads, then an undo raced the same way removes nothing.
-    let request = self::request(&engine, None).await;
-    engine
-        .record_document_approval(&request, &kind(), &bar("bar-1"))
-        .await
-        .expect("a record");
-    arm(&race, Race::EditLandsAfterTheNextRead);
-    let undone = engine.undo_document_approval(&request, &kind()).await;
-    assert!(
-        matches!(undone, Err(ApprovalError::Moved { .. })),
-        "{undone:?}"
-    );
-    assert_eq!(metadata(&engine).await[ATTESTATIONS][KIND]["by"], "ada");
 
     // An unknown source is the engine's own refusal, carried through.
     let elsewhere = DocumentApprovalRequest::parse(

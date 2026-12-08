@@ -17,6 +17,7 @@
 
 mod all_pages;
 mod approval;
+mod approval_hold;
 mod assets;
 pub(crate) mod assignees;
 mod attestation;

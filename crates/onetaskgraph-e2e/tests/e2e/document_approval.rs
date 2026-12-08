@@ -40,6 +40,17 @@ const EDITING_CHECK: &str = "import json, os, sys\n\
     \x20       edited.write('\\nAdded while the approval was on its way.\\n')\n\
     print(json.dumps({'verdict': 'pass'}))\n";
 
+/// A write-policy check that passes every write and, while the file its first argument names
+/// exists, first creates that name with `.entered` after it and then waits for the first to be
+/// removed: a write held, by the test, at its admission — after the read it was decided on.
+const WAITING_CHECK: &str = "import json, os, sys, time\n\
+    json.load(sys.stdin)\n\
+    if os.path.exists(sys.argv[1]):\n\
+    \x20   open(sys.argv[1] + '.entered', 'w').close()\n\
+    \x20   while os.path.exists(sys.argv[1]):\n\
+    \x20       time.sleep(0.01)\n\
+    print(json.dumps({'verdict': 'pass'}))\n";
+
 /// A sandbox holding the folder of Markdown `notes` and, when it is hosted, the loopback board
 /// `board` and the loopback Linear `linear`.
 struct Store {
@@ -52,7 +63,18 @@ struct Store {
 impl Store {
     /// The folder, the board and the workspace, nothing screened.
     fn hosted() -> Self {
+        Self::hosted_under(None).0
+    }
+
+    /// [`Self::hosted`], the board and the workspace declared public and every write to them
+    /// admitted by `check`; and the file that check reads as its first argument.
+    fn hosted_screened_by(check: &str) -> (Self, PathBuf) {
+        Self::hosted_under(Some(check))
+    }
+
+    fn hosted_under(check: Option<&str>) -> (Self, PathBuf) {
         let sandbox = Sandbox::new();
+        let gate = sandbox.subdirectory("inputs").join("armed");
         let notes = sandbox.subdirectory("notes");
         let (board, fields) = github_projects_with_board(&sandbox);
         let (linear, workspace) = linear_workspace(
@@ -62,22 +84,42 @@ impl Store {
         );
         sandbox
             .secrets_file("GITHUB_PROJECTS_FIXTURE_TOKEN=test-token\nLINEAR_API_KEY=fixture-key\n");
-        sandbox.project_document(&document(&json!({
-            "notes": {"plugin": "local-md", "config": {"root": notes}},
-            "board": {"plugin": "github-projects", "config": board},
-            "linear": {"plugin": "linear", "config": linear},
-        })));
-        Self {
+        let configured = match check {
+            None => document(&json!({
+                "notes": {"plugin": "local-md", "config": {"root": notes}},
+                "board": {"plugin": "github-projects", "config": board},
+                "linear": {"plugin": "linear", "config": linear},
+            })),
+            Some(check) => json!({
+                "sources": {
+                    "notes": {"plugin": "local-md", "visibility": "public",
+                              "config": {"root": notes}},
+                    "board": {"plugin": "github-projects", "visibility": "public",
+                              "config": board},
+                    "linear": {"plugin": "linear", "visibility": "public", "config": linear},
+                },
+                "write_policy": {"check_command": [interpreter(), "-c", check, gate]},
+            })
+            .to_string(),
+        };
+        sandbox.project_document(&configured);
+        let store = Self {
             sandbox,
             notes,
             board: Some(fields),
             linear: Some(workspace),
-        }
+        };
+        (store, gate)
     }
 
     /// The folder alone, declared public, every write to it admitted by [`EDITING_CHECK`]; and
     /// the file whose presence arms that check's edit of the design document.
     fn screened() -> (Self, PathBuf) {
+        Self::screened_by(EDITING_CHECK)
+    }
+
+    /// [`Self::screened`], every write admitted by `check` instead.
+    fn screened_by(check: &str) -> (Self, PathBuf) {
         let sandbox = Sandbox::new();
         let notes = sandbox.subdirectory("notes");
         let armed = sandbox.subdirectory("inputs").join("armed");
@@ -85,7 +127,7 @@ impl Store {
         let configured = json!({
             "sources": {"notes": {"plugin": "local-md", "visibility": "public",
                                   "config": {"root": notes}}},
-            "write_policy": {"check_command": [interpreter(), "-c", EDITING_CHECK, armed, design]},
+            "write_policy": {"check_command": [interpreter(), "-c", check, armed, design]},
         });
         sandbox.project_document(&configured.to_string());
         let store = Self {
@@ -530,6 +572,155 @@ fn a_file_edited_while_an_approval_is_being_admitted_is_never_approved() {
     assert!(
         !armed.exists(),
         "the check made its edit each time it was armed"
+    );
+}
+
+/// Run `first` until its admission, start `second` while it is held there, let `first` go, and
+/// answer what each printed: two writers of one file, the second arriving after the first has
+/// made its last read and before it writes.
+fn in_turn(
+    store: &Store,
+    gate: &std::path::Path,
+    first: (&[&str], &Value),
+    second: (&[&str], &Value),
+) -> (Output, Output) {
+    let entered = PathBuf::from(format!("{}.entered", gate.display()));
+    let wait = |until: &dyn Fn() -> bool, what: &str| {
+        let started = std::time::Instant::now();
+        while !until() {
+            if started.elapsed() > std::time::Duration::from_secs(60) {
+                // Nothing is left waiting on the gate once this fails.
+                let _ = std::fs::remove_file(gate);
+                panic!("{what}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    std::fs::write(gate, "").expect("the gate");
+    std::thread::scope(|scope| {
+        let ahead = scope.spawn(|| store.run(first.0, Some(&first.1.to_string())));
+        wait(
+            &|| entered.exists(),
+            "the first write reaches its admission",
+        );
+        std::fs::remove_file(&entered).expect("the first write's mark");
+        let behind = scope.spawn(|| store.run(second.0, Some(&second.1.to_string())));
+        // Long enough for the second to read the document, were nothing holding it back.
+        std::thread::sleep(std::time::Duration::from_millis(750));
+        let overtook = entered.exists() || behind.is_finished();
+        // Let both go before anything is asserted: a writer left waiting on the gate would
+        // keep this scope, and so the failing test, from ever ending.
+        std::fs::remove_file(gate).expect("the gate");
+        let answers = (
+            ahead.join().expect("the first writer"),
+            behind.join().expect("the second writer"),
+        );
+        assert!(
+            !overtook,
+            "the second writer read and reached its own admission while the first held the \
+             document"
+        );
+        answers
+    })
+}
+
+/// Two approvals of the document `id` in `store`, and an undo against a newer approval both
+/// ways round, each second writer arriving after the first's last read and before its write.
+fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
+    let other = store.attest_other(id);
+    let before = store.shown(id);
+    let ada = request(&store.snapshot(id, BAR), "ada", None);
+    let grace = request(&store.snapshot(id, "bar-2"), "grace", None);
+    let (record_1, record_2) = (record(BAR), record("bar-2"));
+    let untouched = |what: &str| {
+        let shown = store.shown(id);
+        assert_eq!(shown["content"], before["content"], "{what}");
+        assert_eq!(
+            shown["metadata"]["myapp.size"], before["metadata"]["myapp.size"],
+            "{what}"
+        );
+        assert_eq!(store.check(id, OTHER_KIND, None)["record"], other, "{what}");
+    };
+
+    // A newer approval arriving after ada's last read and before her write waits for her
+    // write, is decided on what she left, and stands.
+    let (first, second) = in_turn(store, gate, (&record_1, &ada), (&record_2, &grace));
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(answer(&first)["key"], ada["key"]);
+    assert_eq!(answer(&second)["key"], grace["key"]);
+    let held = store.check(id, KIND, Some("bar-2"));
+    assert_eq!(held["state"], "valid", "{held}");
+    assert_eq!(held["record"]["by"], "grace", "{held}");
+    untouched("after two records");
+
+    // A newer approval arriving while an undo of the older one is about to write: the undo
+    // has nothing of its own key left to remove — grace's replaced it — so ada's is refused
+    // and grace's, recorded again meanwhile, stands.
+    let (first, second) = in_turn(store, gate, (&record_2, &grace), (&UNDO, &ada));
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(1), "{}", stdout(&second));
+    assert!(stderr(&second).contains("next:"), "{}", stderr(&second));
+    let held = store.check(id, KIND, Some("bar-2"));
+    assert_eq!(held["state"], "valid", "{held}");
+    assert_eq!(held["record"]["by"], "grace", "{held}");
+    untouched("after a refused undo");
+
+    // And the other way round: grace's undo is about to write when ada's approval arrives.
+    // The undo removes grace's record, and ada's — decided after it — is recorded and stands.
+    let (first, second) = in_turn(store, gate, (&UNDO, &grace), (&record_1, &ada));
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    let held = store.check(id, KIND, Some(BAR));
+    assert_eq!(held["state"], "valid", "{held}");
+    assert_eq!(held["record"]["by"], "ada", "{held}");
+    untouched("after an undo and a record");
+}
+
+#[test]
+fn two_approvals_of_one_file_take_turns_from_before_the_read_each_is_decided_on() {
+    let (store, gate) = Store::screened_by(WAITING_CHECK);
+    let id = store.seed();
+    takes_turns(&store, &gate, &id);
+}
+
+#[test]
+fn two_approvals_of_one_hosted_document_from_one_machine_take_turns() {
+    let (store, gate) = Store::hosted_screened_by(WAITING_CHECK);
+    store.seed();
+    for name in ["board", "linear"] {
+        let id = store.design_in(name);
+        takes_turns(&store, &gate, &id);
+    }
+}
+
+#[test]
+fn a_source_hosted_over_stdio_answers_a_snapshot_and_refuses_both_writes_unconditional() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.subdirectory("hosted");
+    sandbox.project_document(&document(&json!({
+        "notes": {"plugin": "subprocess", "config": {
+            "command": onetaskgraph_e2e_support::source_binary(),
+            "settings": {"kind": "local-md", "config": {"root": root}}}},
+    })));
+    let store = Store {
+        notes: root,
+        sandbox,
+        board: None,
+        linear: None,
+    };
+    let id = store.seed();
+    let before = std::fs::read(store.notes.join("documents").join("design.md")).expect("the file");
+    let approved = request(&store.snapshot(&id, BAR), "ada", None).to_string();
+    for verb in [record(BAR).to_vec(), UNDO.to_vec()] {
+        let (kind, message) = store.refused(&verb, Some(&approved));
+        assert_eq!(kind, "approval-unconditional", "{message}");
+        assert!(message.contains("next:"), "{message}");
+    }
+    assert_eq!(
+        std::fs::read(store.notes.join("documents").join("design.md")).expect("the file"),
+        before,
+        "a refused approval writes nothing"
     );
 }
 
