@@ -14,7 +14,8 @@ use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use onetaskgraph_core::attestation::approval::{
-    ApprovalError, ApprovalNote, ApprovalRecorded, DocumentApproval, DocumentApprovalRequest,
+    ApprovalError, ApprovalNote, ApprovalRecorded, ApprovalWrite, DocumentApproval,
+    DocumentApprovalRequest,
 };
 use onetaskgraph_core::attestation::{AttestationKind, AttestationLabel, AttestationState};
 use onetaskgraph_core::{ConfiguredSource, Engine, EngineError, GlobalId, ResolvedSource};
@@ -342,7 +343,7 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
         matches!(
             recorded,
             Err(ApprovalError::Unconfirmed {
-                what: "recorded",
+                what: ApprovalWrite::Recorded,
                 ..
             })
         ),
@@ -357,7 +358,10 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
     assert!(
         matches!(
             undone,
-            Err(ApprovalError::Unconfirmed { what: "undone", .. })
+            Err(ApprovalError::Unconfirmed {
+                what: ApprovalWrite::Undone,
+                ..
+            })
         ),
         "{undone:?}"
     );

@@ -328,6 +328,24 @@ impl ApprovalRecorded {
     }
 }
 
+/// Which of the protocol's two writes was made: the one `record` makes or the one `undo` does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalWrite {
+    /// The attestation was written.
+    Recorded,
+    /// The attestation was removed.
+    Undone,
+}
+
+impl std::fmt::Display for ApprovalWrite {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Recorded => "recorded",
+            Self::Undone => "undone",
+        })
+    }
+}
+
 /// Why an approval was not recorded or not undone, beyond what the write itself can refuse.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 pub enum ApprovalError {
@@ -343,7 +361,7 @@ pub enum ApprovalError {
     )]
     Moved {
         /// The document, by qualified id.
-        id: String,
+        id: GlobalId,
         /// The kind of attestation.
         kind: AttestationKind,
     },
@@ -357,7 +375,7 @@ pub enum ApprovalError {
     )]
     Overtaken {
         /// The document, by qualified id.
-        id: String,
+        id: GlobalId,
         /// The kind of attestation.
         kind: AttestationKind,
     },
@@ -369,7 +387,7 @@ pub enum ApprovalError {
     )]
     Superseded {
         /// The document, by qualified id.
-        id: String,
+        id: GlobalId,
         /// The kind of attestation.
         kind: AttestationKind,
     },
@@ -382,11 +400,11 @@ pub enum ApprovalError {
     )]
     Unconfirmed {
         /// The document, by qualified id.
-        id: String,
+        id: GlobalId,
         /// The kind of attestation.
         kind: AttestationKind,
-        /// What the write was doing: `recorded` or `undone`.
-        what: &'static str,
+        /// Which of the two writes it was.
+        what: ApprovalWrite,
     },
 }
 

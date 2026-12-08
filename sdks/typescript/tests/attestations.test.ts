@@ -84,7 +84,7 @@ test("a document's record and a planned project validate as their roots", async 
   expect(listed.items.map((project) => project.id)).toEqual(["notes:P-1"]);
 });
 
-test("a document approval is recorded by its snapshot's key, answered stale once the content moves, and undone", async () => {
+test("a document approval is recorded by its snapshot's key, answered its current key once the bar moves, and undone", async () => {
   const design = await client.documentCreate("notes", "P-1", "Approved", { body: "Design.\n" });
   const doc = design.items[0]?.id ?? "";
   const snapshot = await client.documentApprovalSnapshot(doc, "design-approval", "bar-1");
@@ -109,16 +109,23 @@ test("a document approval is recorded by its snapshot's key, answered stale once
   expect((await client.documentAttestationCheck(doc, "design-approval")).record?.bar).toBe("bar-1");
 
   // A key that made no record on the document is refused, and the record it names stays.
-  const error = await client
-    .documentApprovalUndo({ ...request, key: stale.key }, "design-approval")
-    .catch((caught: unknown) => caught);
-  expect(error).toBeInstanceOf(OnetaskgraphExecutionError);
-  expect((error as OnetaskgraphExecutionError).failure?.kind).toBe("approval-superseded");
+  let refused: unknown;
+  try {
+    await client.documentApprovalUndo({ ...request, key: stale.key }, "design-approval");
+  } catch (error) {
+    refused = error;
+  }
+  if (!(refused instanceof OnetaskgraphExecutionError)) {
+    throw new Error(`an undo under another key was not refused: ${String(refused)}`);
+  }
+  expect(refused.failure?.kind).toBe("approval-superseded");
 
   expect(await client.documentApprovalUndo(request, "design-approval")).toEqual(snapshot);
   expect(await client.documentApprovalUndo(request, "design-approval")).toEqual(snapshot);
   expect((await client.documentAttestationCheck(doc, "design-approval")).state).toBe("absent");
 
+  // A JavaScript caller can hand the client what its types forbid; the cast is deliberate, so
+  // the test reaches the runtime check of the request, made before the binary is started.
   expect(() =>
     client.documentApprovalRecord(
       "request" as unknown as typeof request,

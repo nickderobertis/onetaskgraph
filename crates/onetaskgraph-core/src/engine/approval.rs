@@ -17,7 +17,7 @@ use super::delivery::source_failed;
 use super::{Engine, EngineError};
 use crate::GlobalId;
 use crate::attestation::approval::{
-    ApprovalError, ApprovalKey, ApprovalNote, ApprovalRecorded, DocumentApproval,
+    ApprovalError, ApprovalKey, ApprovalNote, ApprovalRecorded, ApprovalWrite, DocumentApproval,
     DocumentApprovalRequest,
 };
 use crate::attestation::{
@@ -108,7 +108,7 @@ impl Engine {
             )
             .await?
             .ok_or_else(|| ApprovalError::Moved {
-                id: id.to_string(),
+                id: id.clone(),
                 kind: kind.clone(),
             })?;
         // Screening may rewrite a label on its way to the source, so the record is held to the
@@ -120,14 +120,14 @@ impl Engine {
         });
         if held.is_none() {
             return Err(ApprovalError::Unconfirmed {
-                id: id.to_string(),
+                id: id.clone(),
                 kind: kind.clone(),
-                what: "recorded",
+                what: ApprovalWrite::Recorded,
             });
         }
         if digest(&left) != attestation.content_digest {
             return Err(ApprovalError::Overtaken {
-                id: id.to_string(),
+                id: id.clone(),
                 kind: kind.clone(),
             });
         }
@@ -162,7 +162,7 @@ impl Engine {
             .is_some_and(|held| ApprovalKey::of_record(&held) == request.key);
         if !named {
             return Err(ApprovalError::Superseded {
-                id: id.to_string(),
+                id: id.clone(),
                 kind: kind.clone(),
             });
         }
@@ -178,15 +178,15 @@ impl Engine {
             )
             .await?
             .ok_or_else(|| ApprovalError::Moved {
-                id: id.to_string(),
+                id: id.clone(),
                 kind: kind.clone(),
             })?;
         let after: serde_json::Map<String, Value> = records(&left.metadata).into_iter().collect();
         if after != kept {
             return Err(ApprovalError::Unconfirmed {
-                id: id.to_string(),
+                id: id.clone(),
                 kind: kind.clone(),
-                what: "undone",
+                what: ApprovalWrite::Undone,
             });
         }
         Ok(request.approval())
