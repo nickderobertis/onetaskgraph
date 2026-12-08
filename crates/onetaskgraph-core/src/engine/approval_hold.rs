@@ -7,9 +7,9 @@
 //!   process, across the read, the comparison and the atomic replace; an in-memory source
 //!   compares and writes under its own mutex.
 //! - A GitHub board and Linear take no precondition on a write. What they get is
-//!   [`HOSTED`], the one place that answer is given.
+//!   [`HOSTED`], the one place that answer is given: they are refused.
 //! - Any other source — a plugin spoken to over stdio among them — is refused before anything
-//!   is read for the write.
+//!   is written.
 
 use std::fs::File;
 use std::path::PathBuf;
@@ -35,20 +35,16 @@ pub(super) enum Hosted {
     /// found: a change made in the tracker, or from another host, in the one request between
     /// that read and the write is written over. That is the residual race.
     NarrowedRace,
-    /// The write is refused, nothing read for it and nothing written.
-    #[allow(
-        dead_code,
-        reason = "the other answer to the one open question this seam exists for: whether a \
-                  hosted backend's residual race is accepted or its approvals are refused"
-    )]
+    /// The write is refused before anything is written.
     Refused,
 }
 
-/// **The seam.** What a GitHub board and Linear get, pending the owner's decision between
-/// accepting their residual race and refusing approvals there: change this one value.
-pub(super) const HOSTED: Hosted = Hosted::NarrowedRace;
+/// **The seam.** What a GitHub board and Linear get: change this one value. They are refused,
+/// because the narrowed race was driven against both and silently wrote over a person's edit
+/// and a newer approval; accepting that is their owner's decision and has not been made.
+pub(super) const HOSTED: Hosted = Hosted::Refused;
 
-// llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] These two names are the seam this module exists for: which backends are given `HOSTED` while their owner decides between the two answers. A plugin declaring this for itself is a new member of the plugin contract, which rebuilds and re-tests every plugin and is that contract's owner's to add once the answer is settled.
+// llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] These two names are the seam this module exists for: which backends are given `HOSTED`. A plugin declaring this for itself is a new member of the plugin contract, which rebuilds and re-tests every plugin and is that contract's owner's to add once the answer is settled.
 /// The plugins whose backend is hosted and takes no precondition on a write.
 const HOSTED_PLUGINS: [&str; 2] = ["github-projects", "linear"];
 // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
@@ -157,17 +153,23 @@ impl HostLock {
             .map(|byte| format!("{byte:02x}"))
             .collect();
         let path = std::env::temp_dir().join(format!("onetaskgraph-approval-{digest}.lock"));
-        let failed = |problem: String| {
-            source_failed(
-                source,
-                SourceError::Unavailable {
-                    message: format!(
-                        "could not lock {} for the approval of {id}: {problem}",
-                        path.display()
-                    ),
-                },
-            )
-        };
+        Self::take_at(path.clone(), PATIENCE)
+            .await
+            .map_err(|problem| {
+                source_failed(
+                    source,
+                    SourceError::Unavailable {
+                        message: format!(
+                            "could not lock {} for the approval of {id}: {problem}",
+                            path.display()
+                        ),
+                    },
+                )
+            })
+    }
+
+    /// Take the lock at `path`, waiting for another holder no longer than `patience`.
+    async fn take_at(path: PathBuf, patience: Duration) -> Result<Self, String> {
         let started = std::time::Instant::now();
         loop {
             let file = File::options()
@@ -175,7 +177,7 @@ impl HostLock {
                 .truncate(false)
                 .write(true)
                 .open(&path)
-                .map_err(|error| failed(error.to_string()))?;
+                .map_err(|error| error.to_string())?;
             match file.try_lock() {
                 // A holder unlinks the file as it lets go, so one locked after that is a file
                 // the path no longer names, and the next approval would lock another.
@@ -183,17 +185,13 @@ impl HostLock {
                     return Ok(Self { file, path });
                 }
                 Ok(()) | Err(std::fs::TryLockError::WouldBlock) => {}
-                // No journey reaches this: it is the kernel refusing a lock on a file this just
+                // No test reaches this: it is the kernel refusing a lock on a file this just
                 // opened, which nothing a test controls produces. It answers as the open above
-                // does, which the approval journeys drive to a failure that writes nothing.
-                Err(std::fs::TryLockError::Error(error)) => return Err(failed(error.to_string())),
+                // does, which the tests below drive.
+                Err(std::fs::TryLockError::Error(error)) => return Err(error.to_string()),
             }
-            // No journey waits this out: it would hold a test for the whole of `PATIENCE`.
-            // The wait it ends is driven by the journeys in which two approvals take turns.
-            if started.elapsed() > PATIENCE {
-                return Err(failed(
-                    "another approval on this host still holds it".to_owned(),
-                ));
+            if started.elapsed() > patience {
+                return Err("another approval on this host still holds it".to_owned());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -225,4 +223,49 @@ fn still_named(file: &File, path: &std::path::Path) -> bool {
 #[cfg(not(unix))]
 fn still_named(_file: &File, _path: &std::path::Path) -> bool {
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Duration, HOSTED, HostLock, Hosted};
+
+    #[test]
+    fn a_hosted_backend_is_refused() {
+        assert_eq!(HOSTED, Hosted::Refused);
+        assert_ne!(HOSTED, Hosted::NarrowedRace);
+    }
+
+    #[tokio::test]
+    async fn a_host_lock_excludes_a_second_taker_until_it_is_let_go() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let path = folder.path().join("approval.lock");
+        let first = HostLock::take_at(path.clone(), Duration::ZERO)
+            .await
+            .expect("the first taker holds it");
+        let refused = HostLock::take_at(path.clone(), Duration::ZERO).await;
+        assert_eq!(
+            refused.err().as_deref(),
+            Some("another approval on this host still holds it")
+        );
+        drop(first);
+        let second = HostLock::take_at(path.clone(), Duration::ZERO)
+            .await
+            .expect("taken once the first let go");
+        drop(second);
+        assert!(
+            cfg!(not(unix)) || !path.exists(),
+            "a lock let go leaves no file where one can be told from another"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_host_lock_that_cannot_be_made_says_why() {
+        let folder = tempfile::tempdir().expect("a folder");
+        let nowhere = folder
+            .path()
+            .join("no-such-directory")
+            .join("approval.lock");
+        let refused = HostLock::take_at(nowhere, Duration::ZERO).await;
+        assert!(refused.is_err(), "a lock in no directory is not taken");
+    }
 }

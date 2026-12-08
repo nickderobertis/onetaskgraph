@@ -44,14 +44,11 @@
 //!   that lock. A program that edits the file without it is seen up to the last comparison.
 //! - **An `in-memory` source** compares the document with the one read and writes it as one
 //!   step under its own lock, refusing with nothing written when it is another.
-//! - **A GitHub board and Linear** take no precondition on a write and are given a narrower
-//!   guard, not a conditional write: approvals of one document on one host take turns, the
-//!   document is read again immediately before the write, and the write is confirmed
-//!   afterwards. They keep metadata in the body, so the write sends the body that last read
-//!   found, and a change made in the tracker or from another host in the one request between
-//!   the two is written over. Whether that race is accepted is one value in the engine.
-//! - **Any other source** is refused as [`ApprovalError::Unconditional`] before anything is
-//!   read for the write.
+//! - **A GitHub board and Linear** take no precondition on a write and keep a document's
+//!   metadata in its body, so a write made on any earlier read sends that read's body and
+//!   writes over a change made since. Both are refused as [`ApprovalError::Unconditional`]
+//!   before anything is written. That is one value in the engine.
+//! - **Any other source** is refused the same way.
 //!
 //! A document that moved after the deciding read — an edit, or another approval — is refused
 //! as [`ApprovalError::Moved`] with nothing written. A record whose content digest is not the
@@ -405,13 +402,12 @@ pub enum ApprovalError {
         /// The kind of attestation.
         kind: AttestationKind,
     },
-    /// The document's source can neither condition a write on what was read nor is one whose
-    /// race this build accepts: nothing was read for the write and nothing was written.
+    /// The document's source cannot condition a write on what was read: nothing was written.
     #[error(
         "{id} is held by {store}, which cannot make a write conditional on the document it \
          read, so its {kind} approval was not written\n\
-         next: approve it where it is held in a folder of Markdown, a GitHub board or Linear, \
-         or record it with `document attest`, which makes no such promise."
+         next: approve it where it is held in a folder of Markdown, or record it with \
+         `document attest`, which makes no such promise."
     )]
     Unconditional {
         /// The document, by qualified id.

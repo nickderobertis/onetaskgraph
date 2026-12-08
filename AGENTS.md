@@ -1714,22 +1714,23 @@ them do; this is the inventory of what is owed, not a status board.
      which checks `valid`, and under a key the content or the bar has moved past answers the
      current key, writing nothing; `undo` removes the record its key made, repeatably and
      whatever the document and the bar have become, refuses a record another key made, and
-     leaves every other kind and metadata key — on a folder of Markdown, a GitHub board and
-     Linear, the request on standard input or from `--input`.
-180. A document changed between an approval's read and its write — on a board, in Linear, and a
-     file edited while the write is admitted — is refused `approval-moved`, writing nothing and
-     approving nothing; an older key never undoes a newer approval, nor any key a stored record
-     that does not read as one; and a request that is not one, a key of another form, a source
-     with no write side or no documents and an unknown document each exit non-zero answering
-     no approval. The README's three examples are what the binary answers,
+     leaves every other kind and metadata key — in a folder of Markdown, the request on standard
+     input or from `--input`.
+180. A file edited while an approval's write is admitted is refused `approval-moved`, writing
+     nothing and approving nothing; an older key never undoes a newer approval, nor any key a
+     stored record that does not read as one; and a request that is not one, a key of another
+     form, a source with no write side or no documents and an unknown document each exit
+     non-zero answering no approval. The README's three examples are what the binary answers,
      reads and records for the document they name.
-181. A second approval of one document — a newer record, and an undo against one both ways
-     round — started after the first's last read and before its write waits for it and is
-     decided on what it left, in a folder of Markdown and, from one machine, on a board and in
-     Linear; an ordinary document write made at that same moment in a folder waits for the
-     approval's write and lands beside it; and a source hosted over the stdio plugin protocol
-     refuses both writes as `approval-unconditional`, its file byte for byte; and a hosted
-     approval whose machine lock cannot be taken fails, writing nothing.
+181. A second approval of one file — a newer record, and an undo against one both ways round —
+     started after the first's last read and before its write waits for it and is decided on
+     what it left, and an ordinary document write made at that same moment waits for the
+     approval's write and lands beside it.
+182. On a GitHub board and in Linear a snapshot answers and a record and an undo are each
+     refused `approval-unconditional`, under the key first read and the current one, sending the
+     tracker no write: a person's edit, a newer approval, every other kind and metadata key
+     stand as they were. A source hosted over the stdio plugin protocol is refused the same
+     way, its file byte for byte.
 
 ## The public boundary
 

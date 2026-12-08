@@ -49,6 +49,9 @@ enum Race {
     ApprovalBeforeTheWrite,
     /// The write is made and answered with the document as it was before it.
     AnsweredAsItWas,
+    /// The write is made, and the store answers it holding content other than what it was
+    /// given: a store that rewrites what it stores.
+    AnsweredWithOtherContent,
 }
 
 /// What a [`Racing`] source offers a write that must be conditional.
@@ -56,7 +59,7 @@ enum Race {
 enum Backend {
     /// The in-memory source's own hold: it checks and writes as one step.
     Holding,
-    /// No hold, under a hosted tracker's plugin name: a write that keeps what it finds.
+    /// No hold, under a hosted tracker's plugin name.
     Hosted,
     /// No hold, and not a backend whose race is accepted.
     Bare,
@@ -220,6 +223,11 @@ impl TaskSource for Racing {
                 let before = self.inner.get_document(id).await?;
                 self.inner.set_document_metadata(id, key, value).await?;
                 return Ok(before);
+            }
+            Race::AnsweredWithOtherContent => {
+                self.inner.set_document_metadata(id, key, value).await?;
+                edit(Arc::clone(&self.inner), id.clone()).await?;
+                return self.inner.get_document(id).await;
             }
             Race::None | Race::EditAfterTheNextRead => {}
         }
@@ -473,13 +481,12 @@ async fn a_newer_approval_after_the_final_read_is_never_written_over_by_a_holdin
 }
 
 #[tokio::test]
-async fn a_hosted_write_that_leaves_content_nobody_approved_is_overtaken_and_reads_void() {
-    // No hold to take. This stand-in keeps a change it finds as it writes, so what the write
-    // left is not what was approved: the record names the content that was read, and is
-    // answered as overtaken and reads void, never valid.
-    let (engine, race) = engine_on(Backend::Hosted, Some("v1"));
+async fn a_write_that_leaves_content_nobody_approved_is_overtaken_and_reads_void() {
+    // The store answers the write holding other content than it was given, so the record
+    // names content the document does not hold: overtaken, and void — never valid.
+    let (engine, race) = engine(Some("v1"));
     let request = request(&engine, None).await;
-    arm(&race, Race::EditBeforeTheWrite);
+    arm(&race, Race::AnsweredWithOtherContent);
     let refused = engine
         .record_document_approval(&request, &kind(), &bar("bar-1"))
         .await;
@@ -494,23 +501,32 @@ async fn a_hosted_write_that_leaves_content_nobody_approved_is_overtaken_and_rea
 
 #[tokio::test]
 async fn a_store_that_can_make_no_write_conditional_answers_a_snapshot_and_refuses_both_writes() {
-    let (engine, _) = engine_on(Backend::Bare, None);
-    let request = request(&engine, None).await;
-    let before = metadata(&engine).await;
-    let recorded = engine
-        .record_document_approval(&request, &kind(), &bar("bar-1"))
-        .await;
-    assert!(
-        matches!(recorded, Err(ApprovalError::Unconditional { .. })),
-        "{recorded:?}"
-    );
-    assert_eq!(kind_of(&recorded), "approval-unconditional");
-    let undone = engine.undo_document_approval(&request, &kind()).await;
-    assert!(
-        matches!(undone, Err(ApprovalError::Unconditional { .. })),
-        "{undone:?}"
-    );
-    assert_eq!(metadata(&engine).await, before);
+    // A hosted tracker, which takes no precondition on a write, and any other store that
+    // offers no hold: neither is read for a write nor written, whatever is racing it.
+    for backend in [Backend::Hosted, Backend::Bare] {
+        let (engine, race) = engine_on(backend, Some("v1"));
+        let request = request(&engine, None).await;
+        let before = metadata(&engine).await;
+        let content = body(&engine).await;
+        arm(&race, Race::EditBeforeTheWrite);
+        let recorded = engine
+            .record_document_approval(&request, &kind(), &bar("bar-1"))
+            .await;
+        assert!(
+            matches!(recorded, Err(ApprovalError::Unconditional { .. })),
+            "{recorded:?}"
+        );
+        assert_eq!(kind_of(&recorded), "approval-unconditional");
+        let undone = engine.undo_document_approval(&request, &kind()).await;
+        assert!(
+            matches!(undone, Err(ApprovalError::Unconditional { .. })),
+            "{undone:?}"
+        );
+        assert_eq!(metadata(&engine).await, before);
+        // The race armed above was never reached: no write was sent for it to meet.
+        assert_eq!(body(&engine).await, content);
+        assert!(*race.lock().expect("the race") == Race::EditBeforeTheWrite);
+    }
 }
 
 #[tokio::test]

@@ -4063,9 +4063,9 @@ Everything else exits `1` with the problem and a next action on standard error a
 | `invalid-approval` | The request is not one: not JSON, an unknown or missing member, a blank or multi-line `actor` or `on_behalf_of`, an id that is not qualified, or a key of a form or version this build does not write. Refused before any source is read. |
 | `invalid-attestation` | `--kind` or `--bar` is malformed. Refused before any source is read. |
 | `approval-moved` | The document changed after the read the write was decided on, or the store refused the write because it had. Nothing was written. |
-| `approval-overtaken` | On a GitHub board or Linear, what the write left is not the content that was approved: the record does not hold, and a check answers it `void`. |
+| `approval-overtaken` | The source answered the write holding content other than the content that was approved: the record does not hold, and a check answers it `void`. |
 | `approval-superseded` | `undo` found a record of the kind that another key made. It was left. |
-| `approval-unconditional` | The source can make no write conditional on what was read, so the write is refused. Nothing was written. |
+| `approval-unconditional` | The source can make no write conditional on what was read — a GitHub board, Linear and a stdio plugin — so the write is refused. Nothing was written. |
 | `approval-unconfirmed` | The source answered the write with a document that does not hold what was written. |
 
 A source that cannot be written, cannot be reached or does not hold the document fails as it
@@ -4077,8 +4077,8 @@ does for `document metadata set`, which is the write both verbs make.
 | --- | --- |
 | A folder of Markdown | An exclusive lock on the lock file beside the document, taken before the read the write is decided on and held through the comparison, the replacement of the file — written whole beside it, then renamed over it — and the confirmation. Every document write this store makes takes that lock, from any process, so none lands in between. A program that edits the file without the lock is seen only up to the last comparison before the replacement. |
 | An `in-memory` source | The comparison and the write are one step under the source's own lock: a document that is not the one read is refused, nothing written. |
-| A GitHub board, Linear | **Neither takes a precondition on a write, so this is narrower than the two above and is not a conditional write.** Approvals of one document from one machine take turns on a lock file in its temporary directory, from before the read each is decided on. The document is read again immediately before the write and nothing is sent when it has moved. What the write left is then confirmed against the digest that was approved — any other is `approval-overtaken`, exit `1`, and reads `void`. **The race that remains:** these trackers store a document's metadata in its body, so the write sends the body as that last read found it. A change made in the tracker by a person, by another program or from another machine in the one request between that read and the write is written over, and nothing can detect it afterwards. |
-| Any other source, a stdio plugin included | Refused as `approval-unconditional` before anything is read for the write. `snapshot` still answers. |
+| A GitHub board, Linear | **Refused as `approval-unconditional`, exit `1`, before anything is written.** Neither takes a precondition on a write, and both keep a document's metadata in its body, so a write made on any earlier read sends that read's body: driven against both, it wrote over a person's edit and over a newer approval made in between, answered success, and left nothing to detect it by. `snapshot` still answers, and `document attest` still records there. |
+| Any other source, a stdio plugin included | Refused as `approval-unconditional` before anything is written. `snapshot` still answers. |
 
 A record never reads `valid` over content other than the content it names, on any source. A library caller reaches
 the three as `Engine::document_approval_snapshot`, `record_document_approval` and
