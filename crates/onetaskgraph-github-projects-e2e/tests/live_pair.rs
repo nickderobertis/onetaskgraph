@@ -126,6 +126,133 @@ fn actual_entry_points_complete_one_loopback_session() {
     run_pair("none");
 }
 
+/// A real main process pauses at admission while the asset process reads its partial record.
+#[test]
+fn a_quota_paused_main_ends_the_dependent_with_a_stated_failure() {
+    use onetaskgraph_github_live::quota::require_current_main;
+    let sandbox = onetaskgraph_e2e_support::common::Sandbox::new();
+    let directory = sandbox.subdirectory("quota-pause");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let host = format!("http://{}", listener.local_addr().unwrap());
+    let server = std::thread::spawn(move || {
+        // Both real allowance reads answer low, with a reset half an hour away. At this
+        // burn rate the 40% rule must pause, without any fixture writes to clean up.
+        for _ in 0..2 {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut bytes = Vec::new();
+            let mut chunk = [0; 4096];
+            loop {
+                let count = stream.read(&mut chunk).unwrap();
+                assert!(count > 0);
+                bytes.extend_from_slice(&chunk[..count]);
+                if bytes.windows(4).any(|part| part == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let reset = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs()
+                + 1800;
+            let resource =
+                serde_json::json!({"limit":5000,"remaining":1500,"used":3500,"reset":reset});
+            let body = if bytes.starts_with(b"GET /rate_limit ") {
+                serde_json::json!({"resources":{"graphql":resource,"core":resource}})
+            } else {
+                // This future date is deliberately beyond the endpoint's reset: the least
+                // reading still determines the pause, exactly as on the failed CI run.
+                serde_json::json!({"data":{"rateLimit":{"cost":1,"limit":5000,"remaining":1500,"resetAt":"2099-01-01T00:00:00Z"}}})
+            }.to_string();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+        }
+    });
+    let command = |package: &str, test: &str| {
+        let mut command = Command::new(executable(package, "live"));
+        command
+            .args([test, "--exact", "--nocapture"])
+            .env("GITHUB_LIVE_SELECTION", "run")
+            .env("GITHUB_LIVE_TEST_GRAPHQL", format!("{host}/graphql"))
+            .env("GITHUB_LIVE_TEST_REST", &host)
+            .env("GH_PROJECTS_TOKEN", "test-token")
+            .env("GH_PROJECTS_OWNER", "octo-org")
+            .env("GH_PROJECTS_NUMBER", "6")
+            .env("GH_PROJECTS_REPOSITORY", "acme/work")
+            .env("ONETASKGRAPH_LIVE_REQUIRED", "1")
+            .env("GITHUB_LIVE_SESSION_DIR", directory.as_path())
+            .env("GITHUB_LIVE_SESSION_ID", "paused-pair-attempt-3")
+            .env("GITHUB_LIVE_SOURCE_REVISION", "a".repeat(40));
+        command
+    };
+    let main_log = std::fs::File::create(directory.as_path().join("main.log")).unwrap();
+    let mut main = command(
+        "onetaskgraph-github-projects",
+        "real_projects_v2_contract_writes_and_leaves_no_residue",
+    )
+    .stdout(main_log.try_clone().unwrap())
+    .stderr(main_log)
+    .spawn()
+    .unwrap();
+    let started = Instant::now();
+    loop {
+        let said = std::fs::read_to_string(directory.as_path().join("main.log")).unwrap();
+        if said.contains("under the 40% rule") {
+            break;
+        }
+        assert!(main.try_wait().unwrap().is_none(), "{said}");
+        assert!(started.elapsed() < Duration::from_secs(30), "{said}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    server.join().unwrap();
+    let workload = reference_workload();
+    let revision = "a".repeat(40);
+    let current = CurrentSession::new(
+        "paused-pair-attempt-3",
+        &revision,
+        WORKSPACE_VERSION,
+        &workload,
+    )
+    .unwrap();
+    let record: SessionRecord =
+        serde_json::from_slice(&std::fs::read(directory.as_path().join("main.json")).unwrap())
+            .unwrap();
+    assert!(
+        !record.complete,
+        "the main record cannot authorize asset requests while paused"
+    );
+    assert_eq!(
+        record.schema_version,
+        onetaskgraph_github_live::quota::SCHEMA_VERSION
+    );
+    assert_eq!(record.session_id, "paused-pair-attempt-3");
+    assert_eq!(record.source_revision, revision);
+    assert_eq!(record.workspace_version, WORKSPACE_VERSION);
+    assert_eq!(record.workload, workload);
+    assert!(!record.calls.is_empty());
+    assert!(require_current_main(directory.as_path(), &current).is_err());
+    let output = command(
+        "onetaskgraph-github-projects-e2e",
+        "disposable_task_and_document_asset_copies",
+    )
+    .env("GITHUB_LIVE_MAIN_WAIT_SECONDS", "1")
+    .output()
+    .unwrap();
+    // Only admission reads ran, so stopping this deliberately sleeping process abandons no
+    // owned GitHub artifacts. Always reap it before asserting the dependent's verdict.
+    main.kill().unwrap();
+    main.wait().unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{said}");
+    assert!(said.contains("main entry point paused for quota"), "{said}");
+    let assets: SessionRecord =
+        serde_json::from_slice(&std::fs::read(directory.as_path().join("assets.json")).unwrap())
+            .unwrap();
+    assert!(
+        assets.calls.is_empty(),
+        "a paused main never authorizes another request"
+    );
+    assert!(directory.as_path().join("assets.ended").exists());
+}
+
 #[test]
 fn later_phase_refusal_retains_the_real_owned_cleanup_in_a_partial_record() {
     run_pair("setup");

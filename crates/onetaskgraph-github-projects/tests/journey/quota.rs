@@ -12,6 +12,7 @@ use onetaskgraph_github_projects::accounting::{Accounting, Budget, Mode, Respons
 
 struct Invocation {
     ledger: Arc<Accounting>,
+    directory: std::path::PathBuf,
     writer: InvocationWriter,
     invocation: EntryPoint,
     phase: Phase,
@@ -89,6 +90,7 @@ pub fn start(
     let started = std::time::Instant::now();
     *current = Some(Invocation {
         ledger,
+        directory: directory.clone(),
         writer,
         invocation,
         phase: Phase::Admission,
@@ -108,6 +110,26 @@ pub fn phase(phase: Phase) -> Result<(), String> {
         current.flush()?;
         current.time_phase();
         current.phase = phase;
+    }
+    Ok(())
+}
+
+/// Flush admission evidence before publishing that this invocation has paused for quota.
+/// A dependent must refuse promptly rather than add its record wait to an hourly pause.
+/// The marker is evidence of a pause, never authority to accept an incomplete record.
+pub fn paused(seconds: u64) -> Result<(), String> {
+    let mut current = CURRENT.lock().map_err(|error| error.to_string())?;
+    if let Some(current) = current.as_mut() {
+        current.flush()?;
+        let name = match current.invocation {
+            EntryPoint::Main => "main.paused",
+            EntryPoint::Assets => "assets.paused",
+        };
+        std::fs::write(
+            current.directory.join(name),
+            format!("quota pause of {seconds} seconds"),
+        )
+        .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
