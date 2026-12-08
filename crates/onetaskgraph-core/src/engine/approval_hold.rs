@@ -19,6 +19,7 @@ use onetaskgraph_plugin_api::{MetadataRecord, SourceError};
 use sha2::{Digest, Sha256};
 
 use super::delivery::source_failed;
+use super::metadata::WriteHold;
 use super::{Engine, EngineError};
 use crate::GlobalId;
 use crate::attestation::AttestationKind;
@@ -68,9 +69,12 @@ enum Held {
 }
 
 impl ApprovalHold<'_> {
-    /// Whether the source checks the document and writes it as one step.
-    pub(super) const fn conditional(&self) -> bool {
-        matches!(self.held, Held::Source)
+    /// What this hold makes of the write made under it.
+    pub(super) const fn write_hold(&self) -> WriteHold {
+        match self.held {
+            Held::Source => WriteHold::SourceConditional,
+            Held::Host { .. } => WriteHold::HostRechecked,
+        }
     }
 }
 

@@ -234,7 +234,10 @@ impl Engine {
     ) -> Result<Option<onetaskgraph_plugin_api::Document>, EngineError> {
         // A write its source cannot condition is sent unprimed, so the source reads the
         // document itself as the first half of its write and keeps what that read finds.
-        let read = stored.is_some() && held.as_ref().is_none_or(|held| held.conditional);
+        let read = stored.is_some()
+            && held
+                .as_ref()
+                .is_none_or(|held| held.hold == WriteHold::SourceConditional);
         let exposure = Exposure::of_entry(key.as_str(), value);
         let rewrite = match stored {
             Some(stored) => {
@@ -288,7 +291,7 @@ impl Engine {
         let written = match &held {
             // A source holding the document checks it and writes it as one step: the hold
             // tells it which write is the one held.
-            Some(held) if held.conditional => {
+            Some(held) if held.hold == WriteHold::SourceConditional => {
                 let version = held.read.version.clone().unwrap_or_default();
                 onetaskgraph_plugin_api::HeldVersion::scope(
                     std::sync::Arc::new(onetaskgraph_plugin_api::HeldVersion::new(
@@ -391,19 +394,27 @@ impl Engine {
     }
 }
 
-/// Whether the document `now` reads is still the one `read` found: by the version its source
-/// gave both, where it gives one it can order, and otherwise — a source reporting no version
-/// of a document, as a folder of Markdown does — by the whole record, which is then all there
-/// is to hold a write to.
+/// What holds a document write to the read it was decided on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteHold {
+    /// The source holds the document, and checks it and writes it as one step.
+    SourceConditional,
+    /// The source can hold nothing: the document is read again immediately before the write.
+    HostRechecked,
+}
+
 /// A document write held to the read it was decided on.
 pub(super) struct HeldWrite<'a> {
     /// The document as it was read.
     pub(super) read: &'a onetaskgraph_plugin_api::Document,
-    /// Whether the source holds the document and so checks and writes it as one step. When it
-    /// does not, the source is left to read the document itself immediately before its write.
-    pub(super) conditional: bool,
+    /// What holds the write to that read.
+    pub(super) hold: WriteHold,
 }
 
+/// Whether the document `now` reads is still the one `read` found: by the version its source
+/// gave both, where it gives one it can order, and otherwise — a source reporting no version
+/// of a document, as a folder of Markdown does — by the whole record, which is then all there
+/// is to hold a write to.
 pub(super) fn unmoved(
     source: &ResolvedSource,
     read: &onetaskgraph_plugin_api::Document,

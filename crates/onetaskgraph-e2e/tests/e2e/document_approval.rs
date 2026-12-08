@@ -41,14 +41,19 @@ const EDITING_CHECK: &str = "import json, os, sys\n\
     print(json.dumps({'verdict': 'pass'}))\n";
 
 /// A write-policy check that passes every write and, while the file its first argument names
-/// exists, first creates that name with `.entered` after it and then waits for the first to be
-/// removed: a write held, by the test, at its admission — after the read it was decided on.
+/// exists, first creates that name with `.entered` after it and — only when it was the one to
+/// create it — then waits for the first to be removed: a write held, by the test, at its
+/// admission, after the read it was decided on.
 const WAITING_CHECK: &str = "import json, os, sys, time\n\
     json.load(sys.stdin)\n\
     if os.path.exists(sys.argv[1]):\n\
-    \x20   open(sys.argv[1] + '.entered', 'w').close()\n\
-    \x20   while os.path.exists(sys.argv[1]):\n\
-    \x20       time.sleep(0.01)\n\
+    \x20   try:\n\
+    \x20       os.close(os.open(sys.argv[1] + '.entered', os.O_CREAT | os.O_EXCL | os.O_WRONLY))\n\
+    \x20   except FileExistsError:\n\
+    \x20       pass\n\
+    \x20   else:\n\
+    \x20       while os.path.exists(sys.argv[1]):\n\
+    \x20           time.sleep(0.01)\n\
     print(json.dumps({'verdict': 'pass'}))\n";
 
 /// A sandbox holding the folder of Markdown `notes` and, when it is hosted, the loopback board
@@ -575,14 +580,25 @@ fn a_file_edited_while_an_approval_is_being_admitted_is_never_approved() {
     );
 }
 
+/// What the second of two writers [`in_turn`] is held back from while the first holds the
+/// document.
+#[derive(Clone, Copy, PartialEq)]
+enum Waits {
+    /// Its read: it takes the document's hold before anything else, as an approval does.
+    BeforeItsRead,
+    /// Its write alone: it is read and admitted first, as every other document write is.
+    BeforeItsWrite,
+}
+
 /// Run `first` until its admission, start `second` while it is held there, let `first` go, and
-/// answer what each printed: two writers of one file, the second arriving after the first has
-/// made its last read and before it writes.
+/// answer what each printed: two writers of one document, the second arriving after the first
+/// has made its last read and before it writes.
 fn in_turn(
     store: &Store,
     gate: &std::path::Path,
     first: (&[&str], &Value),
     second: (&[&str], &Value),
+    waits: Waits,
 ) -> (Output, Output) {
     let entered = PathBuf::from(format!("{}.entered", gate.display()));
     let wait = |until: &dyn Fn() -> bool, what: &str| {
@@ -603,11 +619,18 @@ fn in_turn(
             &|| entered.exists(),
             "the first write reaches its admission",
         );
-        std::fs::remove_file(&entered).expect("the first write's mark");
+        // Left in place for a writer admitted before it waits, whose check then passes at once.
+        if waits == Waits::BeforeItsRead {
+            std::fs::remove_file(&entered).expect("the first write's mark");
+        }
         let behind = scope.spawn(|| store.run(second.0, Some(&second.1.to_string())));
-        // Long enough for the second to read the document, were nothing holding it back.
+        // llmlint: ignore-block[tests_hold_no_nonfunctional_thresholds] A writer waiting on a lock emits nothing to synchronise on, so what is observed is the absence of its next step for this long. It bounds nothing about speed: under the lock that step cannot happen however slow the machine is, so the wait can never fail a correct build, only give an unheld second writer time to be caught.
         std::thread::sleep(std::time::Duration::from_millis(750));
-        let overtook = entered.exists() || behind.is_finished();
+        // llmlint: ignore-end[tests_hold_no_nonfunctional_thresholds]
+        let overtook = match waits {
+            Waits::BeforeItsRead => entered.exists() || behind.is_finished(),
+            Waits::BeforeItsWrite => behind.is_finished(),
+        };
         // Let both go before anything is asserted: a writer left waiting on the gate would
         // keep this scope, and so the failing test, from ever ending.
         std::fs::remove_file(gate).expect("the gate");
@@ -615,10 +638,10 @@ fn in_turn(
             ahead.join().expect("the first writer"),
             behind.join().expect("the second writer"),
         );
+        let _ = std::fs::remove_file(&entered);
         assert!(
             !overtook,
-            "the second writer read and reached its own admission while the first held the \
-             document"
+            "the second writer got past the first while the first held the document"
         );
         answers
     })
@@ -644,7 +667,13 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
 
     // A newer approval arriving after ada's last read and before her write waits for her
     // write, is decided on what she left, and stands.
-    let (first, second) = in_turn(store, gate, (&record_1, &ada), (&record_2, &grace));
+    let (first, second) = in_turn(
+        store,
+        gate,
+        (&record_1, &ada),
+        (&record_2, &grace),
+        Waits::BeforeItsRead,
+    );
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
     assert_eq!(answer(&first)["key"], ada["key"]);
@@ -657,7 +686,13 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
     // A newer approval arriving while an undo of the older one is about to write: the undo
     // has nothing of its own key left to remove — grace's replaced it — so ada's is refused
     // and grace's, recorded again meanwhile, stands.
-    let (first, second) = in_turn(store, gate, (&record_2, &grace), (&UNDO, &ada));
+    let (first, second) = in_turn(
+        store,
+        gate,
+        (&record_2, &grace),
+        (&UNDO, &ada),
+        Waits::BeforeItsRead,
+    );
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert_eq!(second.status.code(), Some(1), "{}", stdout(&second));
     assert!(stderr(&second).contains("next:"), "{}", stderr(&second));
@@ -668,7 +703,13 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
 
     // And the other way round: grace's undo is about to write when ada's approval arrives.
     // The undo removes grace's record, and ada's — decided after it — is recorded and stands.
-    let (first, second) = in_turn(store, gate, (&UNDO, &grace), (&record_1, &ada));
+    let (first, second) = in_turn(
+        store,
+        gate,
+        (&UNDO, &grace),
+        (&record_1, &ada),
+        Waits::BeforeItsRead,
+    );
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
     assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
     let held = store.check(id, KIND, Some(BAR));
@@ -682,6 +723,40 @@ fn two_approvals_of_one_file_take_turns_from_before_the_read_each_is_decided_on(
     let (store, gate) = Store::screened_by(WAITING_CHECK);
     let id = store.seed();
     takes_turns(&store, &gate, &id);
+}
+
+#[test]
+fn an_ordinary_document_write_waits_for_an_approval_holding_the_file() {
+    let (store, gate) = Store::screened_by(WAITING_CHECK);
+    let id = store.seed();
+    let other = store.attest_other(&id);
+    let ada = request(&store.snapshot(&id, BAR), "ada", None);
+    let set = [
+        "document",
+        "metadata",
+        "set",
+        &id,
+        "myapp.note",
+        "\"later\"",
+    ];
+
+    // The key is set after the approval's last read and before its write. An ordinary write is
+    // read and admitted first, so it is its write that waits for the approval's: the record
+    // lands on the document that was read and the key lands beside it.
+    let (first, second) = in_turn(
+        &store,
+        &gate,
+        (&record(BAR), &ada),
+        (&set, &Value::Null),
+        Waits::BeforeItsWrite,
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(answer(&first)["key"], ada["key"]);
+    let shown = store.shown(&id);
+    assert_eq!(shown["metadata"]["myapp.note"], "later", "{shown}");
+    assert_eq!(store.check(&id, KIND, None)["record"]["by"], "ada");
+    assert_eq!(store.check(&id, OTHER_KIND, None)["record"], other);
 }
 
 #[test]
@@ -815,6 +890,11 @@ fn a_request_that_is_not_one_is_refused_before_any_source_is_read() {
         (String::new(), "the request"),
         ("not JSON".to_owned(), "the request"),
         ("[]".to_owned(), "the request"),
+        // Its members in order, as an array: a request is an object alone.
+        (
+            json!([snapshot["board_copy"], snapshot["key"], "ada", null]).to_string(),
+            "the request",
+        ),
         (without_a_key.to_string(), "the request"),
         (with("approved", json!(true)), "the request"),
         (with("actor", json!(7)), "the request"),

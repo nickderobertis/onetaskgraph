@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::approval_hold::ApprovalHold;
 use super::attestation::Read;
 use super::delivery::source_failed;
-use super::metadata::{HeldWrite, unmoved};
+use super::metadata::{HeldWrite, WriteHold, unmoved};
 use super::{Engine, EngineError};
 use crate::GlobalId;
 use crate::attestation::approval::{
@@ -214,7 +214,7 @@ impl Engine {
                 entry,
                 HeldWrite {
                     read,
-                    conditional: hold.conditional(),
+                    hold: hold.write_hold(),
                 },
             )
             .await;
@@ -223,7 +223,7 @@ impl Engine {
             Ok(None) => Err(moved()),
             // A source that checks and writes as one step refuses a document that moved: it
             // is told from any other failure by what the document reads as now.
-            Err(failed) if hold.conditional() => {
+            Err(failed) if hold.write_hold() == WriteHold::SourceConditional => {
                 match source.source().get_document(&id.native).await {
                     Ok(Some(now)) if !unmoved(source, read, &now) => Err(moved()),
                     _ => Err(failed.into()),

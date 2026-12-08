@@ -220,11 +220,21 @@ struct RequestText {
     on_behalf_of: Option<String>,
 }
 
+impl RequestText {
+    /// The members of a JSON object, and of nothing else: a derived struct also reads a
+    /// positional array, which no request is.
+    fn of_object<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let members = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        Self::deserialize(serde_json::Value::Object(members)).map_err(serde::de::Error::custom)
+    }
+}
+
 /// Read through [`RequestText`] rather than derived, so the schema above describes the typed
 /// members while every way of reading one refuses a member by its name.
 impl<'de> Deserialize<'de> for DocumentApprovalRequest {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Self::try_from(RequestText::deserialize(deserializer)?).map_err(serde::de::Error::custom)
+        let text = RequestText::of_object(deserializer)?;
+        Self::try_from(text).map_err(serde::de::Error::custom)
     }
 }
 
@@ -261,8 +271,10 @@ impl DocumentApprovalRequest {
     /// those members.
     pub fn parse(text: &str) -> Result<Self, AttestationInputError> {
         // Read as text first, so a member's refusal names that member rather than a column.
-        let read: RequestText =
-            serde_json::from_str(text).map_err(|error| AttestationInputError {
+        let mut json = serde_json::Deserializer::from_str(text);
+        let read = RequestText::of_object(&mut json)
+            .and_then(|read| json.end().map(|()| read))
+            .map_err(|error| AttestationInputError {
                 field: "the request",
                 problem: format!(
                     "is not a JSON object of `board_copy`, `key`, `actor` and `on_behalf_of`: \
@@ -541,6 +553,14 @@ mod tests {
         assert_eq!(field(with("actor", "7")), "the request");
         assert_eq!(field(with("approved", "true")), "the request");
         assert_eq!(field("[]".to_owned()), "the request");
+        // Its members in order as an array, by either way of reading one, and text after it.
+        let positional = json!(["board:D1", key, "ada", null]);
+        assert_eq!(field(positional.to_string()), "the request");
+        assert!(serde_json::from_value::<DocumentApprovalRequest>(positional).is_err());
+        assert_eq!(
+            field(format!("{} {{}}", with("actor", r#""ada""#))),
+            "the request"
+        );
         assert_eq!(
             field(r#"{"board_copy":"board:D1","actor":"ada"}"#.to_owned()),
             "the request"
