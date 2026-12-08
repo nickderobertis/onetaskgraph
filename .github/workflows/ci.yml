@@ -296,7 +296,14 @@ jobs:
   test-linux:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # 40 minutes on every pull request but the release one, which alone runs the pool-maintenance
+    # step after the same tests and so holds 55. On release run 48056802172 this job reached that
+    # step 31.9 and 30.1 minutes in and was cancelled at 40 with the step 8.3 and 10.1 minutes
+    # along; where the step finished (five earlier release runs) it took 8.2 to 11.7 minutes. So
+    # 32 + 12 = 44 minutes, with a quarter again as margin. The step stays in this job because it
+    # measures the target directory these tests leave: a job of its own would build the workspace
+    # again first, and would be a sixth check no branch protection requires.
+    timeout-minutes: ${{ startsWith(github.head_ref, 'release-plz-') && 55 || 40 }}
     # No concurrency group: this run's live sessions touch only resources of its own
     # namespace, so any number of runs may execute them at once.
     env:
@@ -447,7 +454,8 @@ jobs:
       # prunes and rebuilds the target directory they use, and not in lint, where beside the
       # distribution journey it ran that job past its timeout. It compiles nothing these tests did
       # not: its build is the leaf crates' test builds they just made, and its superseded builds
-      # are copies of every build in the directory, so it fits inside this job's limit.
+      # are copies of every build in the directory. It still takes 8 to 12 minutes, which is what
+      # this job's longer limit on the release pull request is for.
       #
       # It runs in a session of its own, whose id it records, because cancelling this step stops
       # the step's shell and nothing under it, and the cleanup below builds into the directory it
