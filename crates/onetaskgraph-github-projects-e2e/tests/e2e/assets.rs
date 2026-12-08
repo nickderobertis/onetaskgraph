@@ -1,5 +1,5 @@
 //! Copies driven through the binary, including refusal, re-copy and virtual-time workloads.
-use super::asset_board::{Board, Call, Refusal, Stage};
+use super::asset_board::{Board, Call, Kind, Refusal, Stage};
 use onetaskgraph_e2e_support::{
     binary,
     clock::SimulatedClock,
@@ -1569,11 +1569,15 @@ fn truncated_asset_responses_are_refused_and_accounted_without_changing_issue_bo
             (variable == "GITHUB_PROJECTS_FIXTURE_TOKEN").then(|| "test-token".into())
         }
     }
-    for (stage, held) in [
-        (Stage::Repository, false),
-        (Stage::Upload, false),
-        (Stage::Read, false),
-        (Stage::Read, true),
+    // The two ways an attachment request fails in transit: its answer cut short after the
+    // headers, and its connection closed with nothing answered.
+    for (cut_short, stage, held) in [
+        (true, Stage::Repository, false),
+        (true, Stage::Upload, false),
+        (true, Stage::Read, false),
+        (true, Stage::Read, true),
+        (false, Stage::Upload, false),
+        (false, Stage::Read, true),
     ] {
         let clock = SimulatedClock::start(1);
         let plan = Plan::new(&clock, 0, None);
@@ -1622,7 +1626,12 @@ fn truncated_asset_responses_are_refused_and_accounted_without_changing_issue_bo
             runtime.block_on(source.end_command()).unwrap();
         }
         let before = plan.github.body(&target.0);
-        plan.board.truncate_next(stage);
+        let mark = plan.board.calls_count();
+        if cut_short {
+            plan.board.truncate_next(stage);
+        } else {
+            plan.board.disconnect_next(stage);
+        }
         let error = if held {
             runtime
                 .block_on(source.document_asset(&target, &name))
@@ -1638,11 +1647,58 @@ fn truncated_asset_responses_are_refused_and_accounted_without_changing_issue_bo
                 ))
                 .unwrap_err()
         };
-        assert!(
-            error.to_string().contains("truncated.png")
-                && error.to_string().contains("response could not be read"),
-            "{error}"
+        // It keeps the words naming the attachment and its stage, and what failed of it …
+        let said = error.to_string();
+        let named = format!(
+            "GitHub asset truncated.png {} {}",
+            match (stage, held) {
+                (Stage::Repository, _) => "reading repository id".to_owned(),
+                (Stage::Upload, _) => "upload".to_owned(),
+                (Stage::Read, true) => "reading attachment".to_owned(),
+                // A verification names the address it read, which the upload answered with.
+                (Stage::Read, false) => String::new(),
+            },
+            if cut_short {
+                "response could not be read"
+            } else {
+                "request failed"
+            }
         );
+        if stage == Stage::Read && !held {
+            assert!(
+                said.contains("GitHub asset truncated.png verification of ")
+                    && said.contains(" response could not be read"),
+                "{said}"
+            );
+        } else {
+            assert!(said.contains(&named), "{named:?} in {said}");
+        }
+        // … states how long the source had been idle since its previous response …
+        assert!(
+            said.contains("s after this source's previous response: "),
+            "{said}"
+        );
+        // … and says the outcome is unknown for the one stage that writes, and for no read.
+        assert_eq!(
+            said.contains("(a write: it may or may not have taken effect)"),
+            stage == Stage::Upload,
+            "{said}"
+        );
+        // The board received a failed upload exactly once: it is never sent again.
+        if stage == Stage::Upload {
+            let answered = uploads(&plan.board.calls_since(mark)).len();
+            let unanswered = plan
+                .board
+                .disconnected()
+                .iter()
+                .filter(|stage| **stage == Stage::Upload)
+                .count();
+            assert_eq!(
+                (answered, unanswered),
+                if cut_short { (1, 0) } else { (0, 1) },
+                "{said}"
+            );
+        }
         assert_eq!(plan.github.body(&target.0), before);
         let snapshot = ledger.snapshot();
         let last = snapshot.requests().last().unwrap();
@@ -2020,7 +2076,358 @@ fn task_assets_writes_each_uploaded_image_a_board_task_holds_under_its_reference
 /// content-creating REST request — when `refusing` says so.
 struct UploadGate {
     asked: std::sync::Mutex<Vec<onetaskgraph_plugin_api::GatedRequest>>,
+    /// Every report it was handed, in the order handed.
+    reports: std::sync::Mutex<Vec<onetaskgraph_plugin_api::RequestReport>>,
     refusing: bool,
+}
+
+impl UploadGate {
+    fn new(refusing: bool) -> std::sync::Arc<Self> {
+        std::sync::Arc::new(Self {
+            asked: std::sync::Mutex::new(Vec::new()),
+            reports: std::sync::Mutex::new(Vec::new()),
+            refusing,
+        })
+    }
+
+    fn reports(&self) -> Vec<onetaskgraph_plugin_api::RequestReport> {
+        self.reports.lock().unwrap().clone()
+    }
+
+    /// The reports it was handed of the attachment stage `operation` names.
+    fn reports_of(&self, operation: &str) -> Vec<onetaskgraph_plugin_api::RequestReport> {
+        self.reports()
+            .into_iter()
+            .filter(|report| report.operation == operation)
+            .collect()
+    }
+}
+
+/// The names a report gives the four attachment stages.
+const LOOKUP: &str = "asset repository lookup";
+const UPLOAD: &str = "asset upload";
+const VERIFICATION: &str = "asset verification";
+const READ: &str = "asset read";
+
+/// What every engine of one journey is built from: `plan`'s configuration as loaded, and the
+/// simulated clock this process attached to once.
+struct Linked {
+    loaded: onetaskgraph_core::config::Loaded,
+    attached: onetaskgraph_plugin_api::SharedClock,
+}
+
+impl Linked {
+    fn to(plan: &Plan, clock: &SimulatedClock) -> Self {
+        let environment = onetaskgraph_core::Environment::from_pairs([(
+            "XDG_CONFIG_HOME",
+            plan.sandbox.config_home().to_string_lossy().into_owned(),
+        )]);
+        let loaded = onetaskgraph_core::config::load(
+            &plan.sandbox.project(),
+            &environment,
+            &onetaskgraph_core::config::Layer::default(),
+        )
+        .expect("the configuration loads");
+        let attached = onetaskgraph_core::process_clock(
+            &onetaskgraph_core::Environment::from_pairs(clock.client_env(0)),
+        )
+        .expect("the clock attaches");
+        Self { loaded, attached }
+    }
+
+    /// The engine the binary links, as a process of its own would build it, with `gate`
+    /// installed.
+    fn engine(&self, gate: std::sync::Arc<UploadGate>) -> onetaskgraph_core::Engine {
+        onetaskgraph_core::Engine::build_with_clock(
+            &self.loaded.config,
+            &self.loaded.secrets,
+            &self.attached,
+        )
+        .with_request_gate(gate)
+    }
+}
+
+/// A copy of the one item `id` into the source `destination`.
+fn copy_of(
+    id: &str,
+    scope: onetaskgraph_core::CopyScope,
+    destination: &str,
+) -> onetaskgraph_core::CopyRequest {
+    onetaskgraph_core::CopyRequest {
+        items: onetaskgraph_core::CopyItems::new(vec![id.parse().unwrap()]).unwrap(),
+        scope,
+        destination: onetaskgraph_plugin_api::SourceName::new(destination).unwrap(),
+        target_task: None,
+        match_by: None,
+        recreate: false,
+        create: false,
+        dry_run: false,
+        comments: false,
+        no_link: false,
+        expect: None,
+        status_policy: onetaskgraph_core::StatusPolicy::Source,
+        statuses: Vec::new(),
+        conditions: Default::default(),
+    }
+}
+
+/// No report, serialized as the JSON an embedder would keep, holds the credential or any run
+/// of eight bytes of an image the calls carried.
+#[track_caller]
+fn assert_reports_hold_no_credential_and_no_image(
+    reports: &[onetaskgraph_plugin_api::RequestReport],
+    images: &[Vec<u8>],
+) {
+    let kept = serde_json::to_string(reports).expect("reports serialize");
+    assert!(!kept.contains("test-token"), "{kept}");
+    let runs: std::collections::HashSet<&[u8]> =
+        images.iter().flat_map(|image| image.windows(8)).collect();
+    assert!(!runs.is_empty(), "an image to look for");
+    assert!(
+        !kept.as_bytes().windows(8).any(|run| runs.contains(run)),
+        "a run of an image's bytes is in {kept}"
+    );
+}
+
+/// A plan whose document `D` holds one image, landed on the board and then given another: so
+/// the next copy of it, by an engine that has read nothing yet, sends every attachment request
+/// of a write — the repository lookup, the upload and its verification. Answers every image
+/// the journey carries.
+fn landed_and_changed(plan: &Plan, linked: &Linked) -> Vec<Vec<u8>> {
+    let mut images = plan.author("document", "D", false, &[50_500], 30);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(linked.engine(UploadGate::new(false)).copy(&copy_of(
+            "notes:D",
+            onetaskgraph_core::CopyScope::Documents,
+            "board",
+        )))
+        .expect("the first copy lands");
+    images.extend(plan.reauthor("document", "D", &[50_700], 31));
+    images
+}
+
+#[test]
+fn every_attachment_request_is_reported_once_with_its_stage_however_it_ended() {
+    use onetaskgraph_plugin_api::{RequestOutcome, SourcePlugin as _};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let to_board = || copy_of("notes:D", onetaskgraph_core::CopyScope::Documents, "board");
+    let count = |calls: &[Call], kind: Kind| calls.iter().filter(|call| call.kind == kind).count();
+
+    // A document holding an image copied to the board — the repository lookup, the upload and
+    // its verification — and a task holding one beside it; then each image read back.
+    let clock = SimulatedClock::start(1);
+    let plan = Plan::new(&clock, 0, None);
+    let linked = Linked::to(&plan, &clock);
+    let mut images = landed_and_changed(&plan, &linked);
+    images.extend(plan.author("task", "T", false, &[50_900], 40));
+    let mark = plan.board.calls_count();
+    let gate = UploadGate::new(false);
+    let engine = linked.engine(gate.clone());
+    let landed = |copied: onetaskgraph_core::CopyReport| {
+        serde_json::to_value(&copied).unwrap()["items"][0]["destination"]
+            .as_str()
+            .expect("the board's record")
+            .to_owned()
+    };
+    let document = landed(
+        runtime
+            .block_on(engine.copy(&to_board()))
+            .expect("the document's copy lands"),
+    );
+    let task = landed(
+        runtime
+            .block_on(engine.copy(&copy_of(
+                "notes:T",
+                onetaskgraph_core::CopyScope::Tasks,
+                "board",
+            )))
+            .expect("the task's copy lands"),
+    );
+    // The task's image through the engine's own read of a task's assets …
+    let held = runtime
+        .block_on(engine.task_assets(&task.parse().unwrap()))
+        .expect("the task's image is read back");
+    assert_eq!(held.len(), 1);
+    assert_eq!(held[0].bytes, images[2]);
+    // … and the document's through the source's read of one, inside the same gate's scope as
+    // the engine makes each of its calls: the engine itself reads a document's image only to
+    // carry it into a render.
+    struct Secrets;
+    impl onetaskgraph_plugin_api::SecretResolver for Secrets {
+        fn get(&self, variable: &str) -> Option<secrecy::SecretString> {
+            (variable == "GITHUB_PROJECTS_FIXTURE_TOKEN").then(|| "test-token".into())
+        }
+    }
+    let source = onetaskgraph_github_projects::Plugin
+        .build_with_clock(
+            &onetaskgraph_plugin_api::SourceName::new("board").unwrap(),
+            &plan.config,
+            &Secrets,
+            linked.attached.clone(),
+        )
+        .unwrap();
+    let installed: std::sync::Arc<dyn onetaskgraph_plugin_api::RequestGate> = gate.clone();
+    let read = runtime
+        .block_on(<dyn onetaskgraph_plugin_api::RequestGate>::scope(
+            installed,
+            source.document_asset(
+                &onetaskgraph_plugin_api::NativeId(
+                    document.strip_prefix("board:").unwrap().to_owned(),
+                ),
+                &onetaskgraph_plugin_api::AssetName::new("shot-0.png").unwrap(),
+            ),
+        ))
+        .expect("the document's image is read back");
+    assert_eq!(read.as_ref(), Some(&images[1]));
+    let calls = plan.board.calls_since(mark);
+    // One report for each attachment request the board served, named for its own stage …
+    let operations: Vec<String> = gate
+        .reports()
+        .iter()
+        .map(|report| report.operation.clone())
+        .collect();
+    assert_eq!(gate.reports_of(LOOKUP).len(), 1, "{operations:#?}");
+    assert_eq!(gate.reports_of(UPLOAD).len(), 2, "{operations:#?}");
+    assert_eq!(gate.reports_of(VERIFICATION).len(), 2, "{operations:#?}");
+    assert_eq!(gate.reports_of(READ).len(), 2, "{operations:#?}");
+    assert_eq!(count(&calls, Kind::Repository), 1);
+    assert_eq!(count(&calls, Kind::Upload), 2);
+    assert_eq!(attachment_reads(&calls), 4, "two verifications, two reads");
+    // … beside the reports of the GraphQL requests the same calls sent: one per request the
+    // board served, in the order it served them.
+    let reports = gate.reports();
+    assert_eq!(reports.len(), calls.len(), "{operations:#?}");
+    for (report, call) in reports.iter().zip(&calls) {
+        let stages: &[&str] = match call.kind {
+            Kind::Repository => &[LOOKUP],
+            Kind::Upload => &[UPLOAD],
+            Kind::Verification => &[VERIFICATION, READ],
+            _ => &[],
+        };
+        if stages.is_empty() {
+            assert!(
+                ["query", "mutation"].contains(&report.kind.as_str()),
+                "{report:?}"
+            );
+        } else {
+            assert_eq!(report.kind, "asset", "{report:?}");
+            assert!(
+                stages.contains(&report.operation.as_str()),
+                "{} is reported as {}",
+                call.path,
+                report.operation
+            );
+        }
+        assert_eq!(report.source, "board");
+        assert_eq!(report.outcome, RequestOutcome::Answered, "{report:?}");
+        assert_eq!(report.http_status, Some(call.status), "{report:?}");
+        assert_eq!(report.attempt, 1);
+        assert_eq!(report.error, None);
+    }
+    assert!(reports.iter().any(|report| report.kind == "mutation"));
+    let sizes = |operation: &str, size: fn(&onetaskgraph_plugin_api::RequestReport) -> u64| {
+        gate.reports_of(operation)
+            .iter()
+            .map(size)
+            .collect::<Vec<u64>>()
+    };
+    let (changed, tasks) = (images[1].len() as u64, images[2].len() as u64);
+    assert_eq!(
+        sizes(UPLOAD, |report| report.request_bytes),
+        [changed, tasks]
+    );
+    assert_eq!(
+        sizes(READ, |report| report.response_bytes.unwrap_or_default()),
+        [tasks, changed]
+    );
+    assert_reports_hold_no_credential_and_no_image(&reports, &images);
+
+    // An attachment request that fails in transit — its answer cut short after the headers,
+    // or its connection closed with nothing answered — has one report saying so, with the
+    // status the board sent when it sent one.
+    for (cut_short, stage, operation) in [
+        (true, Stage::Repository, LOOKUP),
+        (true, Stage::Upload, UPLOAD),
+        (true, Stage::Read, VERIFICATION),
+        (false, Stage::Repository, LOOKUP),
+        (false, Stage::Upload, UPLOAD),
+        (false, Stage::Read, VERIFICATION),
+    ] {
+        let clock = SimulatedClock::start(1);
+        let plan = Plan::new(&clock, 0, None);
+        let linked = Linked::to(&plan, &clock);
+        let images = landed_and_changed(&plan, &linked);
+        let mark = plan.board.calls_count();
+        let gate = UploadGate::new(false);
+        let engine = linked.engine(gate.clone());
+        if cut_short {
+            plan.board.truncate_next(stage);
+        } else {
+            plan.board.disconnect_next(stage);
+        }
+        let failed = runtime.block_on(engine.copy(&to_board()));
+        let said = match &failed {
+            Ok(report) => serde_json::to_string(report).unwrap(),
+            Err(error) => error.to_string(),
+        };
+        let reported = gate.reports_of(operation);
+        assert_eq!(reported.len(), 1, "{operation} {cut_short}: {said}");
+        assert_eq!(reported[0].kind, "asset");
+        assert_eq!(reported[0].outcome, RequestOutcome::TransportError);
+        assert!(reported[0].error.is_some(), "{:?}", reported[0]);
+        let sent = if cut_short {
+            let calls = plan.board.calls_since(mark);
+            let served: Vec<&Call> = calls
+                .iter()
+                .filter(|call| match stage {
+                    Stage::Repository => call.kind == Kind::Repository,
+                    Stage::Upload => call.kind == Kind::Upload,
+                    Stage::Read => call.kind == Kind::Verification,
+                })
+                .collect();
+            assert_eq!(served.len(), 1, "{operation}: the board served it once");
+            Some(served[0].status)
+        } else {
+            assert_eq!(plan.board.disconnected(), [stage]);
+            None
+        };
+        assert_eq!(reported[0].http_status, sent, "{operation} {cut_short}");
+        assert_reports_hold_no_credential_and_no_image(&gate.reports(), &images);
+    }
+
+    // An upload the board refuses with a rate limit, and answers when it is sent again.
+    let clock = SimulatedClock::start(1);
+    let plan = Plan::new(&clock, 0, None);
+    let linked = Linked::to(&plan, &clock);
+    let images = landed_and_changed(&plan, &linked);
+    let mark = plan.board.calls_count();
+    let gate = UploadGate::new(false);
+    let engine = linked.engine(gate.clone());
+    plan.board.refuse(Refusal {
+        stage: Stage::Upload,
+        status: 403,
+        headers: "Retry-After: 1\r\n".into(),
+        body: "You have exceeded a secondary rate limit".into(),
+        remaining: 1,
+    });
+    runtime
+        .block_on(engine.copy(&to_board()))
+        .expect("the copy lands on the retry");
+    let reported = gate.reports_of(UPLOAD);
+    assert_eq!(reported.len(), 2, "{reported:#?}");
+    assert_eq!(reported[0].attempt, 1);
+    assert_eq!(reported[0].outcome, RequestOutcome::RateLimited);
+    assert_eq!(reported[0].http_status, Some(403));
+    assert_eq!(reported[1].attempt, 2);
+    assert_eq!(reported[1].outcome, RequestOutcome::Answered);
+    assert_eq!(uploads(&plan.board.calls_since(mark)).len(), 2);
+    assert_reports_hold_no_credential_and_no_image(&gate.reports(), &images);
 }
 
 #[async_trait::async_trait]
@@ -2039,6 +2446,10 @@ impl onetaskgraph_plugin_api::RequestGate for UploadGate {
     }
 
     fn after_response(&self, _readings: &[onetaskgraph_plugin_api::QuotaReading]) {}
+
+    fn request_reported(&self, report: &onetaskgraph_plugin_api::RequestReport) {
+        self.reports.lock().unwrap().push(report.clone());
+    }
 }
 
 #[test]
@@ -2047,43 +2458,9 @@ fn a_request_gate_is_asked_before_each_upload_and_its_refusal_uploads_nothing() 
         let clock = SimulatedClock::start(1);
         let plan = Plan::new(&clock, 0, None);
         let bytes = plan.author("task", "T", false, &[50_500], 30);
-        let environment = onetaskgraph_core::Environment::from_pairs([(
-            "XDG_CONFIG_HOME",
-            plan.sandbox.config_home().to_string_lossy().into_owned(),
-        )]);
-        let loaded = onetaskgraph_core::config::load(
-            &plan.sandbox.project(),
-            &environment,
-            &onetaskgraph_core::config::Layer::default(),
-        )
-        .expect("the configuration loads");
-        let attached = onetaskgraph_core::process_clock(
-            &onetaskgraph_core::Environment::from_pairs(clock.client_env(0)),
-        )
-        .expect("the clock attaches");
-        let gate = std::sync::Arc::new(UploadGate {
-            asked: std::sync::Mutex::new(Vec::new()),
-            refusing,
-        });
-        let engine =
-            onetaskgraph_core::Engine::build_with_clock(&loaded.config, &loaded.secrets, &attached)
-                .with_request_gate(gate.clone());
-        let request = onetaskgraph_core::CopyRequest {
-            items: onetaskgraph_core::CopyItems::new(vec!["notes:T".parse().unwrap()]).unwrap(),
-            scope: onetaskgraph_core::CopyScope::Tasks,
-            destination: onetaskgraph_plugin_api::SourceName::new("board").unwrap(),
-            target_task: None,
-            match_by: None,
-            recreate: false,
-            create: false,
-            dry_run: false,
-            comments: false,
-            no_link: false,
-            expect: None,
-            status_policy: onetaskgraph_core::StatusPolicy::Source,
-            statuses: Vec::new(),
-            conditions: Default::default(),
-        };
+        let gate = UploadGate::new(refusing);
+        let engine = Linked::to(&plan, &clock).engine(gate.clone());
+        let request = copy_of("notes:T", onetaskgraph_core::CopyScope::Tasks, "board");
         let copied = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2104,9 +2481,14 @@ fn a_request_gate_is_asked_before_each_upload_and_its_refusal_uploads_nothing() 
             };
             assert!(said.contains("refused the upload"), "{said}");
             assert!(uploads(&calls).is_empty(), "nothing was uploaded");
+            // Never sent, so never reported: no report names the upload stage.
+            assert_eq!(gate.reports_of(UPLOAD), []);
+            assert!(!gate.reports().is_empty(), "the requests before it were");
         } else {
             copied.expect("the copy lands");
             assert_eq!(uploads(&calls).len(), bytes.len());
+            assert_eq!(gate.reports_of(UPLOAD).len(), bytes.len());
         }
+        assert_reports_hold_no_credential_and_no_image(&gate.reports(), &bytes);
     }
 }

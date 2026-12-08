@@ -3707,6 +3707,49 @@ answers with the refusal, nothing sent for it — so sending only the items not 
 lands them, and nothing is written twice. With no gate installed, every source sends exactly
 what it sends without one.
 
+**Every request's outcome: `RequestGate::request_reported`.** The same gate is handed a
+`RequestReport` of every HTTP request a reporting source sends, so the program embedding the
+store can keep, in its own records, what the store sent and what became of it. The method is
+defaulted to doing nothing, so a gate written before it compiles unchanged. A report holds:
+
+| Field | What it says |
+| --- | --- |
+| `source` | The name the configuration gives the source that sent the request. |
+| `sent_at` | When it was sent. |
+| `operation` | The source's own name for what it sent: a GraphQL document's inventory name (`updating an issue's body`), a REST endpoint's template (`GET /repos/{owner}/{repo}`), an attachment request's stage (`asset upload`). Never a URL holding an id. |
+| `kind` | An open vocabulary; a GitHub board says `query`, `mutation`, `rest` or `asset`. |
+| `attempt` | 1 for a first send, 2 for its first retry, and so on. |
+| `request_bytes` | The size of the request body sent. |
+| `response_bytes` | The size of the response body read; `null` when none was read. |
+| `idle_ms` | Milliseconds since this source's previous response finished; `null` for its first request. |
+| `elapsed_ms` | Milliseconds from the send to the response read, or to the failure. |
+| `outcome` | `answered`; `rate-limited`, refused by a limiter so it never ran; `refused`, answered and not done for any other reason; or `transport-error`, no whole response read, so whether it took effect is unknown. |
+| `http_status` | The status of the response whose headers arrived; `null` only when none arrived, so a response cut short after its headers keeps it. |
+| `error` | The transport error's text; `null` unless `outcome` is `transport-error`. |
+
+**When it is delivered.** Exactly once for every request sent, each retry as its own report
+with the next `attempt`, whatever became of the request; after any `after_response` and
+`cost_reported` its response carried and before its `request_ended`; and inline on the call
+that sent it, so a failing call's report reaches the gate before that call returns its error. A
+request `before_request` refused was never sent and has no report, and with no gate installed
+nothing is reported and nothing else changes. **What it never holds:** the credential, a
+request's variables or body, or any of a response's body — names, sizes, times and a status —
+and `error` has the credential removed. Both types are `#[non_exhaustive]`: a later field or
+outcome is an addition, and a caller reads a report and never constructs one. The store decides
+nothing about where a report goes: it has no trace file, no environment variable and no message
+bus of its own. A GitHub board reports every request it sends — GraphQL, the quota read, the
+repository-visibility read and each attachment request; a Linear source and a folder of
+Markdown do not report yet, and a stdio plugin's own requests are not carried over the protocol.
+
+**A request that fails in transit says what it was doing.** A GitHub board keeps no connection
+idle longer than ten seconds — GitHub closes an idle one within thirty, and a request written
+onto a connection closed during a pause fails — and a send that fails, or an answer that cannot
+be read to its end, names the operation, says when it was a write whose outcome is unknown, and
+says how long the source had been idle: `GitHub GraphQL request failed while updating an
+issue's body (a write: it may or may not have taken effect), 47s after this source's previous
+response: error sending request …: connection closed before message completed`. Such a request
+is never sent again by the store: a write may have landed.
+
 **A task owns its classification.** Who may read a task is its own declaration and every
 repository it names, and nothing else: all-public repositories leave it public unless it says
 `private`, and any private or unknown one makes it private. The project it is filed under never
