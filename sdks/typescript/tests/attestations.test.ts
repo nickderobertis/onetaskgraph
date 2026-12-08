@@ -84,6 +84,50 @@ test("a document's record and a planned project validate as their roots", async 
   expect(listed.items.map((project) => project.id)).toEqual(["notes:P-1"]);
 });
 
+test("a document approval is recorded by its snapshot's key, answered stale once the content moves, and undone", async () => {
+  const design = await client.documentCreate("notes", "P-1", "Approved", { body: "Design.\n" });
+  const doc = design.items[0]?.id ?? "";
+  const snapshot = await client.documentApprovalSnapshot(doc, "design-approval", "bar-1");
+  expect(snapshot.board_copy).toBe(doc);
+  expect(snapshot.key).toMatch(/^v1:[0-9a-f]{64}$/);
+  expect((await client.documentAttestationCheck(doc, "design-approval")).state).toBe("absent");
+
+  const request = { ...snapshot, actor: "ada", on_behalf_of: "grace" };
+  expect(await client.documentApprovalRecord(request, "design-approval", "bar-1")).toEqual(
+    snapshot,
+  );
+  const valid = await client.documentAttestationCheck(doc, "design-approval", { bar: "bar-1" });
+  expect([valid.state, valid.record?.by, JSON.parse(valid.record?.note ?? "{}")]).toEqual([
+    "valid",
+    "ada",
+    { actor: "ada", on_behalf_of: "grace" },
+  ]);
+
+  // The bar moved: the answer is the key the document has now, and the record stays as it was.
+  const stale = await client.documentApprovalRecord(request, "design-approval", "bar-2");
+  expect(stale.key).not.toBe(snapshot.key);
+  expect((await client.documentAttestationCheck(doc, "design-approval")).record?.bar).toBe("bar-1");
+
+  // A key that made no record on the document is refused, and the record it names stays.
+  const error = await client
+    .documentApprovalUndo({ ...request, key: stale.key }, "design-approval")
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(OnetaskgraphExecutionError);
+  expect((error as OnetaskgraphExecutionError).failure?.kind).toBe("approval-superseded");
+
+  expect(await client.documentApprovalUndo(request, "design-approval")).toEqual(snapshot);
+  expect(await client.documentApprovalUndo(request, "design-approval")).toEqual(snapshot);
+  expect((await client.documentAttestationCheck(doc, "design-approval")).state).toBe("absent");
+
+  expect(() =>
+    client.documentApprovalRecord(
+      "request" as unknown as typeof request,
+      "design-approval",
+      "bar-1",
+    ),
+  ).toThrow(TypeError);
+});
+
 // Each call below hands the client a value its types forbid, as a JavaScript caller can; the
 // casts are deliberate, so the test reaches the runtime check those types would otherwise stop
 // at compile time.

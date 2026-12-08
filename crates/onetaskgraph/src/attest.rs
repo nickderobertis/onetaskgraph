@@ -1,19 +1,24 @@
-//! `task attest`, `project attest` and `document attest`, and the `attestation check` verbs:
-//! the flags, the renderings and the exit codes. Composing, recording and checking a record
+//! `task attest`, `project attest` and `document attest`, the `attestation check` verbs and
+//! `document approval`: the flags, the renderings and the exit codes. Composing, recording and checking a record
 //! are the engine's ([`onetaskgraph_core::Engine::attest`] and its siblings), so a Rust caller
 //! and this binary cannot do them differently.
 
 use std::io::Write;
 
+use onetaskgraph_core::attestation::approval::{
+    ApprovalError, DocumentApproval, DocumentApprovalRequest,
+};
 use onetaskgraph_core::attestation::{
     AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, AttestationState,
     Attested, ProjectAttestationCheck, TaskCheckFilter, TaskContentDigest,
 };
-use onetaskgraph_core::{AttestRequest, Failure, Loaded};
+use onetaskgraph_core::{AttestRequest, Failure, Loaded, OutputFormat};
 use onetaskgraph_plugin_api::{MetadataKey, MetadataRecord};
 
-use crate::cli::{AttestArgs, AttestationCheckArgs, ProjectAttestationCheckArgs, TaskDigestArgs};
-use crate::{EXIT_OK, emit, engine, qualified, rendering, write_failed};
+use crate::cli::{
+    ApprovalCommand, AttestArgs, AttestationCheckArgs, ProjectAttestationCheckArgs, TaskDigestArgs,
+};
+use crate::{EXIT_OK, emit, engine, json, qualified, rendering, sanitized, write_failed};
 
 /// The check ran and answered a record that is not valid — `void` or `absent` — so a script
 /// gating on it can tell that from a check that could not run (exit `1`).
@@ -121,6 +126,100 @@ pub(crate) async fn digest(
     )?;
     emit(out, rendered.trim_end(), "the content digest")?;
     Ok(EXIT_OK)
+}
+
+/// `document approval snapshot`, `record` and `undo`: the three steps of the protocol
+/// [`onetaskgraph_core::attestation::approval`] states, each answering one
+/// [`DocumentApproval`]. `record` and `undo` speak JSON both ways whatever the output format,
+/// since what they read is JSON and what they answer is handed back to them.
+pub(crate) async fn approval(
+    out: &mut impl Write,
+    loaded: &Loaded,
+    command: &ApprovalCommand,
+) -> Result<u8, Failure> {
+    let label = |bar: &str| AttestationLabel::new("--bar", bar).map_err(refused);
+    let rendered = match command {
+        ApprovalCommand::Snapshot(args) => {
+            let id = qualified(&args.id)?;
+            let (kind, bar) = (kind(&args.bound.kind)?, label(&args.bound.bar)?);
+            let snapshot = engine(loaded)
+                .document_approval_snapshot(&id, &kind, &bar)
+                .await
+                .map_err(|error| Failure::from(&error))?;
+            let text =
+                |approval: &DocumentApproval| format!("{}\t{}", approval.board_copy, approval.key);
+            rendering(loaded, &snapshot, text, "the approval snapshot")?
+        }
+        ApprovalCommand::Record(args) => {
+            let (kind, bar) = (kind(&args.bound.kind)?, label(&args.bound.bar)?);
+            let request = approval_request(&args.input)?;
+            let engine = engine(loaded);
+            let recorded = engine
+                .record_document_approval(&request, &kind, &bar)
+                .await
+                .map_err(|error| approval_failed(&engine, &error))?;
+            answered(recorded.approval())?
+        }
+        ApprovalCommand::Undo(args) => {
+            let kind = kind(&args.kind)?;
+            let request = approval_request(&args.input)?;
+            let engine = engine(loaded);
+            let undone = engine
+                .undo_document_approval(&request, &kind)
+                .await
+                .map_err(|error| approval_failed(&engine, &error))?;
+            answered(&undone)?
+        }
+    };
+    emit(out, rendered.trim_end(), "the approval")?;
+    Ok(EXIT_OK)
+}
+
+/// One answer of the protocol, as the JSON its caller hands back.
+fn answered(approval: &DocumentApproval) -> Result<String, Failure> {
+    sanitized(json(approval, "the approval")?, OutputFormat::Json)
+}
+
+/// The request at `path`, or on standard input for `-`, each member held to its type before
+/// anything is read from a source.
+fn approval_request(path: &std::path::Path) -> Result<DocumentApprovalRequest, Failure> {
+    let next = "next: pass one JSON object — {\"board_copy\": ID, \"key\": KEY, \"actor\": LABEL, \
+                \"on_behalf_of\": LABEL or null} — with the `board_copy` and `key` a `document \
+                approval snapshot` answered.";
+    let unread = |error: std::io::Error| {
+        Failure::decided(
+            "invalid-approval",
+            format!(
+                "could not read the approval from {}: {error}\n{next}",
+                if path.as_os_str() == "-" {
+                    "standard input".to_owned()
+                } else {
+                    format!("--input {}", path.display())
+                }
+            ),
+        )
+    };
+    let text = if path.as_os_str() == "-" {
+        let mut text = String::new();
+        std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut text).map_err(unread)?;
+        text
+    } else {
+        std::fs::read_to_string(path).map_err(unread)?
+    };
+    DocumentApprovalRequest::parse(&text)
+        .map_err(|error| Failure::decided("invalid-approval", format!("{error}\n{next}")))
+}
+
+/// The failure an approval's write came to: the write's own, or the protocol's by its kind.
+fn approval_failed(engine: &onetaskgraph_core::Engine, error: &ApprovalError) -> Failure {
+    let kind = match error {
+        ApprovalError::Engine(error) => return write_failed(engine, error),
+        ApprovalError::Moved { .. } => "approval-moved",
+        ApprovalError::Overtaken { .. } => "approval-overtaken",
+        ApprovalError::Superseded { .. } => "approval-superseded",
+        ApprovalError::Unconfirmed { .. } => "approval-unconfirmed",
+    };
+    Failure::decided(kind, error.to_string())
 }
 
 /// Each `--exclude` key, refused by name when it is not one.

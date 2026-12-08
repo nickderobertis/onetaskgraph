@@ -16,6 +16,8 @@ import type {
   CommentWritten,
   CopyReport,
   DeletedComment,
+  DocumentApproval,
+  DocumentApprovalRequest,
   DocumentDetail,
   EffectiveConfig,
   FailureDocument,
@@ -423,6 +425,10 @@ export const commandResponseRoots: Readonly<Record<string, keyof typeof runtimeS
   // The attestation record written, and one kind of attestation checked.
   "document attest": "Attested",
   "document attestation check": "AttestationCheck",
+  // The document an approval names and the key its content, kind and bar make.
+  "document approval snapshot": "DocumentApproval",
+  "document approval record": "DocumentApproval",
+  "document approval undo": "DocumentApproval",
   "label list": "QueryResponseOfQualifiedLabel",
   search: "QueryResponseOfSearchHit",
   "template variables": "TemplateVariables",
@@ -499,6 +505,7 @@ const partialResponseCommands = new Set(
       command !== "task project-human" &&
       !command.endsWith(" attest") &&
       !command.endsWith(" attestation check") &&
+      !command.startsWith("document approval ") &&
       command !== "task digest" &&
       command !== "project create" &&
       command !== "document create",
@@ -2131,6 +2138,61 @@ export class OnetaskgraphClient {
       id,
       ...checkFlags("documentAttestationCheck", kind, options),
     ]);
+  }
+  // The key `kind` and `bar` make of the document's content as it reads now; writes nothing.
+  documentApprovalSnapshot(id: string, kind: string, bar: string): Promise<DocumentApproval> {
+    const method = "documentApprovalSnapshot";
+    return this.run("document approval snapshot", [
+      id,
+      "--kind",
+      stringOption(method, "kind", kind),
+      "--bar",
+      stringOption(method, "bar", bar),
+    ]);
+  }
+  // Record `kind`'s attestation when the request's key is still the document's: resolves with
+  // that key once it is written, and with the document's current key, nothing written, when
+  // the content or the bar has moved.
+  documentApprovalRecord(
+    request: DocumentApprovalRequest,
+    kind: string,
+    bar: string,
+    options: Pick<WriteOptions, "termScope"> = {},
+  ): Promise<DocumentApproval> {
+    const method = "documentApprovalRecord";
+    return this.run(
+      "document approval record",
+      [
+        "--kind",
+        stringOption(method, "kind", kind),
+        "--bar",
+        stringOption(method, "bar", bar),
+        "--input",
+        "-",
+        ...writePolicyFlags(method, options),
+      ],
+      jsonDocument(request, method, "request"),
+    );
+  }
+  // Remove the `kind` attestation the request's key made, or confirm none is there; one a
+  // different key made is refused and left.
+  documentApprovalUndo(
+    request: DocumentApprovalRequest,
+    kind: string,
+    options: Pick<WriteOptions, "termScope"> = {},
+  ): Promise<DocumentApproval> {
+    const method = "documentApprovalUndo";
+    return this.run(
+      "document approval undo",
+      [
+        "--kind",
+        stringOption(method, "kind", kind),
+        "--input",
+        "-",
+        ...writePolicyFlags(method, options),
+      ],
+      jsonDocument(request, method, "request"),
+    );
   }
   // The project's own record, or with `tasks: true` one entry per task of the project.
   projectAttestationCheck(

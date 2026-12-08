@@ -1456,6 +1456,97 @@ pub struct AttestArgs {
     pub term_scope: TermScopeArgs,
 }
 
+/// What `onetaskgraph document approval` can do: the three steps of the protocol
+/// `onetaskgraph_core::attestation::approval` states.
+#[derive(Debug, Subcommand)]
+pub enum ApprovalCommand {
+    /// Print `{"board_copy": ID, "key": KEY}` for one document as it stands, writing nothing.
+    ///
+    /// The key binds the document's content digest — the one an attestation records — the
+    /// kind and the bar. It is opaque: hand it back to `record` and `undo` unchanged.
+    Snapshot(ApprovalSnapshotArgs),
+    /// Record the attestation of KIND against BAR, only while the document's key is still the
+    /// one read on standard input.
+    ///
+    /// Standard input — or the file --input names — is JSON, `{"board_copy": ID, "key": KEY,
+    /// "actor": LABEL, "on_behalf_of": LABEL|null}`. It always prints JSON `{"board_copy", "key"}` and exits 0 in two cases:
+    /// with the key given, once the attestation is written — `by` the actor, its note the JSON
+    /// `{"actor", "on_behalf_of"}` — and with another key, the document's current one, when
+    /// the content or the bar is not what the key given names, nothing having been written.
+    /// Any other outcome exits non-zero.
+    Record(ApprovalRecordArgs),
+    /// Remove the attestation of KIND recorded under the key read on standard input, and
+    /// print that `{"board_copy", "key"}` once no such record is left.
+    ///
+    /// It reads what `record` read. The record is matched by the key it was recorded
+    /// under — its own bar and the content it cleared — not by what the document or the bar
+    /// are now. A document holding no record of the kind is already undone (exit 0); one
+    /// holding a record under another key keeps it, and the command exits non-zero. Every
+    /// other kind's record and every other metadata key is left as it was.
+    Undo(ApprovalUndoArgs),
+}
+
+/// `onetaskgraph document approval snapshot`.
+#[derive(Debug, Args)]
+pub struct ApprovalSnapshotArgs {
+    /// The document's qualified id, `<source>:<native-id>`.
+    ///
+    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::id`.
+    #[arg(value_name = "ID")]
+    pub id: String,
+
+    #[command(flatten)]
+    pub bound: ApprovalBoundArgs,
+}
+
+/// The kind and the bar an approval key binds beside the content.
+#[derive(Debug, Args)]
+pub struct ApprovalBoundArgs {
+    /// The kind of attestation, such as `design-approval`: letters, digits, `.`, `_` and `-`.
+    ///
+    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::kind`.
+    #[arg(long, value_name = "KIND")]
+    pub kind: String,
+
+    /// The fingerprint of the bar the content is cleared against, as you compute it: one
+    /// line, not blank.
+    ///
+    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::bar`.
+    #[arg(long, value_name = "FINGERPRINT")]
+    pub bar: String,
+}
+
+/// `onetaskgraph document approval record`.
+#[derive(Debug, Args)]
+pub struct ApprovalRecordArgs {
+    #[command(flatten)]
+    pub bound: ApprovalBoundArgs,
+
+    /// The file holding the request, or `-` for standard input.
+    #[arg(long, value_name = "FILE", default_value = "-")]
+    pub input: std::path::PathBuf,
+
+    #[command(flatten)]
+    pub term_scope: TermScopeArgs,
+}
+
+/// `onetaskgraph document approval undo`.
+#[derive(Debug, Args)]
+pub struct ApprovalUndoArgs {
+    /// The kind of attestation to remove.
+    ///
+    /// llmlint: ignore[invalid_states_unrepresentable] — as `AttestArgs::kind`.
+    #[arg(long, value_name = "KIND")]
+    pub kind: String,
+
+    /// The file holding the request, or `-` for standard input.
+    #[arg(long, value_name = "FILE", default_value = "-")]
+    pub input: std::path::PathBuf,
+
+    #[command(flatten)]
+    pub term_scope: TermScopeArgs,
+}
+
 /// What `onetaskgraph task attestation` and `document attestation` can do.
 #[derive(Debug, Subcommand)]
 pub enum AttestationCommand {
@@ -1946,6 +2037,11 @@ pub enum DocumentCommand {
     Attestation {
         #[command(subcommand)]
         command: AttestationCommand,
+    },
+    /// Record, and later revoke, one kind of attestation on exactly the content a person read.
+    Approval {
+        #[command(subcommand)]
+        command: ApprovalCommand,
     },
     /// Create — or, with --id naming one it holds, replace — a project document, its body
     /// rendered from a template or given as it is.

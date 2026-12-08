@@ -120,6 +120,9 @@ PARTIAL_WRITE_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
         ("task", "attest"),
         ("project", "attest"),
         ("document", "attest"),
+        # An approval's record and its undo write that same key, or write nothing.
+        ("document", "approval", "record"),
+        ("document", "approval", "undo"),
         ("task", "comment", "add"),
         ("task", "comment", "edit"),
         ("task", "comment", "delete"),
@@ -167,6 +170,8 @@ NOT_PARTIAL_WRITE_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
         ("task", "attestation", "check"),
         ("project", "attestation", "check"),
         ("document", "attestation", "check"),
+        # A read of the key an approval is recorded by, writing nothing.
+        ("document", "approval", "snapshot"),
         # A read of the digest an attestation records, writing nothing.
         ("task", "digest"),
         ("label", "list"),

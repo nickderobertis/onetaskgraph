@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from collections.abc import Coroutine
 from pathlib import Path
@@ -18,12 +19,15 @@ from typing import NamedTuple
 import pytest
 
 from onetaskgraph_sdk import (
+    ApprovalNote,
     Attestation,
     AttestationCheck,
     AttestationState,
     Attested,
     Client,
     CopyReport,
+    DocumentApproval,
+    DocumentApprovalRequest,
     GlobalId,
     OnetaskgraphError,
     ProjectAttestationCheck,
@@ -117,6 +121,55 @@ def test_a_record_reads_back_as_its_models_and_goes_void_when_content_moves(
     assert [(entry.id.root, entry.state) for entry in tasks.tasks] == [
         (task.root, AttestationState("void"))
     ]
+
+
+def test_a_document_approval_is_recorded_by_its_key_answered_stale_and_undone(
+    binary: Path, tmp_path: Path
+) -> None:
+    """A snapshot's key records the approval, a moved bar answers the new key, and undo removes."""
+    client = plan(binary, tmp_path).client
+    created = run(client.document_create("notes", "P-1", "Approved", body="Design.\n"))
+    doc = GlobalId(created.items[0].id.root)
+    snapshot = run(client.document_approval_snapshot(doc, "design-approval", "bar-1"))
+    assert isinstance(snapshot, DocumentApproval)
+    assert snapshot.board_copy.root == doc.root
+    assert re.fullmatch(r"v1:[0-9a-f]{64}", snapshot.key.root)
+    absent = run(client.document_attestation_check(doc, "design-approval"))
+    assert absent.state == AttestationState("absent")
+
+    request = DocumentApprovalRequest.model_validate(
+        {**snapshot.model_dump(mode="json"), "actor": "ada", "on_behalf_of": "grace"}
+    )
+    recorded = run(client.document_approval_record(request, "design-approval", "bar-1"))
+    assert recorded == snapshot
+    valid = run(client.document_attestation_check(doc, "design-approval", bar="bar-1"))
+    assert valid.state == AttestationState("valid")
+    assert valid.record is not None
+    assert valid.record.note is not None
+    assert valid.record.by.root == "ada"
+    note = ApprovalNote.model_validate_json(valid.record.note.root)
+    assert note.model_dump(mode="json") == {"actor": "ada", "on_behalf_of": "grace"}
+
+    # The bar moved: the answer is the key the document has now, and the record stays.
+    stale = run(client.document_approval_record(request, "design-approval", "bar-2"))
+    assert isinstance(stale, DocumentApproval)
+    assert stale.key != snapshot.key
+    kept = run(client.document_attestation_check(doc, "design-approval"))
+    assert kept.record is not None
+    assert kept.record.bar.root == "bar-1"
+
+    # A key that made no record on the document is refused, and the record it names stays.
+    other = {**request.model_dump(mode="json"), "key": stale.key.root}
+    with pytest.raises(OnetaskgraphError) as refused:
+        run(client.document_approval_undo(other, "design-approval"))
+    assert refused.value.exit_code == 1
+    assert refused.value.failure is not None
+    assert refused.value.failure.kind == "approval-superseded"
+
+    assert run(client.document_approval_undo(request, "design-approval")) == snapshot
+    assert run(client.document_approval_undo(request, "design-approval")) == snapshot
+    gone = run(client.document_attestation_check(doc, "design-approval"))
+    assert gone.state == AttestationState("absent")
 
 
 def test_a_refused_attestation_raises_with_the_failure(binary: Path, tmp_path: Path) -> None:
