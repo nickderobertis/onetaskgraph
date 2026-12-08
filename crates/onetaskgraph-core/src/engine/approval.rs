@@ -1,0 +1,258 @@
+//! Snapshotting, recording and undoing a document approval: the engine's half of
+//! [`crate::attestation::approval`], which states the protocol and what a concurrent change
+//! comes to.
+//!
+//! A snapshot is one read. A record and an undo each take the document's hold first
+//! ([`super::approval_hold`], which says what each backend's hold guarantees), then read the
+//! document they are decided on and, when they write, read it once more immediately before the
+//! narrow metadata write of the whole `onetaskgraph.attestations` entry [`Engine::attest`]
+//! makes — admitted on the first read and screened exactly as that one is. The document the
+//! source answers the write with is what each is confirmed against, and the hold is let go
+//! only after that.
+
+use onetaskgraph_plugin_api::{Document, MetadataKey, MetadataRecord};
+use serde_json::Value;
+
+use super::approval_hold::ApprovalHold;
+use super::attestation::Read;
+use super::delivery::source_failed;
+use super::metadata::{HeldWrite, WriteHold, unmoved};
+use super::{Engine, EngineError};
+use crate::GlobalId;
+use crate::attestation::approval::{
+    ApprovalError, ApprovalKey, ApprovalNote, ApprovalRecorded, ApprovalWrite, DocumentApproval,
+    DocumentApprovalRequest,
+};
+use crate::attestation::{
+    Attestation, AttestationKind, AttestationLabel, AttestationNote, now, record_of, records,
+};
+use crate::resolve::ResolvedSource;
+
+impl Engine {
+    /// The approval key of one document as it stands, for `kind` against `bar`: one read,
+    /// nothing written.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`EngineError::UnknownSource`] for a source nothing configures,
+    /// [`EngineError::NoDocuments`] for a source holding none,
+    /// [`EngineError::NoSuchDocument`] when the document is not there, and
+    /// [`EngineError::SourceFailed`] when the read fails.
+    pub async fn document_approval_snapshot(
+        &self,
+        id: &GlobalId,
+        kind: &AttestationKind,
+        bar: &AttestationLabel,
+    ) -> Result<DocumentApproval, EngineError> {
+        let source = self.built(&id.source)?;
+        if !source.source().capabilities().documents.is_native() {
+            return Err(EngineError::NoDocuments {
+                name: source.name().to_string(),
+                kind: source.kind().to_owned(),
+            });
+        }
+        let document = self.approved_document(source, id).await?;
+        Ok(DocumentApproval {
+            board_copy: id.clone(),
+            key: key_of(&document, kind, bar),
+        })
+    }
+
+    /// Record the attestation of `kind` against `bar` on the document `request` names, only
+    /// while the document's key is still the one `request` carries.
+    ///
+    /// # Errors
+    ///
+    /// Every refusal [`Engine::attest`] can answer for a document, [`ApprovalError::Moved`]
+    /// when the document changed after it was read — nothing is written —
+    /// [`ApprovalError::Overtaken`] when the document the write left is not the one that was
+    /// read, and [`ApprovalError::Unconfirmed`] when the source's answer to the write does not
+    /// hold the record under the key.
+    pub async fn record_document_approval(
+        &self,
+        request: &DocumentApprovalRequest,
+        kind: &AttestationKind,
+        bar: &AttestationLabel,
+    ) -> Result<ApprovalRecorded, ApprovalError> {
+        let id = &request.board_copy;
+        let source = self.metadata_writable(id, MetadataRecord::Document)?;
+        // Held before the read the write is decided on, and until the write is confirmed.
+        let hold = self.approval_hold(source, id, kind).await?;
+        let document = self.approved_document(source, id).await?;
+        let current = key_of(&document, kind, bar);
+        if current != request.key {
+            return Ok(ApprovalRecorded::Stale(DocumentApproval {
+                board_copy: id.clone(),
+                key: current,
+            }));
+        }
+        let note = ApprovalNote {
+            actor: request.actor.clone(),
+            on_behalf_of: request.on_behalf_of.clone(),
+        };
+        let attestation = Attestation {
+            kind: kind.clone(),
+            by: request.actor.clone(),
+            at: now(),
+            content_digest: digest(&document),
+            bar: bar.clone(),
+            // An actor is never blank, so neither is the note naming them.
+            note: AttestationNote::new(note.text()).ok(),
+            excludes: Vec::new(),
+        };
+        let mut entries: serde_json::Map<String, Value> =
+            records(&document.metadata).into_iter().collect();
+        entries.insert(kind.as_str().to_owned(), attestation.to_value());
+        let left = self
+            .approval_write(source, &hold, id, kind, &Value::Object(entries), &document)
+            .await?;
+        // Screening may rewrite a label on its way to the source, so the record is held to the
+        // key rather than to every member: a record under another key is one `undo` could not
+        // find again.
+        let held = record_of(&left.metadata, kind).filter(|held| {
+            held.content_digest == attestation.content_digest
+                && ApprovalKey::of_record(held) == request.key
+        });
+        if held.is_none() {
+            return Err(ApprovalError::Unconfirmed {
+                id: id.clone(),
+                kind: kind.clone(),
+                what: ApprovalWrite::Recorded,
+            });
+        }
+        if digest(&left) != attestation.content_digest {
+            return Err(ApprovalError::Overtaken {
+                id: id.clone(),
+                kind: kind.clone(),
+            });
+        }
+        Ok(ApprovalRecorded::Recorded(request.approval()))
+    }
+
+    /// Remove the record of `kind` the document `request` names holds, when it is the one
+    /// `request`'s key names; a document holding no record of the kind is already undone.
+    /// Every other kind's record, and every other key, is left as it was.
+    ///
+    /// # Errors
+    ///
+    /// Every refusal a narrow metadata write of a document can answer,
+    /// [`ApprovalError::Superseded`] when the record of the kind is under another key — or is
+    /// one this product cannot read — which is left standing, [`ApprovalError::Moved`] when
+    /// the document changed after it was read — nothing is written — and
+    /// [`ApprovalError::Unconfirmed`] when the source's answer to the write still holds a
+    /// record of the kind or holds another kind's otherwise than it was read.
+    pub async fn undo_document_approval(
+        &self,
+        request: &DocumentApprovalRequest,
+        kind: &AttestationKind,
+    ) -> Result<DocumentApproval, ApprovalError> {
+        let id = &request.board_copy;
+        let source = self.metadata_writable(id, MetadataRecord::Document)?;
+        // Held before the read the write is decided on, and until the write is confirmed.
+        let hold = self.approval_hold(source, id, kind).await?;
+        let document = self.approved_document(source, id).await?;
+        let mut entries = records(&document.metadata);
+        if !entries.contains_key(kind.as_str()) {
+            return Ok(request.approval());
+        }
+        let named = record_of(&document.metadata, kind)
+            .is_some_and(|held| ApprovalKey::of_record(&held) == request.key);
+        if !named {
+            return Err(ApprovalError::Superseded {
+                id: id.clone(),
+                kind: kind.clone(),
+            });
+        }
+        entries.remove(kind.as_str());
+        let kept: serde_json::Map<String, Value> = entries.into_iter().collect();
+        let left = self
+            .approval_write(
+                source,
+                &hold,
+                id,
+                kind,
+                &Value::Object(kept.clone()),
+                &document,
+            )
+            .await?;
+        let after: serde_json::Map<String, Value> = records(&left.metadata).into_iter().collect();
+        if after != kept {
+            return Err(ApprovalError::Unconfirmed {
+                id: id.clone(),
+                kind: kind.clone(),
+                what: ApprovalWrite::Undone,
+            });
+        }
+        Ok(request.approval())
+    }
+
+    /// Write the whole attestations entry of the document `read` was read as, under `hold`,
+    /// answering the document as the write left it.
+    ///
+    /// Admitted and screened as [`Engine::attest`]'s write is, then read once more, immediately
+    /// before the write, and refused as moved when that read is not `read`. A source holding
+    /// the document then checks it and writes it as one step; one that cannot is left to read
+    /// it itself as the first half of its write, so a change it finds there is kept.
+    async fn approval_write(
+        &self,
+        source: &ResolvedSource,
+        hold: &ApprovalHold<'_>,
+        id: &GlobalId,
+        kind: &AttestationKind,
+        entry: &Value,
+        read: &Document,
+    ) -> Result<Document, ApprovalError> {
+        let moved = || ApprovalError::Moved {
+            id: id.clone(),
+            kind: kind.clone(),
+        };
+        let written = self
+            .write_held_document_entry(
+                source,
+                id,
+                &MetadataKey::attestations(),
+                entry,
+                HeldWrite {
+                    read,
+                    hold: hold.write_hold(),
+                },
+            )
+            .await;
+        match written {
+            Ok(Some(left)) => Ok(left),
+            Ok(None) => Err(moved()),
+            // A source that checks and writes as one step refuses a document that moved: it
+            // is told from any other failure by what the document reads as now.
+            Err(failed) if hold.write_hold() == WriteHold::SourceConditional => {
+                match source.source().get_document(&id.native).await {
+                    Ok(Some(now)) if !unmoved(source, read, &now) => Err(moved()),
+                    _ => Err(failed.into()),
+                }
+            }
+            Err(failed) => Err(failed.into()),
+        }
+    }
+
+    /// The document `id` names, as an approval reads it.
+    async fn approved_document(
+        &self,
+        source: &ResolvedSource,
+        id: &GlobalId,
+    ) -> Result<Document, EngineError> {
+        source
+            .source()
+            .get_document(&id.native)
+            .await
+            .map_err(|error| source_failed(source, error))?
+            .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })
+    }
+}
+
+/// The digest an attestation records for `document`, with no key excluded.
+fn digest(document: &Document) -> crate::template::Sha256Digest {
+    Read::Document(document.clone()).digest(&[])
+}
+
+fn key_of(document: &Document, kind: &AttestationKind, bar: &AttestationLabel) -> ApprovalKey {
+    ApprovalKey::of(kind, bar, &digest(document))
+}

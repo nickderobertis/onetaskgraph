@@ -52,7 +52,7 @@ pub struct AttestRequest {
 }
 
 /// What a task, a project or a document holds that the digest reads.
-struct Held {
+pub(super) struct Held {
     title: String,
     content: Option<String>,
     repositories: Vec<Repository>,
@@ -62,7 +62,7 @@ struct Held {
 
 /// One item as the digest needs it: a task or a project with its own forward edges, or a
 /// document — which has none, and whose write takes this read rather than reading again.
-enum Read {
+pub(super) enum Read {
     /// A task or a project.
     Work {
         held: Held,
@@ -73,7 +73,7 @@ enum Read {
 }
 
 impl Read {
-    fn metadata(&self) -> &std::collections::BTreeMap<String, Value> {
+    pub(super) fn metadata(&self) -> &std::collections::BTreeMap<String, Value> {
         match self {
             Self::Work { held, .. } => &held.metadata,
             Self::Document(document) => &document.metadata,
@@ -87,7 +87,7 @@ impl Read {
         }
     }
 
-    fn digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
+    pub(super) fn digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
         let authored = match self {
             Self::Work { held, edges } => Authored {
                 title: &held.title,
