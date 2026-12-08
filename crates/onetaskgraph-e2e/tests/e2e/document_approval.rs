@@ -885,3 +885,60 @@ fn the_readme_s_approval_examples_are_what_the_binary_answers_reads_and_records(
         "the README's table has no row for {kind}"
     );
 }
+
+#[test]
+fn a_source_holding_no_documents_refuses_all_three_verbs_naming_it() {
+    let sandbox = Sandbox::new();
+    sandbox.project_document(&document(&json!({
+        "memo": {"plugin": "in-memory", "config": {"capabilities": {"documents": "unsupported"}}},
+    })));
+    let store = Store {
+        notes: sandbox.subdirectory("notes"),
+        sandbox,
+        board: None,
+        linear: None,
+    };
+    let (kind, message) = store.refused(
+        &[
+            "document", "approval", "snapshot", "memo:D-1", "--kind", KIND, "--bar", BAR,
+        ],
+        None,
+    );
+    assert_eq!(kind, "no-documents", "{message}");
+    assert!(
+        message.contains("memo") && message.contains("next:"),
+        "{message}"
+    );
+    let key = format!("v1:{}", "0".repeat(64));
+    let asked = json!({"board_copy": "memo:D-1", "key": key, "actor": "ada", "on_behalf_of": null})
+        .to_string();
+    for verb in [record(BAR).to_vec(), UNDO.to_vec()] {
+        let (_, message) = store.refused(&verb, Some(&asked));
+        assert!(
+            message.contains("memo") && message.contains("next:"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_stored_record_that_does_not_read_as_one_is_never_undone() {
+    // A record of the kind a person rewrote by hand names no key this product can compute, so
+    // no request is the one that made it: it is left byte for byte, never removed.
+    let store = Store::hosted();
+    let id = store.seed();
+    let approved = request(&store.snapshot(&id, BAR), "ada", None);
+    store.record(&approved, BAR);
+    let file = store.notes.join("documents").join("design.md");
+    let recorded = std::fs::read_to_string(&file).expect("the document's file");
+    assert!(recorded.contains("content_digest"), "{recorded}");
+    let rewritten = recorded.replace("content_digest", "digest_of_content");
+    std::fs::write(&file, &rewritten).expect("a hand edit");
+
+    let (kind, message) = store.refused(&UNDO, Some(&approved.to_string()));
+    assert_eq!(kind, "approval-superseded", "{message}");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("the document's file"),
+        rewritten
+    );
+}

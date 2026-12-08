@@ -1718,9 +1718,10 @@ them do; this is the inventory of what is owed, not a status board.
      Linear, the request on standard input or from `--input`.
 180. A document changed between an approval's read and its write — on a board, in Linear, and a
      file edited while the write is admitted — is refused `approval-moved`, writing nothing and
-     approving nothing; an older key never undoes a newer approval; and a request that is not
-     one, a key of another form, a source with no write side and an unknown document each exit
-     non-zero answering no approval. The README's three examples are what the binary answers,
+     approving nothing; an older key never undoes a newer approval, nor any key a stored record
+     that does not read as one; and a request that is not one, a key of another form, a source
+     with no write side or no documents and an unknown document each exit non-zero answering
+     no approval. The README's three examples are what the binary answers,
      reads and records for the document they name.
 
 ## The public boundary
