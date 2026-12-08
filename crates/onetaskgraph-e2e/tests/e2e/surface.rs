@@ -335,7 +335,20 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 75);
+    assert_eq!(bundle["version"], 76);
+    // Version 76: a document approval's answer, its request and the note its record keeps.
+    let approval = &bundle["roots"]["DocumentApproval"];
+    assert_eq!(
+        approval["required"],
+        serde_json::json!(["board_copy", "key"])
+    );
+    assert_eq!(
+        approval["$defs"]["ApprovalKey"]["pattern"],
+        "^v1:[0-9a-f]{64}$"
+    );
+    let request = &bundle["roots"]["DocumentApprovalRequest"];
+    assert_eq!(request["additionalProperties"], false, "{request:#}");
+    assert!(bundle["roots"]["ApprovalNote"]["properties"]["on_behalf_of"].is_object());
     // Version 75: a task listing's projected matches and values, and each commented task.
     assert!(bundle["roots"]["TaskQuery"]["properties"]["projected"].is_object());
     assert!(bundle["roots"]["CommentsSince"]["properties"]["tasks"].is_object());
@@ -600,6 +613,9 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
             "document metadata set",
             "document attest",
             "document attestation check",
+            "document approval snapshot",
+            "document approval record",
+            "document approval undo",
             "document create",
             "document render",
             "document answers",

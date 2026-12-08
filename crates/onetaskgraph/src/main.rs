@@ -976,6 +976,9 @@ async fn run_inner(
                     command: ProjectAttestationCommand::Check(args),
                 },
         } => attest::check_project(out, loaded, args).await,
+        Command::Document {
+            command: DocumentCommand::Approval { command },
+        } => attest::approval(out, loaded, command).await,
 
         Command::Task {
             command: TaskCommand::Update(args),
@@ -1696,6 +1699,12 @@ fn term_scope(command: &Command) -> Option<Vec<String>> {
             } => &args.term_scope,
             DocumentCommand::Create(args) => &args.item.term_scope,
             DocumentCommand::Attest(args) => &args.term_scope,
+            DocumentCommand::Approval {
+                command: cli::ApprovalCommand::Record(args),
+            } => &args.term_scope,
+            DocumentCommand::Approval {
+                command: cli::ApprovalCommand::Undo(args),
+            } => &args.term_scope,
             DocumentCommand::Render(args) => &args.render.term_scope,
             _ => return None,
         },
@@ -3178,6 +3187,9 @@ mod tests {
                 "document metadata set",
                 "document attest",
                 "document attestation check",
+                "document approval snapshot",
+                "document approval record",
+                "document approval undo",
                 "document create",
                 "document render",
                 "document answers",

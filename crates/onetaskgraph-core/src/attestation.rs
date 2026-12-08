@@ -58,7 +58,8 @@
 //! copy.
 //!
 //! The attestation is deliberately policy-free: the store records and checks, and says
-//! nothing about who may attest or which kinds anything requires.
+//! nothing about who may attest or which kinds anything requires. Recording one on exactly the
+//! content a person read, and revoking it, is [`approval`]'s protocol over the same record.
 
 use std::collections::BTreeMap;
 
@@ -72,6 +73,8 @@ use serde_json::{Map, Value, json};
 
 use crate::GlobalId;
 use crate::template::Sha256Digest;
+
+pub mod approval;
 
 /// What an attestation kind, an attester label or a bar fingerprint may be: a non-empty string
 /// of at most this many characters with no line break, so a record reads back on one line.

@@ -11,6 +11,7 @@ export type JsonSchemaValue =
 export type JsonSchemaDocument = { readonly [key: string]: JsonSchemaValue };
 /** Every root name the binary emitted, so a validator selects only an emitted root. */
 export type RuntimeSchemaRoot =
+  | "ApprovalNote"
   | "Asset"
   | "AssetContentType"
   | "AssetName"
@@ -55,6 +56,8 @@ export type RuntimeSchemaRoot =
   | "DependencyKind"
   | "Direction"
   | "Document"
+  | "DocumentApproval"
+  | "DocumentApprovalRequest"
   | "DocumentDetail"
   | "DocumentQuery"
   | "EffectiveConfig"
@@ -194,6 +197,39 @@ export type RuntimeSchemaRoot =
 // declaration emit stays inside what tsc serializes: the literal type of the whole bundle
 // passed that limit (TS7056) once the batched shapes were added.
 export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaDocument } = {
+  "ApprovalNote": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ApprovalNote",
+    "description": "What an approval's attestation carries as its `note`, as JSON text: both identities, so a\nreader of the record tells who acted from whom they acted for.",
+    "type": "object",
+    "properties": {
+      "actor": {
+        "description": "Who approved; the attestation's `by`.",
+        "$ref": "#/$defs/AttestationLabel"
+      },
+      "on_behalf_of": {
+        "description": "Whom they approved for, or `null`.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AttestationLabel"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "actor"
+    ],
+    "$defs": {
+      "AttestationLabel": {
+        "description": "Who attested, or the fingerprint of a bar: one line of one to 200 characters, not blank.",
+        "type": "string"
+      }
+    }
+  },
   "Asset": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "Asset",
@@ -7720,6 +7756,91 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "private"
           }
         ]
+      }
+    }
+  },
+  "DocumentApproval": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "DocumentApproval",
+    "description": "What `document approval snapshot`, `record` and `undo` each answer: one document and one\nkey.\n\nFrom `snapshot` the key is the document's as it stands. From `record` it is the key the\nrequest carried when the approval was recorded, and the document's current key — a\ndifferent one — when it was not, nothing having been written. From `undo` it is the key\nthe request carried, once no record under it is left.",
+    "type": "object",
+    "properties": {
+      "board_copy": {
+        "description": "The document, by qualified id.",
+        "$ref": "#/$defs/GlobalId"
+      },
+      "key": {
+        "description": "The approval key.",
+        "$ref": "#/$defs/ApprovalKey"
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "board_copy",
+      "key"
+    ],
+    "$defs": {
+      "GlobalId": {
+        "description": "One item, qualified by the source it came from.\n\nRendered `<source>:<native>` and parsed by splitting on the **first** colon,\nso a native id may contain colons freely.",
+        "type": "string"
+      },
+      "ApprovalKey": {
+        "description": "An opaque approval key: `v1:` and 64 lowercase hex digits. Store it and hand it back; never parse it or compute one.",
+        "type": "string",
+        "pattern": "^v1:[0-9a-f]{64}$"
+      }
+    }
+  },
+  "DocumentApprovalRequest": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "DocumentApprovalRequest",
+    "description": "What `document approval record` and `undo` read: the snapshot a person\nwas shown, and who approved it.\n\nEvery member is held to its type when it is read, and a member this shape does not name\nis refused: [`DocumentApprovalRequest::parse`].",
+    "type": "object",
+    "properties": {
+      "board_copy": {
+        "description": "The document, by qualified id, as the snapshot named it.",
+        "$ref": "#/$defs/GlobalId"
+      },
+      "key": {
+        "description": "The key the snapshot answered.",
+        "$ref": "#/$defs/ApprovalKey"
+      },
+      "actor": {
+        "description": "Who approved, as the caller labels them: one line, not blank. Recorded as the\nattestation's `by`.",
+        "$ref": "#/$defs/AttestationLabel"
+      },
+      "on_behalf_of": {
+        "description": "Whom `actor` approved for, when that is somebody else: one line, not blank, or `null`.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/AttestationLabel"
+          },
+          {
+            "type": "null"
+          }
+        ],
+        "default": null
+      }
+    },
+    "additionalProperties": false,
+    "required": [
+      "board_copy",
+      "key",
+      "actor"
+    ],
+    "$defs": {
+      "GlobalId": {
+        "description": "One item, qualified by the source it came from.\n\nRendered `<source>:<native>` and parsed by splitting on the **first** colon,\nso a native id may contain colons freely.",
+        "type": "string"
+      },
+      "ApprovalKey": {
+        "description": "An opaque approval key: `v1:` and 64 lowercase hex digits. Store it and hand it back; never parse it or compute one.",
+        "type": "string",
+        "pattern": "^v1:[0-9a-f]{64}$"
+      },
+      "AttestationLabel": {
+        "description": "Who attested, or the fingerprint of a bar: one line of one to 200 characters, not blank.",
+        "type": "string"
       }
     }
   },

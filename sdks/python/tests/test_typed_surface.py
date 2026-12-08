@@ -23,6 +23,7 @@ from pydantic import BaseModel
 
 import onetaskgraph_sdk
 from onetaskgraph_sdk import (
+    ApprovalNote,
     Attestation,
     AttestationCheck,
     AttestationState,
@@ -49,6 +50,8 @@ from onetaskgraph_sdk import (
     Delivered,
     DeliveryOutcome,
     Document,
+    DocumentApproval,
+    DocumentApprovalRequest,
     DocumentDetail,
     DocumentQuery,
     EffectiveConfig,
@@ -141,6 +144,9 @@ from onetaskgraph_sdk import (
 )
 from onetaskgraph_sdk._generated import models
 from onetaskgraph_sdk._generated.models import (
+    ApprovalNote as ModelsApprovalNote,
+)
+from onetaskgraph_sdk._generated.models import (
     Attestation as ModelsAttestation,
 )
 from onetaskgraph_sdk._generated.models import (
@@ -214,6 +220,12 @@ from onetaskgraph_sdk._generated.models import (
 )
 from onetaskgraph_sdk._generated.models import (
     Document as ModelsDocument,
+)
+from onetaskgraph_sdk._generated.models import (
+    DocumentApproval as ModelsDocumentApproval,
+)
+from onetaskgraph_sdk._generated.models import (
+    DocumentApprovalRequest as ModelsDocumentApprovalRequest,
 )
 from onetaskgraph_sdk._generated.models import (
     DocumentDetail as ModelsDocumentDetail,
@@ -508,6 +520,9 @@ FROM_ROOT: dict[str, object] = {
     "AttestationCheck": AttestationCheck,
     "AttestationState": AttestationState,
     "Attested": Attested,
+    "ApprovalNote": ApprovalNote,
+    "DocumentApproval": DocumentApproval,
+    "DocumentApprovalRequest": DocumentApprovalRequest,
     "MemberDeclaration": MemberDeclaration,
     "PlannedProject": PlannedProject,
     "ProjectAttestationCheck": ProjectAttestationCheck,
@@ -626,6 +641,9 @@ FROM_MODELS: dict[str, object] = {
     "AttestationCheck": ModelsAttestationCheck,
     "AttestationState": ModelsAttestationState,
     "Attested": ModelsAttested,
+    "ApprovalNote": ModelsApprovalNote,
+    "DocumentApproval": ModelsDocumentApproval,
+    "DocumentApprovalRequest": ModelsDocumentApprovalRequest,
     "MemberDeclaration": ModelsMemberDeclaration,
     "PlannedProject": ModelsPlannedProject,
     "ProjectAttestationCheck": ModelsProjectAttestationCheck,
@@ -806,6 +824,9 @@ MODEL_CLASSES: dict[str, type[BaseModel]] = {
     "Attestation": Attestation,
     "AttestationCheck": AttestationCheck,
     "Attested": Attested,
+    "ApprovalNote": ApprovalNote,
+    "DocumentApproval": DocumentApproval,
+    "DocumentApprovalRequest": DocumentApprovalRequest,
     "MemberDeclaration": MemberDeclaration,
     "PlannedProject": PlannedProject,
     "ProjectAttestationCheck": ProjectAttestationCheck,
@@ -903,6 +924,9 @@ MODELS_MODEL_CLASSES: dict[str, type[BaseModel]] = {
     "Attestation": ModelsAttestation,
     "AttestationCheck": ModelsAttestationCheck,
     "Attested": ModelsAttested,
+    "ApprovalNote": ModelsApprovalNote,
+    "DocumentApproval": ModelsDocumentApproval,
+    "DocumentApprovalRequest": ModelsDocumentApprovalRequest,
     "MemberDeclaration": ModelsMemberDeclaration,
     "PlannedProject": ModelsPlannedProject,
     "ProjectAttestationCheck": ModelsProjectAttestationCheck,

@@ -1300,6 +1300,33 @@ impl LocalMdSource {
         written
     }
 
+    /// Run `write`, a write of the document `id` this folder already holds, under the lock
+    /// beside its file — the one [`hold_item`](TaskSource::hold_item) takes — so it waits for
+    /// whoever holds that document in any process and no write of it lands inside another's
+    /// hold. A write made inside a hold this source already has runs under that hold; a
+    /// document this folder does not hold yet has no file to lock, and is written as it was.
+    /// An edit made outside this store takes no lock, and is not excluded.
+    fn document_locked<T>(
+        &self,
+        id: Option<&NativeId>,
+        write: impl FnOnce() -> Result<T, SourceError>,
+    ) -> Result<T, SourceError> {
+        let Some(id) = id else {
+            return write();
+        };
+        let Some(file) = self.locate(Kind::Document, id)? else {
+            return write();
+        };
+        let record = held_as(onetaskgraph_plugin_api::MetadataRecord::Document, id);
+        if self.holds.holding(&record) {
+            return write();
+        }
+        self.holds.take(&record, &file)?;
+        let written = write();
+        self.holds.release(&record);
+        written
+    }
+
     /// The task's rendering, written as [`set_task_rendering`](TaskSource::set_task_rendering)
     /// writes it, under an admission its caller already holds: the trait's rendering write and
     /// the rendering with its assets each ask the gate once and hold that one admission until
@@ -1919,7 +1946,9 @@ impl TaskSource for LocalMdSource {
     // llmlint: ignore[boundary_inputs_validated] `ItemWrite` carries `depends_on` for all three kinds and the frozen contract says nothing about a document's being empty, so a non-empty one is not an input this plugin may rule on. `in-memory`, the reference implementation of this method, ignores it for the same recorded reason; refusing here would make this the one source that rejects a call every other source accepts, which is a change to the contract rather than to this plugin and is its owner's to make.
     async fn write_document(&self, write: &ItemWrite<Document>) -> Result<NativeId, SourceError> {
         let _admitted = record_gate(false).await?;
-        self.write_document_with(write, None)
+        self.document_locked(write.target.as_ref(), || {
+            self.write_document_with(write, None)
+        })
     }
     /// A document written with the answers it was rendered from, on the terms of
     /// [`write_task_rendered`](TaskSource::write_task_rendered).
@@ -1929,7 +1958,9 @@ impl TaskSource for LocalMdSource {
         answers: &BTreeMap<String, serde_json::Value>,
     ) -> Result<NativeId, SourceError> {
         let _admitted = record_gate(false).await?;
-        self.write_document_with(write, Some(answers))
+        self.document_locked(write.target.as_ref(), || {
+            self.write_document_with(write, Some(answers))
+        })
     }
     /// Whether this folder's `status_mapping` has a word reading back as `category` — the
     /// word [`set_task_status`](TaskSource::set_task_status) writes. The default mapping has
@@ -2309,14 +2340,16 @@ impl TaskSource for LocalMdSource {
         value: &serde_json::Value,
     ) -> Result<Option<Document>, SourceError> {
         let _admitted = record_gate(false).await?;
-        self.set_metadata(
-            Kind::Document,
-            id,
-            key,
-            value,
-            |path, text| self.parse_document_text(path, text),
-            |document| &mut document.metadata,
-        )
+        self.document_locked(Some(id), || {
+            self.set_metadata(
+                Kind::Document,
+                id,
+                key,
+                value,
+                |path, text| self.parse_document_text(path, text),
+                |document| &mut document.metadata,
+            )
+        })
     }
     /// The files in the task's own asset directory; see `docs/local-md.md`.
     async fn task_assets(&self, id: &NativeId) -> Result<Vec<Asset>, SourceError> {
@@ -2371,13 +2404,15 @@ impl TaskSource for LocalMdSource {
         assets: &AssetWrite,
     ) -> Result<AssetsWritten, SourceError> {
         let _admitted = record_gate(false).await?;
-        let files = self.asset_files(Kind::Document, write.target.as_ref(), assets)?;
-        let before = self.snapshot(Kind::Document, write.target.as_ref())?;
-        let id = self.write_document_with(write, answers)?;
-        self.install(Kind::Document, &id, &files, before)?;
-        Ok(AssetsWritten {
-            id,
-            content: write.item.content.clone(),
+        self.document_locked(write.target.as_ref(), || {
+            let files = self.asset_files(Kind::Document, write.target.as_ref(), assets)?;
+            let before = self.snapshot(Kind::Document, write.target.as_ref())?;
+            let id = self.write_document_with(write, answers)?;
+            self.install(Kind::Document, &id, &files, before)?;
+            Ok(AssetsWritten {
+                id,
+                content: write.item.content.clone(),
+            })
         })
     }
     /// The task's rendering, replaced as [`set_task_rendering`](TaskSource::set_task_rendering)
@@ -2448,7 +2483,7 @@ impl TaskSource for LocalMdSource {
     }
     async fn delete_document(&self, id: &NativeId) -> Result<(), SourceError> {
         let _admitted = record_gate(false).await?;
-        self.delete_entry(Kind::Document, id)
+        self.document_locked(Some(id), || self.delete_entry(Kind::Document, id))
     }
     /// Every item this source writes is a file of its own, which holds its answers block.
     fn keeps_template_answers(&self) -> bool {

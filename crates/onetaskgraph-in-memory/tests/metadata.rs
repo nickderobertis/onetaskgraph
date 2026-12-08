@@ -262,3 +262,41 @@ async fn a_source_without_a_write_side_or_without_the_key_refuses_and_holds_what
         }
     );
 }
+
+#[test]
+fn a_held_document_refuses_a_second_holder_until_the_first_lets_go() {
+    use onetaskgraph_plugin_api::MetadataRecord;
+    let source = writable();
+    let design = NativeId::from("D-1");
+    assert!(
+        source
+            .hold_item(MetadataRecord::Document, &design)
+            .expect("the first hold")
+    );
+    let refused = source.hold_item(MetadataRecord::Document, &design);
+    assert!(
+        matches!(&refused, Err(SourceError::Refused { message }) if message.contains("D-1")),
+        "{refused:?}"
+    );
+    source.release_item(MetadataRecord::Document, &design);
+    assert!(
+        source
+            .hold_item(MetadataRecord::Document, &design)
+            .expect("a hold once the first is let go")
+    );
+    source.release_item(MetadataRecord::Document, &design);
+
+    // Nothing but a document is held, and a document the source does not hold is not either.
+    let absent = NativeId::from("D-9");
+    assert!(
+        !source
+            .hold_item(MetadataRecord::Document, &absent)
+            .expect("no hold")
+    );
+    let task = NativeId::from("T-1");
+    assert!(
+        !source
+            .hold_item(MetadataRecord::Task, &task)
+            .expect("no hold")
+    );
+}

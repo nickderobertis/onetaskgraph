@@ -5,6 +5,7 @@ import importlib
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .approval_note import ApprovalNote as ApprovalNote
     from .attestation import Attestation as Attestation
     from .attestation_check import AttestationCheck as AttestationCheck
     from .attestation_state import AttestationState as AttestationState
@@ -30,6 +31,8 @@ if TYPE_CHECKING:
     from .delivered import Delivered as Delivered
     from .delivery_outcome import DeliveryOutcome as DeliveryOutcome
     from .document import Document as Document
+    from .document_approval import DocumentApproval as DocumentApproval
+    from .document_approval_request import DocumentApprovalRequest as DocumentApprovalRequest
     from .document_detail import DocumentDetail as DocumentDetail
     from .document_query import DocumentQuery as DocumentQuery
     from .effective_config import EffectiveConfig as EffectiveConfig
@@ -126,6 +129,7 @@ if TYPE_CHECKING:
 # private to this module rather than as a re-export. This list is what makes the
 # whole set public to one, here and through the package root's own `__all__`.
 __all__ = [
+    "ApprovalNote",
     "Attestation",
     "AttestationCheck",
     "AttestationState",
@@ -151,6 +155,8 @@ __all__ = [
     "Delivered",
     "DeliveryOutcome",
     "Document",
+    "DocumentApproval",
+    "DocumentApprovalRequest",
     "DocumentDetail",
     "DocumentQuery",
     "EffectiveConfig",
@@ -239,6 +245,7 @@ __all__ = [
 ]
 
 _MODULES: dict[str, tuple[str, str]] = {
+    "ApprovalNote": ("approval_note", "ApprovalNote"),
     "Attestation": ("attestation", "Attestation"),
     "AttestationCheck": ("attestation_check", "AttestationCheck"),
     "AttestationState": ("attestation_state", "AttestationState"),
@@ -264,6 +271,8 @@ _MODULES: dict[str, tuple[str, str]] = {
     "Delivered": ("delivered", "Delivered"),
     "DeliveryOutcome": ("delivery_outcome", "DeliveryOutcome"),
     "Document": ("document", "Document"),
+    "DocumentApproval": ("document_approval", "DocumentApproval"),
+    "DocumentApprovalRequest": ("document_approval_request", "DocumentApprovalRequest"),
     "DocumentDetail": ("document_detail", "DocumentDetail"),
     "DocumentQuery": ("document_query", "DocumentQuery"),
     "EffectiveConfig": ("effective_config", "EffectiveConfig"),
