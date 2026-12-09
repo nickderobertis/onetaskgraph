@@ -1104,6 +1104,12 @@ Nor is the repository a create would file its issue in: for a hosted source the 
 drives against a board hosted this way. A plugin written against this document implements
 nothing more.
 
+Nor is whether a project written with no target becomes a new project the source holds: for a
+hosted source the engine answers `TaskSource::creates_projects` by the trait's default — `true`
+exactly when the handshake declares `projects` `native` — so a routed task copy writes a
+counterpart or member project into a hosted plugin with native projects through `write_project`,
+as it always has. A plugin written against this document implements nothing more.
+
 Nor is what `task project-human` keeps between processes so a later one writes without reading
 first (`docs/task-projection.md`): for a hosted source the engine
 answers each by the trait's default — `TaskSource::placement_context` and

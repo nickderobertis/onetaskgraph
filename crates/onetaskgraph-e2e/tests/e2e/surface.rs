@@ -335,7 +335,20 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 76);
+    assert_eq!(bundle["version"], 77);
+    // Version 77: a Linear source states what a write needing a new project does.
+    let linear = &bundle["roots"]["LinearConfig"];
+    assert_eq!(
+        linear["properties"]["new_projects"]["anyOf"][0]["$ref"], "#/$defs/LinearNewProjects",
+        "{linear:#}"
+    );
+    let values: Vec<&serde_json::Value> = linear["$defs"]["LinearNewProjects"]["oneOf"]
+        .as_array()
+        .expect("LinearNewProjects is a oneOf")
+        .iter()
+        .map(|value| &value["const"])
+        .collect();
+    assert_eq!(values, ["reuse", "create"], "{linear:#}");
     // Version 76: a document approval's answer, its request and the note its record keeps.
     let approval = &bundle["roots"]["DocumentApproval"];
     assert_eq!(

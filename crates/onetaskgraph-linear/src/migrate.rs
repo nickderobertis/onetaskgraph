@@ -54,7 +54,7 @@ impl LinearSource {
                     "content",
                     MAX_PAGE_SIZE,
                     // The documents `query_documents` lists: the scope's own, or every one.
-                    self.project.as_ref().map_or_else(
+                    self.scope.as_ref().map_or_else(
                         || json!({}),
                         |scope| json!({"project": {"id": {"eq": scope.0}}}),
                     ),

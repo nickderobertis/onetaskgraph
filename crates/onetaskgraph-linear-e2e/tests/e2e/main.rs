@@ -46,6 +46,8 @@ mod public_copy_screen;
 mod quota;
 mod relations;
 mod request_gate;
+// A routed copy into a Linear source configured with `project`, by its `new_projects`.
+mod scoped_new_projects;
 mod store_cost;
 mod stored_digest;
 mod telemetry;

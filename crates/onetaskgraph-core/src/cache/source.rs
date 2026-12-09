@@ -1000,6 +1000,10 @@ impl TaskSource for CachedSource {
         self.inner.capabilities()
     }
 
+    fn creates_projects(&self) -> bool {
+        self.inner.creates_projects()
+    }
+
     fn order_versions(&self, a: &str, b: &str) -> Option<Ordering> {
         self.inner.order_versions(a, b)
     }

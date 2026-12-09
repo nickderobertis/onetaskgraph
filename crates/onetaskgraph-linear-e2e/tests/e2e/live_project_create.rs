@@ -842,11 +842,23 @@ fn drive(
         "each task once, under the project the first attempt made"
     );
     let crane = format!("{title} crane");
-    let issues = stamped(runtime, key, team_id, stamp)
-        .unwrap_or_else(|problem| panic!("{problem}"))
-        .into_iter()
-        .filter(|(kind, _, name)| *kind == "issue" && name.starts_with(&crane))
-        .count();
+    // Linear's title-filtered listing can lag the issues its project listing above already
+    // answers — one run read none of the two — so it is read until it lists them, as the
+    // trashed-project wait below is; a third issue still fails it at once.
+    let mut issues = 0;
+    for attempt in 0..READS {
+        issues = stamped(runtime, key, team_id, stamp)
+            .unwrap_or_else(|problem| panic!("{problem}"))
+            .into_iter()
+            .filter(|(kind, _, name)| *kind == "issue" && name.starts_with(&crane))
+            .count();
+        if issues >= 2 {
+            break;
+        }
+        if attempt + 1 < READS {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+    }
     assert_eq!(issues, 2, "each task is in the team once");
 
     // (d) A copy whose undo took back the project it created: the id its key derives is now one
@@ -895,12 +907,33 @@ fn drive(
     // Linear's listings can still answer a project for a moment after it is trashed — one run's
     // origin lookup did, and the re-copy then wrote to it and was refused `Entity is trashed` —
     // so the re-copy waits until Linear lists it no more, as a person copying again later would.
+    // The name-filtered listing is not the read that lookup sends: one run's stopped answering
+    // the trashed project while the scope's unfiltered `projects` listing still did, so the wait
+    // also asks the binary's own lookup by the plan's origin until it answers nothing there.
+    let undone_id = format!("dest:{}", undone[0]);
+    let by_origin = [
+        "--json",
+        "project",
+        "list",
+        "--source",
+        "dest",
+        "--origin",
+        source.as_str(),
+    ];
     let mut listed = true;
     for attempt in 0..READS {
-        listed = stamped(runtime, key, team_id, stamp)
+        let named = stamped(runtime, key, team_id, stamp)
             .unwrap_or_else(|problem| panic!("{problem}"))
             .iter()
             .any(|(_, id, _)| *id == undone[0]);
+        let found = third.command().args(by_origin).output().unwrap();
+        let found = succeeded(&by_origin, &found);
+        let looked_up = found["items"]
+            .as_array()
+            .expect("a page")
+            .iter()
+            .any(|item| item["id"] == undone_id.as_str());
+        listed = named || looked_up;
         if !listed {
             break;
         }

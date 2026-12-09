@@ -2586,11 +2586,24 @@ loads. `config show` reports its settings with the layer each came from and list
 a route it would follow — is refused, saying no layer declares its plugin; under `--json` every
 such refusal, `cache clear` naming it included, is the failure kind `incomplete-source`.
 
-A `linear` source's `project`, the id of one Linear project of the team, scopes the source to
-that project: every read and listing is narrowed to it, a task written with no project is
-placed in it, and a write to any project but that one is refused naming the scope. A status-only
-write — `task status set`, or `task update` naming a status alone — is one mutation to the item
-it names, wherever that item is filed, with no read before it.
+A `linear` source's `project`, the id of one Linear project of the team, is where a task or a
+document written with no project is placed. Its `new_projects` says what a write needing a new
+project does there — `reuse` or `create`, and absent `reuse` when `project` is set and `create`
+when it is not:
+
+- **`reuse`** scopes the source to `project`: every read and listing is narrowed to it, a write to
+  any project but that one — a new one included — is refused naming the scope, and a routed task
+  copy writes no project here, so a task it routes here with no counterpart project already here
+  is filed in `project`. A plan's own `project copy` into it is refused. `reuse` with no
+  `project` is refused when the configuration is read, naming both keys.
+- **`create`** creates new projects in the team: a routed task copy files under a counterpart
+  project it makes here, and a plan's `project copy` writes its project here. With `project`
+  set, a task written with no project still lands in it, a write naming another project of the
+  team is accepted, and reads span the team, so what the source created reads back through it.
+  With no `project` it is the team-wide source.
+
+A status-only write — `task status set`, or `task update` naming a status alone — is one
+mutation to the item it names, wherever that item is filed, with no read before it.
 
 ```yaml
 sources:
@@ -2599,6 +2612,7 @@ sources:
     config:
       team: ENG
       project: 986a467e-775a-4f8f-80dd-aca405063cf4   # optional
+      new_projects: reuse                              # optional: reuse | create
       status_mapping:
         backlog:     { task: Proposed,        project: Proposal }
         draft:       { task: Backlog,         project: Idea }
