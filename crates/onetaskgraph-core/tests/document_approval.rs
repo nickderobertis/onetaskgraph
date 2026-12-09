@@ -652,7 +652,14 @@ fn the_readme_states_the_request_the_key_and_every_refusal_as_they_are_declared(
         .filter_map(|line| line.split('`').next())
         .filter(|kind| *kind != "kind")
         .collect();
+    // Beside them, the one engine failure a hosted approval and a check share: the kind the
+    // engine's own failure mapping gives it.
+    let ambiguous = onetaskgraph_core::Failure::from(&EngineError::ApprovalAmbiguous {
+        id: "board:D-1".parse().expect("an id"),
+        kind: AttestationKind::new("design-approval").expect("a kind"),
+        comments: vec!["C-1".to_owned(), "C-2".to_owned()],
+    });
     let mut declared: BTreeSet<&str> = ApprovalError::KINDS.into_iter().collect();
-    declared.extend(["invalid-approval", "invalid-attestation"]);
+    declared.extend(["invalid-approval", "invalid-attestation", ambiguous.kind()]);
     assert_eq!(rows, declared);
 }

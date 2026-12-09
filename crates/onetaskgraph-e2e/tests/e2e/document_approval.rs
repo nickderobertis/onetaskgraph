@@ -1,6 +1,7 @@
 //! `document approval snapshot`, `record` and `undo`, driven through the binary against a
 //! folder of Markdown — which holds a write to the document it read — and against the loopback
-//! GitHub board and the loopback Linear workspace, which cannot and so refuse both writes.
+//! GitHub board and the loopback Linear workspace, which cannot, and so keep an approval as one
+//! comment on the document, never writing its body.
 //!
 //! A snapshot writes nothing. A record under the key a snapshot answered writes one attestation
 //! that checks `valid`, naming who approved and whom they approved for; under a key the content
@@ -21,6 +22,7 @@ use crate::fixtures::{
     GitHubBoardFields, LinearWorkspace, document, github_projects_with_board, linear_workspace,
 };
 use crate::machine::{bundle, validates};
+use onetaskgraph_core::attestation::approval_comment::ApprovalComment;
 
 const KIND: &str = "design-approval";
 const BAR: &str = "bar-1";
@@ -31,7 +33,8 @@ const OTHER_KIND: &str = "plan-review";
 /// configured under: an approval is recorded and undone there.
 const STORES: [&str; 1] = ["notes"];
 
-/// The hosted stores, whose backends take no precondition on a write: an approval is refused.
+/// The hosted stores, whose backends take no precondition on a write: an approval is one
+/// comment on the document.
 const HOSTS: [&str; 2] = ["board", "linear"];
 
 /// A write-policy check that passes every write and, while the file its first argument names
@@ -725,67 +728,377 @@ fn an_ordinary_document_write_waits_for_an_approval_holding_the_file() {
     assert_eq!(store.check(&id, OTHER_KIND, None)["record"], other);
 }
 
+/// The opening of the record every approval comment carries.
+const APPROVAL_BLOCK: &str = "```json onetaskgraph-approval";
+
+/// The noun `--label` puts on the visible line.
+const LABEL: &str = "Design";
+
+/// The actor the hosted journeys approve as, and the name its visible line shows.
+const ACTOR: &str = "user:ada";
+
+/// `document approval record --kind KIND --bar BAR --label LABEL`.
+fn labelled(bar: &str) -> Vec<&str> {
+    let mut verb = record(bar).to_vec();
+    verb.extend(["--label", LABEL]);
+    verb
+}
+
+impl Store {
+    /// Every comment on the hosted document `id` names in `store`, oldest first, as
+    /// `(comment id, body)`.
+    fn comments(&self, store: &str, id: &str) -> Vec<(String, String)> {
+        let native = id.split_once(':').expect("a qualified id").1;
+        let held = match store {
+            "board" => self
+                .board
+                .as_ref()
+                .expect("a hosted store")
+                .comments_on(native),
+            _ => self
+                .linear
+                .as_ref()
+                .expect("a hosted store")
+                .document_comments(native),
+        };
+        held.iter()
+            .map(|comment| {
+                (
+                    comment["id"].as_str().expect("a comment id").to_owned(),
+                    comment["body"].as_str().expect("a comment body").to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// The approval comments on `id` in `store` — every comment carrying a record — as
+    /// `(comment id, body)`.
+    fn approval_comments(&self, store: &str, id: &str) -> Vec<(String, String)> {
+        self.comments(store, id)
+            .into_iter()
+            .filter(|(_, body)| body.contains(APPROVAL_BLOCK))
+            .collect()
+    }
+
+    /// Put a comment saying `body` on `id` in `store`, written by `author` — or, for `None`, by
+    /// the account the source's own credential signs in as — answering its id.
+    fn comment_as(&self, store: &str, id: &str, body: &str, author: Option<&str>) -> String {
+        let native = id.split_once(':').expect("a qualified id").1;
+        match store {
+            "board" => self.board.as_ref().expect("a hosted store").add_comment_by(
+                native,
+                body,
+                author.unwrap_or(crate::fixtures::GITHUB_COMMENTER),
+            ),
+            _ => self
+                .linear
+                .as_ref()
+                .expect("a hosted store")
+                .add_document_comment_by(
+                    native,
+                    body,
+                    author.unwrap_or(crate::fixtures::LINEAR_VIEWER),
+                ),
+        }
+    }
+
+    /// What of the document no approval verb may move: its title, content and metadata.
+    fn authored(&self, id: &str) -> Value {
+        let shown = self.shown(id);
+        json!({"title": shown["title"], "content": shown["content"], "metadata": shown["metadata"]})
+    }
+}
+
+/// The lines of an approval comment that are not blank and sit outside its collapsed block —
+/// `<details>` on GitHub, a `+++` section on Linear.
+fn visible(body: &str) -> Vec<&str> {
+    let lines: Vec<&str> = body.lines().collect();
+    let open = lines
+        .iter()
+        .position(|line| *line == "<details>" || line.starts_with("+++ "))
+        .unwrap_or_else(|| panic!("an approval comment has a collapsed block: {body}"));
+    let close = lines
+        .iter()
+        .rposition(|line| *line == "</details>" || *line == "+++")
+        .unwrap_or_else(|| panic!("an approval comment's block is closed: {body}"));
+    lines[..open]
+        .iter()
+        .chain(&lines[close + 1..])
+        .copied()
+        .filter(|line| !line.trim().is_empty())
+        .collect()
+}
+
 #[test]
-fn a_hosted_document_refuses_a_record_and_an_undo_before_anything_is_written() {
+fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_body() {
     let store = Store::hosted();
     store.seed();
+    let line = regex::Regex::new(
+        r"^✅ Design approved by ada · [1-9][0-9]? [A-Z][a-z]{2} [0-9]{4}, [0-9]{2}:[0-9]{2} UTC$",
+    )
+    .expect("a pattern");
     for name in HOSTS {
         let id = store.design_in(name);
         let other = store.attest_other(&id);
-        // A snapshot still answers: it reads, and writes nothing.
-        let first = request(&store.snapshot(&id, BAR), "ada", None);
+        // A person's own note, which no verb may touch.
+        store.comment_as(name, &id, "Looks right to me.", None);
+        let authored = store.authored(&id);
 
-        // Since that snapshot a person has edited the document in the tracker and somebody
-        // else has approved it as it now reads — the two things a write made on an earlier
-        // read would silently write over.
-        store.edit_by_hand(name, &id);
-        store.json(&[
-            "document", "attest", &id, "--kind", KIND, "--by", "grace", "--bar", "bar-9",
-        ]);
-        let before = store.shown(&id);
-        let newer = store.check(&id, KIND, None)["record"].clone();
-        assert_eq!(newer["by"], "grace", "{name}: {newer}");
-        let current = request(&store.snapshot(&id, "bar-9"), "ada", None);
-        let wrote = store.watch_for_a_write(name);
-
-        // Under the key of what was first read and under the key of what it holds now, a
-        // record and an undo each fail, answer no approval and send the tracker no write.
-        for approved in [&first, &current] {
-            for verb in [
-                record(BAR).to_vec(),
-                record("bar-9").to_vec(),
-                UNDO.to_vec(),
-            ] {
-                let (kind, message) = store.refused(&verb, Some(&approved.to_string()));
-                assert_eq!(kind, "approval-unconditional", "{name}: {message}");
-                assert!(message.contains("next:"), "{name}: {message}");
-            }
+        // The first record leaves exactly one comment, and nothing of the document moves.
+        let first = json!({"board_copy": store.snapshot(&id, BAR)["board_copy"],
+            "key": store.snapshot(&id, BAR)["key"], "actor": ACTOR, "on_behalf_of": null});
+        let answered = answer(&store.exits(&labelled(BAR), Some(&first.to_string()), 0));
+        assert_eq!(answered["key"], first["key"], "{name}");
+        let held = store.approval_comments(name, &id);
+        let [(comment, body)] = held.as_slice() else {
+            panic!("{name}: one approval comment after the first record: {held:?}");
+        };
+        assert_eq!(store.comments(name, &id).len(), 2, "{name}");
+        let shown = visible(body);
+        assert_eq!(shown.len(), 1, "{name}: one visible line: {body}");
+        assert!(line.is_match(shown[0]), "{name}: {}", shown[0]);
+        assert!(!body.contains('@'), "{name}: nobody is mentioned: {body}");
+        let block = if name == "board" {
+            "<summary>Approval details</summary>"
+        } else {
+            "+++ Approval details"
+        };
+        assert!(body.contains(block), "{name}: {body}");
+        for field in [
+            "Approved content: `sha256:",
+            "Approved on: ",
+            "Recorded by: `user:ada`",
+            "Review bar: `bar-1`",
+        ] {
+            assert!(
+                body.contains(field),
+                "{name}: {field} is in the block: {body}"
+            );
         }
+        // The comment is what the store renders for the record it carries, in the
+        // destination's own collapsible form.
+        let read = ApprovalComment::read(body).expect("the comment carries its record");
+        let kind = if name == "board" {
+            "github-projects"
+        } else {
+            "linear"
+        };
+        assert_eq!(*body, read.body(kind), "{name}");
+        assert_eq!(
+            store.authored(&id),
+            authored,
+            "{name}: a record writes no body"
+        );
+
+        // It checks valid as any record does, and void against another bar.
+        let checked = store.check(&id, KIND, Some(BAR));
+        assert_eq!(checked["state"], "valid", "{name}: {checked}");
+        assert_eq!(checked["record"]["by"], ACTOR, "{name}: {checked}");
+        let other_bar = store.check(&id, KIND, Some("bar-9"));
+        assert_eq!(other_bar["state"], "void", "{name}: {other_bar}");
+        assert_eq!(other_bar["reason"], "bar-moved", "{name}: {other_bar}");
+
+        // A person edits the document: the approval is void, and the first key is stale —
+        // recording under it writes nothing and answers the current key.
+        store.edit_by_hand(name, &id);
+        let moved = store.check(&id, KIND, Some(BAR));
+        assert_eq!(moved["state"], "void", "{name}: {moved}");
+        assert_eq!(moved["reason"], "content-moved", "{name}: {moved}");
+        let authored = store.authored(&id);
+        let current = store.snapshot(&id, BAR);
+        let wrote = store.watch_for_a_write(name);
+        let stale = answer(&store.exits(&labelled(BAR), Some(&first.to_string()), 0));
+        assert_eq!(stale["key"], current["key"], "{name}");
+        assert_ne!(stale["key"], first["key"], "{name}");
         assert!(
             !wrote.load(std::sync::atomic::Ordering::SeqCst),
-            "{name}: a refused approval sent the tracker a write"
+            "{name}: a stale key wrote"
+        );
+        assert_eq!(store.approval_comments(name, &id), held, "{name}");
+
+        // Approved again: the same comment, edited to name the new content.
+        let again = request(&current, ACTOR, Some("grace"));
+        answer(&store.exits(&labelled(BAR), Some(&again.to_string()), 0));
+        let edited = store.approval_comments(name, &id);
+        let [(same, body)] = edited.as_slice() else {
+            panic!("{name}: still one approval comment: {edited:?}");
+        };
+        assert_eq!(
+            same, comment,
+            "{name}: re-approval edits the comment in place"
+        );
+        assert!(
+            visible(body)[0].starts_with("✅ Design approved by grace · "),
+            "{name}"
+        );
+        assert!(
+            body.contains("`user:ada` on behalf of `grace`"),
+            "{name}: {body}"
+        );
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+        assert_eq!(
+            store.authored(&id),
+            authored,
+            "{name}: a re-record writes no body"
         );
 
-        // The edit, the newer approval, the other kind's record and the caller's key stand.
-        let after = store.shown(&id);
-        assert_eq!(after, before, "{name}: nothing of the document moved");
+        // Undone: the comment is gone, the check answers absent; a second undo writes nothing.
+        assert_eq!(store.undo(&again)["key"], current["key"], "{name}");
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+        let wrote = store.watch_for_a_write(name);
+        assert_eq!(store.undo(&again)["key"], current["key"], "{name}");
         assert!(
-            after["content"]
-                .as_str()
-                .is_some_and(|content| content.contains("Added")),
-            "{name}: {after}"
+            !wrote.load(std::sync::atomic::Ordering::SeqCst),
+            "{name}: a second undo wrote"
         );
-        assert!(
-            after["metadata"].get("myapp.size").is_some(),
-            "{name}: {after}"
-        );
-        assert_eq!(store.check(&id, KIND, None)["record"], newer, "{name}");
+
+        // The person's note, the other kind's record and the document stand.
+        assert_eq!(store.comments(name, &id).len(), 1, "{name}");
         assert_eq!(
             store.check(&id, OTHER_KIND, None)["record"],
             other,
             "{name}"
         );
+        assert_eq!(
+            store.authored(&id),
+            authored,
+            "{name}: an undo writes no body"
+        );
     }
+}
+
+#[test]
+fn only_the_source_s_own_comments_count_and_two_of_them_are_ambiguous() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
+        let held = store.approval_comments(name, &id);
+        let [(_, body)] = held.as_slice() else {
+            panic!("{name}: one approval comment");
+        };
+        let body = body.clone();
+        store.undo(&approved);
+
+        // The very same block, written by somebody else, is text: nothing is approved, and a
+        // record writes its own comment beside it.
+        let foreign = store.comment_as(name, &id, &body, Some("someone-else"));
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+        store.record(&approved, BAR);
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+        assert_eq!(store.approval_comments(name, &id).len(), 2, "{name}");
+
+        // A second comment of the kind by the source's own account: which stands cannot be
+        // told, so a check and a record refuse, writing nothing.
+        store.comment_as(name, &id, &body, None);
+        let (kind, message) = store.refused(
+            &["document", "attestation", "check", &id, "--kind", KIND],
+            None,
+        );
+        assert_eq!(kind, "approval-ambiguous", "{name}: {message}");
+        assert!(message.contains("next:"), "{name}: {message}");
+        let wrote = store.watch_for_a_write(name);
+        let (kind, message) = store.refused(&record(BAR), Some(&approved.to_string()));
+        assert_eq!(kind, "approval-ambiguous", "{name}: {message}");
+        assert!(
+            !wrote.load(std::sync::atomic::Ordering::SeqCst),
+            "{name}: refused, it wrote"
+        );
+
+        // An undo removes both, and leaves the foreign comment as it was.
+        store.undo(&approved);
+        let left = store.approval_comments(name, &id);
+        assert_eq!(left, vec![(foreign, body)], "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+    }
+}
+
+#[test]
+fn an_approval_comment_past_the_first_page_is_read_edited_and_deleted() {
+    let store = Store::hosted();
+    store.seed();
+    let notes = |from: usize| (from..from + 120).map(|n| format!("Note {n}."));
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let native = id.split_once(':').expect("a qualified id").1;
+        // 120 comments before the approval and 120 after it, so it is past the first page of
+        // 100 whichever end the source lists from.
+        let seed = |bodies: Vec<String>| match name {
+            "board" => store
+                .board
+                .as_ref()
+                .expect("a hosted store")
+                .seed_comments(native, bodies),
+            _ => {
+                for body in bodies {
+                    store.comment_as(name, &id, &body, None);
+                }
+            }
+        };
+        seed(notes(0).collect());
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
+        seed(notes(120).collect());
+        let held = store.approval_comments(name, &id);
+        let [(comment, _)] = held.as_slice() else {
+            panic!("{name}: one approval comment");
+        };
+        let comment = comment.clone();
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+
+        store.edit_by_hand(name, &id);
+        let again = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&again, BAR);
+        let held = store.approval_comments(name, &id);
+        assert_eq!(held.len(), 1, "{name}: no second comment: {held:?}");
+        assert_eq!(
+            held[0].0, comment,
+            "{name}: the far comment was edited in place"
+        );
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+
+        store.undo(&again);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.comments(name, &id).len(), 240, "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+    }
+}
+
+#[test]
+fn a_label_that_is_not_one_is_refused_before_any_source_is_read() {
+    let store = Store::hosted();
+    store.seed();
+    let id = store.design_in("board");
+    let approved = request(&store.snapshot(&id, BAR), ACTOR, None).to_string();
+    let wrote = store.watch_for_a_write("board");
+    for bad in ["", "   ", "Design\nApproved"] {
+        let mut verb = record(BAR).to_vec();
+        verb.extend(["--label", bad]);
+        let (kind, message) = store.refused(&verb, Some(&approved));
+        assert_eq!(kind, "invalid-attestation", "{bad:?}: {message}");
+        assert!(message.contains("--label"), "{bad:?}: {message}");
+    }
+    assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(store.approval_comments("board", &id).is_empty());
 }
 
 #[test]
@@ -1174,6 +1487,34 @@ fn the_readme_s_approval_examples_are_what_the_binary_answers_reads_and_records(
         section.contains(&format!("| `{kind}` |")),
         "the README's table has no row for {kind}"
     );
+}
+
+#[test]
+fn the_readme_s_approval_comment_is_what_the_store_renders_for_its_record() {
+    // The comment the README prints, read for the record it carries and rendered again by the
+    // store's own code: the two are one text, so neither can change without the other.
+    let section = readme_section();
+    let open = "````markdown\n";
+    let start = section
+        .find(open)
+        .expect("the README prints an approval comment")
+        + open.len();
+    let end = section[start..].find("\n````").expect("a closed example");
+    let example = format!("{}\n", &section[start..start + end]);
+    let record = ApprovalComment::read(&example).expect("the example carries a record");
+    assert_eq!(record.authored(), example);
+    assert_eq!(record.body("github-projects"), example);
+    assert!(
+        record.body("linear").contains("+++ Approval details"),
+        "Linear's form is its collapsible section"
+    );
+    for rule in [
+        "never written",
+        "approval-ambiguous",
+        "account the source's credential signs in as",
+    ] {
+        assert!(section.contains(rule), "the README states {rule:?}");
+    }
 }
 
 #[test]

@@ -997,7 +997,7 @@ pub mod graphql {
     /// what a comment is created on — and each comment's author by id, so a reader can tell
     /// the comments this source's own key wrote. Linear's `Document.comments` takes `first` and
     /// `after` as every other connection does.
-    pub const DOCUMENT_COMMENTS: &str = "query($id:String!,$first:Int!,$after:String){ document(id:$id){ id documentContentId comments(first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} } }";
+    pub const DOCUMENT_COMMENTS: &str = "query($id:String!,$first:Int,$after:String){ document(id:$id){ id documentContentId comments(first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} } }";
     /// Place one comment: which document content record it is on, if any.
     pub const DOCUMENT_COMMENT: &str =
         "query($id:String){ comment(id:$id){ id body archivedAt documentContentId } }";

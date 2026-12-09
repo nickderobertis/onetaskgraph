@@ -45,10 +45,13 @@
 //! - **An `in-memory` source** compares the document with the one read and writes it as one
 //!   step under its own lock, refusing with nothing written when it is another.
 //! - **A GitHub board and Linear** take no precondition on a write and keep a document's
-//!   metadata in its body, so a write made on any earlier read sends that read's body and
-//!   writes over a change made since. Both are refused as [`ApprovalError::Unconditional`]
-//!   before anything is written. That is one value in the engine.
-//! - **Any other source** is refused the same way.
+//!   metadata in its body, so a write into the body made on any earlier read would send that
+//!   read's body and write over a change made since. Their approval is therefore never written
+//!   into the document: it is one comment on it per kind, which `record` adds and then edits in
+//!   place and `undo` deletes, and `document attestation check` reads —
+//!   [`super::approval_comment`] states the comment, and which comments a reader trusts.
+//! - **Any other source**, a plugin spoken to over stdio among them, keeps no document comments
+//!   and is refused as [`ApprovalError::Unconditional`] before anything is written.
 //!
 //! A document that moved after the deciding read — an edit, or another approval — is refused
 //! as [`ApprovalError::Moved`] with nothing written. A record whose content digest is not the
