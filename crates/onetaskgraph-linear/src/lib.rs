@@ -6675,6 +6675,15 @@ impl LinearSource {
             .send(graphql::DOCUMENT_COMMENT, json!({"id":comment.0}))
             .await?;
         let on = optional(&data, "comment", |held| {
+            let answered = backend_id(held, "id")?;
+            if answered != comment.0 {
+                return Err(SourceError::Malformed {
+                    message: format!(
+                        "Linear answered the lookup of comment {} with comment {answered}",
+                        comment.0
+                    ),
+                });
+            }
             Ok(match held.get("documentContentId") {
                 Some(Value::String(on)) => Some(on.clone()),
                 _ => None,

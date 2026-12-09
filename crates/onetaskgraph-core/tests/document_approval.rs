@@ -20,10 +20,10 @@ use onetaskgraph_core::attestation::approval::{
 use onetaskgraph_core::attestation::{AttestationKind, AttestationLabel, AttestationState};
 use onetaskgraph_core::{ConfiguredSource, Engine, EngineError, GlobalId, ResolvedSource};
 use onetaskgraph_plugin_api::{
-    Capabilities, DependencyEdge, Direction, Document, DocumentQuery, Health, ItemWrite, Label,
-    MetadataKey, MetadataRecord, NativeId, Page, PageRequest, Project, ProjectQuery,
-    SecretResolver, SourceError, SourceName, SourcePlugin, Task, TaskQuery, TaskSource,
-    WriteSupport,
+    Capabilities, Comment, CommentBody, DependencyEdge, Direction, Document, DocumentComment,
+    DocumentQuery, Health, ItemWrite, Label, MetadataKey, MetadataRecord, NativeId, Page,
+    PageRequest, Project, ProjectQuery, SecretResolver, SourceError, SourceName, SourcePlugin,
+    Task, TaskQuery, TaskSource, WriteSupport, WrittenBy,
 };
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -52,6 +52,12 @@ enum Race {
     /// The write is made, and the store answers it holding content other than what it was
     /// given: a store that rewrites what it stores.
     AnsweredWithOtherContent,
+    /// A comment write is made, and answered with a record naming another bar.
+    CommentAnsweredWithAnotherRecord,
+    /// A comment write is made, and answered as written by somebody other than this source.
+    CommentAnsweredAsSomebodyElse,
+    /// A comment edit is made, and answered with another comment.
+    CommentAnsweredAsAnotherComment,
 }
 
 /// What a [`Racing`] source offers a write that must be conditional.
@@ -63,6 +69,8 @@ enum Backend {
     Hosted,
     /// No hold, and not a backend whose race is accepted.
     Bare,
+    /// No hold, under a hosted tracker's plugin name, keeping comments on its documents.
+    Commenting,
 }
 
 /// An `in-memory` source another writer races, offering what [`Backend`] says.
@@ -70,6 +78,38 @@ struct Racing {
     inner: Arc<dyn TaskSource>,
     race: Arc<Mutex<Race>>,
     backend: Backend,
+    /// The comments on the design document, oldest first, when the backend keeps them.
+    comments: Mutex<Vec<Comment>>,
+}
+
+impl Racing {
+    /// `comment` as this source answers a write of it, as the armed race has it answered.
+    fn answered(&self, comment: Comment) -> DocumentComment {
+        let race = std::mem::replace(&mut *self.race.lock().expect("the race"), Race::None);
+        let mut answered = DocumentComment {
+            comment,
+            written_by: WrittenBy::ThisSource,
+        };
+        match race {
+            Race::CommentAnsweredWithAnotherRecord => {
+                answered.comment.body = answered
+                    .comment
+                    .body
+                    .replace("\"bar\":\"bar-1\"", "\"bar\":\"bar-9\"");
+            }
+            Race::CommentAnsweredAsSomebodyElse => answered.written_by = WrittenBy::Another,
+            Race::CommentAnsweredAsAnotherComment => {
+                answered.comment.id = NativeId("C-other".to_owned());
+            }
+            Race::None
+            | Race::EditAfterTheNextRead
+            | Race::EditBeforeTheWrite
+            | Race::ApprovalBeforeTheWrite
+            | Race::AnsweredAsItWas
+            | Race::AnsweredWithOtherContent => {}
+        }
+        answered
+    }
 }
 
 /// Rewrite the body of the document `id`, as a person editing it would: another writer, in a
@@ -123,12 +163,13 @@ impl TaskSource for Racing {
             Backend::Holding => self.inner.kind(),
             Backend::Hosted => "linear",
             Backend::Bare => "elsewhere",
+            Backend::Commenting => "github-projects",
         }
     }
     fn hold_item(&self, record: MetadataRecord, id: &NativeId) -> Result<bool, SourceError> {
         match self.backend {
             Backend::Holding => self.inner.hold_item(record, id),
-            Backend::Hosted | Backend::Bare => Ok(false),
+            Backend::Hosted | Backend::Bare | Backend::Commenting => Ok(false),
         }
     }
     fn release_item(&self, record: MetadataRecord, id: &NativeId) {
@@ -209,6 +250,73 @@ impl TaskSource for Racing {
     async fn write_document(&self, write: &ItemWrite<Document>) -> Result<NativeId, SourceError> {
         self.inner.write_document(write).await
     }
+    fn keeps_document_comments(&self) -> bool {
+        self.backend == Backend::Commenting
+    }
+    async fn document_comments(
+        &self,
+        _document: &NativeId,
+        _page: &PageRequest,
+    ) -> Result<Option<Page<DocumentComment>>, SourceError> {
+        let items = self
+            .comments
+            .lock()
+            .expect("the comments")
+            .iter()
+            .map(|comment| DocumentComment {
+                comment: comment.clone(),
+                written_by: WrittenBy::ThisSource,
+            })
+            .collect();
+        Ok(Some(Page { items, next: None }))
+    }
+    async fn add_document_comment(
+        &self,
+        _document: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<DocumentComment>, SourceError> {
+        let comment = {
+            let mut comments = self.comments.lock().expect("the comments");
+            let comment = Comment {
+                origin: None,
+                id: NativeId(format!("C-{}", comments.len() + 1)),
+                author: Some("this-source".to_owned()),
+                created_at: None,
+                updated_at: None,
+                body: body.as_str().to_owned(),
+                url: None,
+            };
+            comments.push(comment.clone());
+            comment
+        };
+        Ok(Some(self.answered(comment)))
+    }
+    async fn edit_document_comment(
+        &self,
+        _document: &NativeId,
+        comment: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<DocumentComment>, SourceError> {
+        let edited = {
+            let mut comments = self.comments.lock().expect("the comments");
+            let Some(held) = comments.iter_mut().find(|held| held.id == *comment) else {
+                return Ok(None);
+            };
+            held.body = body.as_str().to_owned();
+            held.clone()
+        };
+        Ok(Some(self.answered(edited)))
+    }
+    async fn delete_document_comment(
+        &self,
+        _document: &NativeId,
+        comment: &NativeId,
+    ) -> Result<Option<NativeId>, SourceError> {
+        let mut comments = self.comments.lock().expect("the comments");
+        let before = comments.len();
+        comments.retain(|held| held.id != *comment);
+        Ok((comments.len() < before).then(|| comment.clone()))
+    }
     async fn set_document_metadata(
         &self,
         id: &NativeId,
@@ -229,7 +337,11 @@ impl TaskSource for Racing {
                 edit(Arc::clone(&self.inner), id.clone()).await?;
                 return self.inner.get_document(id).await;
             }
-            Race::None | Race::EditAfterTheNextRead => {}
+            Race::None
+            | Race::EditAfterTheNextRead
+            | Race::CommentAnsweredWithAnotherRecord
+            | Race::CommentAnsweredAsSomebodyElse
+            | Race::CommentAnsweredAsAnotherComment => {}
         }
         self.inner.set_document_metadata(id, key, value).await
     }
@@ -271,6 +383,7 @@ fn engine_on(backend: Backend, version: Option<&str>) -> (Engine, Arc<Mutex<Race
         inner: Arc::from(inner),
         race: Arc::clone(&race),
         backend,
+        comments: Mutex::new(Vec::new()),
     };
     let source = ConfiguredSource::Ready(ResolvedSource::adopt(name.clone(), Box::new(source)));
     (Engine::new(vec![source], vec![name]), race)
@@ -562,6 +675,50 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
         "{undone:?}"
     );
     assert_eq!(kind_of(&undone), "approval-unconfirmed");
+}
+
+#[tokio::test]
+async fn a_comment_write_answered_otherwise_than_it_was_written_is_never_confirmed() {
+    // A source keeping its documents' comments answers a write of the approval's comment with
+    // what it holds; an answer that is not the record sent, as this source's own, on the
+    // comment edited, confirms nothing — whatever landed.
+    let (engine, race) = engine_on(Backend::Commenting, Some("v1"));
+    let request = request(&engine, None).await;
+    for answer in [
+        Race::CommentAnsweredWithAnotherRecord,
+        Race::CommentAnsweredAsSomebodyElse,
+        Race::CommentAnsweredAsAnotherComment,
+    ] {
+        arm(&race, answer);
+        let recorded = engine
+            .record_document_approval(&request, &kind(), &bar("bar-1"))
+            .await;
+        assert!(
+            matches!(
+                recorded,
+                Err(ApprovalError::Unconfirmed {
+                    what: ApprovalWrite::Recorded,
+                    ..
+                })
+            ),
+            "{recorded:?}"
+        );
+        // The comment did land, and is the one approval the document holds.
+        assert_eq!(state(&engine).await, AttestationState::Valid);
+    }
+    // Answered as written, the same record is confirmed, and an undo takes it away again.
+    let recorded = engine
+        .record_document_approval(&request, &kind(), &bar("bar-1"))
+        .await;
+    assert!(
+        matches!(recorded, Ok(ApprovalRecorded::Recorded(_))),
+        "{recorded:?}"
+    );
+    engine
+        .undo_document_approval(&request, &kind())
+        .await
+        .expect("the undo");
+    assert_eq!(state(&engine).await, AttestationState::Absent);
 }
 
 #[tokio::test]

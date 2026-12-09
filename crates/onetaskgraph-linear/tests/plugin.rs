@@ -8378,6 +8378,27 @@ async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_
         "a comment on another document is never written"
     );
 
+    // A lookup answered about another comment on this document does not place the one asked
+    // about here: it is malformed, and nothing is written.
+    let mut misplaced = listed();
+    misplaced.push(
+        serde_json::json!({"comment":{"id":"c2","body":"x","archivedAt":null,
+        "documentContentId":"dc1"}}),
+    );
+    let (endpoint, wire) = response_server(misplaced);
+    let deleted = source(&endpoint)
+        .delete_document_comment(&"d1".into(), &"c1".into())
+        .await;
+    assert!(
+        matches!(deleted, Err(SourceError::Malformed { .. })),
+        "{deleted:?}"
+    );
+    assert!(
+        wire.try_iter()
+            .all(|request| !sent_document(&request).contains("mutation")),
+        "nothing is deleted on another comment's word"
+    );
+
     // An edit answered with another comment is malformed, never read as the one edited.
     let mut answered = listed();
     answered.push(
