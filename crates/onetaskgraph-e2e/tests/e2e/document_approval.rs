@@ -76,6 +76,12 @@ struct Store {
 impl Store {
     /// The folder, the board and the workspace, nothing screened.
     fn hosted() -> Self {
+        Self::hosted_with(false, None)
+    }
+
+    /// [`Self::hosted`], each hosted source keeping its local cache when `cached` says so and,
+    /// given a `check`, every source declared public and each write admitted by it.
+    fn hosted_with(cached: bool, check: Option<&str>) -> Self {
         let sandbox = Sandbox::new();
         let notes = sandbox.subdirectory("notes");
         let (board, fields) = github_projects_with_board(&sandbox);
@@ -86,11 +92,26 @@ impl Store {
         );
         sandbox
             .secrets_file("GITHUB_PROJECTS_FIXTURE_TOKEN=test-token\nLINEAR_API_KEY=fixture-key\n");
-        sandbox.project_document(&document(&json!({
+        let cache = sandbox.subdirectory("cache");
+        let mut sources = json!({
             "notes": {"plugin": "local-md", "config": {"root": notes}},
-            "board": {"plugin": "github-projects", "config": board},
-            "linear": {"plugin": "linear", "config": linear},
-        })));
+            "board": {"plugin": "github-projects", "config": board,
+                      "cache": {"enabled": cached, "dir": cache.join("board")}},
+            "linear": {"plugin": "linear", "config": linear,
+                       "cache": {"enabled": cached, "dir": cache.join("linear")}},
+        });
+        let configured = match check {
+            None => document(&sources),
+            Some(check) => {
+                for source in ["notes", "board", "linear"] {
+                    sources[source]["visibility"] = json!("public");
+                }
+                json!({"sources": sources,
+                       "write_policy": {"check_command": [interpreter(), "-c", check]}})
+                .to_string()
+            }
+        };
+        sandbox.project_document(&configured);
         Self {
             sandbox,
             notes,
@@ -1164,6 +1185,207 @@ fn an_approval_comment_answers_a_check_before_a_record_of_the_kind_in_the_body()
             "{name}: the body's record answers again"
         );
         assert_eq!(store.authored(&id), authored, "{name}");
+    }
+}
+
+/// A check passing every write but one naming `Forbidden`, which it refuses by its text.
+const FORBIDDEN_REFUSED: &str = "import json, sys\n\
+    if 'Forbidden' in sys.stdin.read():\n\
+    \x20   print(json.dumps({'verdict': 'refuse', 'surface': 'text'}))\n\
+    \x20   sys.exit(1)\n\
+    print(json.dumps({'verdict': 'pass'}))\n";
+
+#[test]
+fn a_hosted_approval_comment_is_put_to_the_write_policy_before_it_is_written() {
+    let store = Store::hosted_with(false, Some(FORBIDDEN_REFUSED));
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        let wrote = store.watch_for_a_write(name);
+        let mut verb = record(BAR).to_vec();
+        verb.extend(["--label", "Forbidden design"]);
+        let (kind, message) = store.refused(&verb, Some(&approved.to_string()));
+        assert_eq!(kind, "boundary-refused", "{name}: {message}");
+        assert!(
+            !wrote.load(std::sync::atomic::Ordering::SeqCst),
+            "{name}: a refused comment was written"
+        );
+        assert!(store.comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+
+        // A label the check passes is written as one comment.
+        store.exits(&labelled(BAR), Some(&approved.to_string()), 0);
+        assert_eq!(store.approval_comments(name, &id).len(), 1, "{name}");
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_hosted_approval_with_the_cache_on_reads_and_writes_its_comment_at_the_source() {
+    let store = Store::hosted_with(true, None);
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        // The source really keeps its cache: a read of the document leaves entries in it.
+        store.shown(&id);
+        let kept = store.sandbox.subdirectory("cache").join(name);
+        let entries = std::fs::read_dir(&kept).map_or(0, Iterator::count);
+        assert!(entries > 0, "{name}: nothing cached in {}", kept.display());
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
+        let held = store.approval_comments(name, &id);
+        assert_eq!(held.len(), 1, "{name}");
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+
+        // A comment the source's own account adds meanwhile is seen at once: nothing of the
+        // comments is served from the cache.
+        store.comment_as(name, &id, &held[0].1, None);
+        let (kind, message) = store.refused(
+            &["document", "attestation", "check", &id, "--kind", KIND],
+            None,
+        );
+        assert_eq!(kind, "approval-ambiguous", "{name}: {message}");
+        store.undo(&approved);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+
+        store.edit_by_hand(name, &id);
+        let again = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&again, BAR);
+        assert_eq!(store.approval_comments(name, &id).len(), 1, "{name}");
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+    }
+}
+
+/// Whether a request sent to a hosted store is the mutation that adds a comment.
+fn adds_a_comment(sent: &str, _: &Value) -> bool {
+    sent.contains("addComment") || sent.contains("commentCreate")
+}
+
+/// Whether a request sent to a hosted store is the mutation that deletes a comment.
+fn deletes_a_comment(sent: &str, _: &Value) -> bool {
+    sent.contains("deleteIssueComment") || sent.contains("commentDelete")
+}
+
+#[test]
+fn a_document_edited_while_its_approval_comment_is_written_is_not_answered_approved() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        let edited = id.clone();
+        match store.editor(name) {
+            Editor::Board(board) => board.after_request(adds_a_comment, 0, move |board| {
+                edit(&Editor::Board(board.clone()), &edited);
+            }),
+            Editor::Linear(linear) => linear.after_request(adds_a_comment, 0, move |linear| {
+                edit(&Editor::Linear(linear.clone()), &edited);
+            }),
+            Editor::Folder(_) => unreachable!("a hosted store"),
+        }
+        let (kind, message) = store.refused(&record(BAR), Some(&approved.to_string()));
+        assert_eq!(kind, "approval-overtaken", "{name}: {message}");
+        let content = store.shown(&id)["content"].clone();
+        assert!(
+            content
+                .as_str()
+                .is_some_and(|text| text.contains("by hand")),
+            "{name}: the edit stands: {content}"
+        );
+        let moved = store.check(&id, KIND, Some(BAR));
+        assert_eq!(moved["state"], "void", "{name}: {moved}");
+        assert_eq!(moved["reason"], "content-moved", "{name}: {moved}");
+        store.undo(&approved);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn an_undo_that_leaves_an_approval_comment_behind_says_so_and_is_finished_by_repeating_it() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
+        let body = store.approval_comments(name, &id)[0].1.clone();
+        // The source's own account puts the approval back as the delete lands.
+        let native = id.split_once(':').expect("a qualified id").1.to_owned();
+        match name {
+            "board" => store.board.as_ref().expect("a hosted store").after_request(
+                deletes_a_comment,
+                0,
+                move |board| {
+                    board.add_comment_by(&native, &body, crate::fixtures::GITHUB_COMMENTER);
+                },
+            ),
+            _ => store
+                .linear
+                .as_ref()
+                .expect("a hosted store")
+                .after_request(deletes_a_comment, 0, move |linear| {
+                    linear.add_document_comment_by(&native, &body, crate::fixtures::LINEAR_VIEWER);
+                }),
+        }
+        let (kind, message) = store.refused(&UNDO, Some(&approved.to_string()));
+        assert_eq!(kind, "approval-unconfirmed", "{name}: {message}");
+        assert_eq!(store.approval_comments(name, &id).len(), 1, "{name}");
+
+        store.undo(&approved);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+    }
+}
+
+#[test]
+fn an_approval_comment_naming_another_document_is_not_this_one_s_approval() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
+        let body = store.approval_comments(name, &id)[0].1.clone();
+        store.undo(&approved);
+
+        // The source's own account, carrying a record of the same kind for another document.
+        let elsewhere = body.replace(
+            &format!("\"board_copy\":\"{id}\""),
+            &format!("\"board_copy\":\"{name}:ELSEWHERE-1\""),
+        );
+        assert_ne!(elsewhere, body, "{name}: the record names its document");
+        store.comment_as(name, &id, &elsewhere, None);
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+
+        // A record of its own is written beside it, and stands alone.
+        store.record(&approved, BAR);
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+        store.undo(&approved);
+        let left = store.approval_comments(name, &id);
+        assert_eq!(
+            left.len(),
+            1,
+            "{name}: the other document's record stays: {left:?}"
+        );
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
     }
 }
 
