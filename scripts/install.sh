@@ -69,12 +69,6 @@ case "$(uname -s):$(uname -m)" in
   *) die 69 "no prebuilt binary for $(uname -s) $(uname -m)";;
 esac
 
-if [ "$ext" = zip ]; then
-  zip_tar=$(zip_bsdtar) || zip_tar=
-  if [ -z "$zip_tar" ] && ! { command -v unzip >/dev/null 2>&1 && command -v zipinfo >/dev/null 2>&1; }; then
-    die 69 "no tool to read a .zip archive is installed: install bsdtar (Windows ships it as %SystemRoot%\\System32\\tar.exe), or both unzip and zipinfo"
-  fi
-fi
 name="onetaskgraph-${version}-${target}.${ext}"
 archive_url="${release_base%/}/${version}/${name}"
 checksum_url="${checksum_base%/}/${version}/${name}.sha256"
@@ -99,6 +93,10 @@ case "$ext" in
     links=$(printf '%s\n' "$metadata" | awk '$1 ~ /^[lh]/ { print }')
     ;;
   zip)
+    zip_tar=$(zip_bsdtar) || zip_tar=
+    if [ -z "$zip_tar" ] && ! { command -v unzip >/dev/null 2>&1 && command -v zipinfo >/dev/null 2>&1; }; then
+      die 69 "no tool to read a .zip archive is installed: install bsdtar (Windows ships it as %SystemRoot%\\System32\\tar.exe), or both unzip and zipinfo"
+    fi
     if [ -n "$zip_tar" ]; then
       members=$("$zip_tar" -tf "$tmp/$name") || die 65 "archive is unreadable: $name"
       metadata=$("$zip_tar" -tvf "$tmp/$name") || die 65 "archive metadata is unreadable: $name"

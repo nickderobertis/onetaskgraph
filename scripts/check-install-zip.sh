@@ -2,6 +2,8 @@
 # Drives scripts/install.sh's .zip path with each reader it accepts — bsdtar (on Windows,
 # System32\tar.exe), else unzip and zipinfo — and with neither, each on a PATH holding only the
 # tools the installer needs. Off Windows a stand-in `uname` makes the host read as Windows.
+# System32\tar.exe is hidden by leaving `cygpath` off PATH, the installer's only way to locate
+# it: Git Bash hands SYSTEMROOT to every child however it is unset, so the variable cannot hide it.
 # Linux runners ship no bsdtar, so there its reader runs only where one is installed; macOS and
 # Windows always ship one and fail without it.
 set -euo pipefail
@@ -61,11 +63,13 @@ publish() {
 }
 
 # A PATH of the tools the installer runs, and nothing else; readers are added per case.
+# `$2` = system32 adds `cygpath`, which lets the installer find System32\tar.exe on Windows.
 wrap() { printf '#!/bin/sh\nexec "%s" "$@"\n' "$2" > "$1"; chmod +x "$1"; }
 make_path() {
-  local dir=$1 tool
+  local dir=$1 tool tools=(awk cp grep install mkdir mktemp rm sed tr sha256sum shasum)
+  [[ ${2:-} == system32 ]] && tools+=(cygpath)
   mkdir -p "$dir"
-  for tool in awk cp grep install mkdir mktemp rm sed tr sha256sum shasum cygpath; do
+  for tool in "${tools[@]}"; do
     command -v "$tool" >/dev/null && wrap "$dir/$tool" "$(command -v "$tool")"
   done
   if $windows; then wrap "$dir/uname" "$(command -v uname)"
@@ -76,19 +80,16 @@ unzip_tool=$(command -v unzip || true)
 zipinfo_tool=$(command -v zipinfo || true)
 bsdtar_tool=$(command -v bsdtar || true)
 
-# Run the installer on PATH `$1`; `$2` = keep to leave the Windows root visible, else hidden so
-# System32\tar.exe cannot be found. Sets `status`; stderr lands in $tmp/error.
+# Run the installer on PATH `$1`. Sets `status`; stderr lands in $tmp/error.
 install_with() {
-  local hide=(-u SYSTEMROOT -u SystemRoot -u WINDIR -u windir)
-  [[ $2 == keep ]] && hide=()
   rm -rf "${tmp:?}/bin"
-  if env ${hide[@]+"${hide[@]}"} PATH="$1" ONETASKGRAPH_VERSION="$tag" ONETASKGRAPH_RELEASE_BASE_URL="file://$tmp/releases" \
+  if env PATH="$1" ONETASKGRAPH_VERSION="$tag" ONETASKGRAPH_RELEASE_BASE_URL="file://$tmp/releases" \
     ONETASKGRAPH_CHECKSUM_BASE_URL="file://$tmp/canonical" ONETASKGRAPH_INSTALL_DIR="$tmp/bin" \
     "$root/scripts/install.sh" >"$tmp/output" 2>"$tmp/error"; then status=0; else status=$?; fi
 }
 expect_refusal() {
-  local reader=$1 path=$2 windows_root=$3 code=$4 message=$5 case_name=$6
-  install_with "$path" "$windows_root"
+  local reader=$1 path=$2 code=$3 message=$4 case_name=$5
+  install_with "$path"
   [[ $status -eq $code ]] || { cat "$tmp/error" >&2; fail "with $reader, $case_name exited $status, expected $code" "inspect the zip branch of scripts/install.sh"; }
   grep -qF "$message" "$tmp/error" || { cat "$tmp/error" >&2; fail "with $reader, $case_name did not say '$message'" "inspect the zip branch of scripts/install.sh"; }
   [[ ! -e "$tmp/bin/onetaskgraph.exe" ]] || fail "with $reader, $case_name still installed a binary" "refuse before installing"
@@ -102,41 +103,40 @@ failing_on() {
   chmod +x "$to/$tool"
 }
 drive() {
-  local reader=$1 path=$2 windows_root=$3
+  local reader=$1 path=$2
   publish valid.zip
-  install_with "$path" "$windows_root"
+  install_with "$path"
   [[ $status -eq 0 ]] || { cat "$tmp/error" >&2; fail "with $reader, a valid release .zip did not install (exit $status)" "inspect the zip branch of scripts/install.sh"; }
   cmp -s "$tmp/onetaskgraph.exe" "$tmp/bin/onetaskgraph.exe" || fail "with $reader, the installed binary is not the archived one" "inspect extraction"
   say "ok: $reader installs a valid release .zip"
   publish garbage.zip
-  expect_refusal "$reader" "$path" "$windows_root" 65 "archive is unreadable" "a file that is not an archive"
+  expect_refusal "$reader" "$path" 65 "archive is unreadable" "a file that is not an archive"
   publish valid.zip "$(printf '%064d first\n%064d second' 0 1)"
-  expect_refusal "$reader" "$path" "$windows_root" 65 "exactly one SHA-256 record" "a checksum file with two records"
+  expect_refusal "$reader" "$path" 65 "exactly one SHA-256 record" "a checksum file with two records"
   publish valid.zip "$(printf '%064d  %s' 0 "$name")"
-  expect_refusal "$reader" "$path" "$windows_root" 65 "checksum mismatch" "a checksum mismatch"
+  expect_refusal "$reader" "$path" 65 "checksum mismatch" "a checksum mismatch"
   publish unsafe.zip
-  expect_refusal "$reader" "$path" "$windows_root" 65 "unsafe member path" "a member path leaving the archive"
+  expect_refusal "$reader" "$path" 65 "unsafe member path" "a member path leaving the archive"
   publish link.zip
-  expect_refusal "$reader" "$path" "$windows_root" 65 "archive contains a link entry" "a link entry"
+  expect_refusal "$reader" "$path" 65 "archive contains a link entry" "a link entry"
   publish not-regular.zip
-  expect_refusal "$reader" "$path" "$windows_root" 65 "archive binary is not a regular file" "a binary that is a directory"
+  expect_refusal "$reader" "$path" 65 "archive binary is not a regular file" "a binary that is a directory"
 }
 
 # The reader `$2` (one of bsdtar, unzip) on PATH `$3`, made to fail reading metadata and extracting.
 drive_failures() {
-  local reader=$1 kind=$2 path=$3 real=$4 metadata_tool metadata_flag extract_tool extract_flag windows_root
-  # A `bsdtar` on PATH comes before System32's, which a native tar.exe needs SYSTEMROOT to run.
+  local reader=$1 kind=$2 path=$3 real=$4 metadata_tool metadata_flag extract_tool extract_flag
   case $kind in
-    bsdtar) metadata_tool=bsdtar metadata_flag=-tvf extract_tool=bsdtar extract_flag=-xf windows_root=keep;;
-    unzip) metadata_tool=zipinfo metadata_flag=-l extract_tool=unzip extract_flag=-q windows_root=hide;;
+    bsdtar) metadata_tool=bsdtar metadata_flag=-tvf extract_tool=bsdtar extract_flag=-xf;;
+    unzip) metadata_tool=zipinfo metadata_flag=-l extract_tool=unzip extract_flag=-q;;
   esac
   [[ $kind == unzip ]] && real=$zipinfo_tool
   failing_on "$real" "$path" "$path-no-metadata" "$metadata_tool" "$metadata_flag"
   [[ $kind == unzip ]] && real=$unzip_tool
   failing_on "$real" "$path" "$path-no-extract" "$extract_tool" "$extract_flag"
   publish valid.zip
-  expect_refusal "$reader" "$path-no-metadata" "$windows_root" 65 "archive metadata is unreadable" "a failed metadata read"
-  expect_refusal "$reader" "$path-no-extract" "$windows_root" 74 "could not extract" "a failed extraction"
+  expect_refusal "$reader" "$path-no-metadata" 65 "archive metadata is unreadable" "a failed metadata read"
+  expect_refusal "$reader" "$path-no-extract" 74 "could not extract" "a failed extraction"
 }
 
 # unzip and zipinfo, with no bsdtar anywhere the installer looks.
@@ -144,7 +144,7 @@ if [[ -n $unzip_tool && -n $zipinfo_tool ]]; then
   make_path "$tmp/path-unzip"
   wrap "$tmp/path-unzip/unzip" "$unzip_tool"
   wrap "$tmp/path-unzip/zipinfo" "$zipinfo_tool"
-  drive "unzip and zipinfo" "$tmp/path-unzip" hide
+  drive "unzip and zipinfo" "$tmp/path-unzip"
   drive_failures "unzip and zipinfo" unzip "$tmp/path-unzip" "$unzip_tool"
 elif $windows; then
   echo "notice: this Git Bash has no unzip and zipinfo, so their reader is driven on the Linux and macOS lanes"
@@ -153,9 +153,9 @@ else
 fi
 
 # bsdtar alone: on Windows the System32 one, found with no unzip or zipinfo on PATH.
-make_path "$tmp/path-bsdtar"
 if $windows; then
-  drive "System32 tar.exe" "$tmp/path-bsdtar" keep
+  make_path "$tmp/path-bsdtar" system32
+  drive "System32 tar.exe" "$tmp/path-bsdtar"
   bsdtar_reader="System32 tar.exe"
   # The System32 tar.exe cannot be wrapped where the installer finds it, so its failures are
   # driven through a `bsdtar` on PATH that runs it.
@@ -163,8 +163,9 @@ if $windows; then
   make_path "$tmp/path-system32"
   drive_failures "System32 tar.exe" bsdtar "$tmp/path-system32" "$system32_tar"
 elif [[ -n $bsdtar_tool ]]; then
+  make_path "$tmp/path-bsdtar"
   wrap "$tmp/path-bsdtar/bsdtar" "$bsdtar_tool"
-  drive "bsdtar" "$tmp/path-bsdtar" hide
+  drive "bsdtar" "$tmp/path-bsdtar"
   drive_failures "bsdtar" bsdtar "$tmp/path-bsdtar" "$bsdtar_tool"
   bsdtar_reader=bsdtar
 elif [[ $(uname -s) == Linux ]]; then
@@ -181,17 +182,17 @@ if [[ -n $bsdtar_reader ]]; then
   cp "$tmp/path-both/unzip" "$tmp/path-both/zipinfo"
   chmod +x "$tmp/path-both/unzip" "$tmp/path-both/zipinfo"
   publish valid.zip
-  if $windows; then install_with "$tmp/path-both" keep; else install_with "$tmp/path-both" hide; fi
+  install_with "$tmp/path-both"
   [[ $status -eq 0 ]] || { cat "$tmp/error" >&2; fail "with $bsdtar_reader and unzip both present, the install did not use $bsdtar_reader" "keep bsdtar ahead of unzip in scripts/install.sh"; }
   say "ok: $bsdtar_reader is preferred over unzip and zipinfo"
 fi
 
-# Neither reader: refused before anything is downloaded, naming every missing tool.
+# Neither reader: refused before the archive is read, naming every missing tool.
 make_path "$tmp/path-none"
 publish valid.zip
-expect_refusal "no reader" "$tmp/path-none" hide 69 "install bsdtar (Windows ships it as %SystemRoot%\\System32\\tar.exe), or both unzip and zipinfo" "a host with neither bsdtar nor unzip and zipinfo"
+expect_refusal "no reader" "$tmp/path-none" 69 "install bsdtar (Windows ships it as %SystemRoot%\\System32\\tar.exe), or both unzip and zipinfo" "a host with neither bsdtar nor unzip and zipinfo"
 if [[ -n $unzip_tool ]]; then
   make_path "$tmp/path-unzip-only"
   wrap "$tmp/path-unzip-only/unzip" "$unzip_tool"
-  expect_refusal "unzip without zipinfo" "$tmp/path-unzip-only" hide 69 "both unzip and zipinfo" "a host with unzip but no zipinfo"
+  expect_refusal "unzip without zipinfo" "$tmp/path-unzip-only" 69 "both unzip and zipinfo" "a host with unzip but no zipinfo"
 fi
