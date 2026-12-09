@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.4](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-linear-v0.18.3...onetaskgraph-linear-v0.18.4) - 2026-12-09
+
+### Added
+
+- *(linear)* a project-scoped Linear source reuses its project or creates new ones, as new_projects says ([#4160](https://github.com/nickderobertis/onetaskgraph/pull/4160))
+
 ## [0.18.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-linear-v0.18.1...onetaskgraph-linear-v0.18.2) - 2026-12-08
 
 ### Fixed
