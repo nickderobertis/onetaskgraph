@@ -153,8 +153,10 @@ impl ApprovalComment {
              ```\n\
              \n\
              </details>\n",
-            label = self.label.as_str(),
-            name = shown_name(self.on_behalf_of.as_ref().unwrap_or(&self.actor)),
+            label = literal(self.label.as_str()),
+            name = literal(shown_name(
+                self.on_behalf_of.as_ref().unwrap_or(&self.actor)
+            )),
             when = self.at.format("%-d %b %Y, %H:%M"),
             digest = code(self.content_digest.as_str()),
             copy = code(&self.board_copy.to_string()),
@@ -210,6 +212,23 @@ fn shown_name(label: &AttestationLabel) -> &str {
         .strip_prefix("user:")
         .filter(|login| !login.trim().is_empty())
         .unwrap_or_else(|| label.as_str())
+}
+
+/// `text` as it is to read in the visible line, literally: every character Markdown or a
+/// tracker could take as formatting, a link, an HTML tag or a mention — `@` among them — is
+/// escaped with a backslash, so a label or a name says what it says and notifies nobody.
+fn literal(text: &str) -> String {
+    const SPECIAL: &[char] = &[
+        '\\', '`', '*', '_', '[', ']', '(', ')', '<', '>', '#', '!', '|', '~', '@', '&',
+    ];
+    let mut escaped = String::with_capacity(text.len());
+    for character in text.chars() {
+        if SPECIAL.contains(&character) {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 /// `text` as one code span, fenced by more backticks than it holds in a row.
@@ -283,6 +302,21 @@ mod tests {
         assert_eq!(ApprovalComment::read(&other), None);
         let broken = written.authored().replace("\"kind\"", "\"kinds\"");
         assert_eq!(ApprovalComment::read(&broken), None);
+    }
+
+    #[test]
+    fn the_visible_line_says_a_label_and_a_name_literally() {
+        let mut written = approval(None);
+        written.label = label("[Design](https://example.com) *now*");
+        written.actor = label("user:@ada_b");
+        assert_eq!(
+            written.authored().lines().next(),
+            Some(
+                "✅ \\[Design\\]\\(https://example.com\\) \\*now\\* approved by \\@ada\\_b · \
+                 9 Dec 2026, 14:02 UTC"
+            )
+        );
+        assert_eq!(ApprovalComment::read(&written.authored()), Some(written));
     }
 
     #[test]

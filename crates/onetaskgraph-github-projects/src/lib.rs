@@ -4970,10 +4970,10 @@ pub struct GitHubProjectsSource {
     /// Built on the first request rather than with the source, as [`Self::client`] says.
     client: std::sync::OnceLock<Client>,
     /// Built on the first attachment request, as [`Self::asset_client`] says.
+    asset_client: std::sync::OnceLock<Client>,
     /// The login the token signs in as, read once, on the first document comment call that
     /// needs it: GitHub does not let a token's account change.
     viewer: std::sync::OnceLock<String>,
-    asset_client: std::sync::OnceLock<Client>,
     /// The markup the engine handed this source for its bodies' headings, applied to every
     /// visible body it composes and stripped from every one it reads back: see
     /// [`TaskSource::attach_body_markup`].

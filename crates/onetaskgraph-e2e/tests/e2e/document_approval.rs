@@ -22,6 +22,7 @@ use crate::fixtures::{
     GitHubBoardFields, LinearWorkspace, document, github_projects_with_board, linear_workspace,
 };
 use crate::machine::{bundle, validates};
+use crate::onevcs::OnevcsHome;
 use onetaskgraph_core::attestation::approval_comment::ApprovalComment;
 
 const KIND: &str = "design-approval";
@@ -76,12 +77,13 @@ struct Store {
 impl Store {
     /// The folder, the board and the workspace, nothing screened.
     fn hosted() -> Self {
-        Self::hosted_with(false, None)
+        Self::hosted_with(false, |_| None)
     }
 
     /// [`Self::hosted`], each hosted source keeping its local cache when `cached` says so and,
-    /// given a `check`, every source declared public and each write admitted by it.
-    fn hosted_with(cached: bool, check: Option<&str>) -> Self {
+    /// when `policy` answers a `write_policy` for the sandbox, every source declared public and
+    /// each write admitted by that policy.
+    fn hosted_with(cached: bool, policy: impl FnOnce(&Sandbox) -> Option<Value>) -> Self {
         let sandbox = Sandbox::new();
         let notes = sandbox.subdirectory("notes");
         let (board, fields) = github_projects_with_board(&sandbox);
@@ -100,15 +102,13 @@ impl Store {
             "linear": {"plugin": "linear", "config": linear,
                        "cache": {"enabled": cached, "dir": cache.join("linear")}},
         });
-        let configured = match check {
+        let configured = match policy(&sandbox) {
             None => document(&sources),
-            Some(check) => {
+            Some(policy) => {
                 for source in ["notes", "board", "linear"] {
                     sources[source]["visibility"] = json!("public");
                 }
-                json!({"sources": sources,
-                       "write_policy": {"check_command": [interpreter(), "-c", check]}})
-                .to_string()
+                json!({"sources": sources, "write_policy": policy}).to_string()
             }
         };
         sandbox.project_document(&configured);
@@ -639,7 +639,12 @@ fn in_turn(
 
 /// Two approvals of the document `id` in `store`, and an undo against a newer approval both
 /// ways round, each second writer arriving after the first's last read and before its write.
-fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
+///
+/// An undo is held at its admission only where it writes text: in a folder it rewrites the
+/// file, and on a board or in Linear it deletes a comment and admits nothing, so there is no
+/// point to hold it at. `undo_admits` says which, and the last case — an undo held while a
+/// record arrives — runs only where it does.
+fn takes_turns(store: &Store, gate: &std::path::Path, id: &str, undo_admits: bool) {
     let other = store.attest_other(id);
     let before = store.shown(id);
     let ada = request(&store.snapshot(id, BAR), "ada", None);
@@ -691,6 +696,9 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
     assert_eq!(held["record"]["by"], "grace", "{held}");
     untouched("after a refused undo");
 
+    if !undo_admits {
+        return;
+    }
     // And the other way round: grace's undo is about to write when ada's approval arrives.
     // The undo removes grace's record, and ada's — decided after it — is recorded and stands.
     let (first, second) = in_turn(
@@ -712,7 +720,7 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
 fn two_approvals_of_one_file_take_turns_from_before_the_read_each_is_decided_on() {
     let (store, gate) = Store::screened_by(WAITING_CHECK);
     let id = store.seed();
-    takes_turns(&store, &gate, &id);
+    takes_turns(&store, &gate, &id, true);
 }
 
 #[test]
@@ -1188,6 +1196,16 @@ fn an_approval_comment_answers_a_check_before_a_record_of_the_kind_in_the_body()
     }
 }
 
+/// The file whose presence arms a check [`checked_by`] runs, under `sandbox`.
+fn gate_in(sandbox: &Sandbox) -> PathBuf {
+    sandbox.subdirectory("inputs").join("armed")
+}
+
+/// A `write_policy` admitting every write by the Python `check`, handed [`gate_in`] the sandbox.
+fn checked_by(check: &str) -> impl FnOnce(&Sandbox) -> Option<Value> + '_ {
+    move |sandbox| Some(json!({"check_command": [interpreter(), "-c", check, gate_in(sandbox)]}))
+}
+
 /// A check passing every write but one naming `Forbidden`, which it refuses by its text.
 const FORBIDDEN_REFUSED: &str = "import json, sys\n\
     if 'Forbidden' in sys.stdin.read():\n\
@@ -1197,7 +1215,7 @@ const FORBIDDEN_REFUSED: &str = "import json, sys\n\
 
 #[test]
 fn a_hosted_approval_comment_is_put_to_the_write_policy_before_it_is_written() {
-    let store = Store::hosted_with(false, Some(FORBIDDEN_REFUSED));
+    let store = Store::hosted_with(false, checked_by(FORBIDDEN_REFUSED));
     store.seed();
     for name in HOSTS {
         let id = store.design_in(name);
@@ -1225,9 +1243,128 @@ fn a_hosted_approval_comment_is_put_to_the_write_policy_before_it_is_written() {
     }
 }
 
+/// The invented private term the rewriting policy below replaces, and what it writes instead.
+const PRIVATE_TERM: &str = "quietharbor";
+const REPLACED_BY: &str = "harbor-x";
+
+#[test]
+fn a_hosted_approval_comment_a_policy_rewrites_is_written_and_confirmed_as_rewritten() {
+    let store = Store::hosted_with(false, |sandbox| {
+        let mut home = OnevcsHome::new(sandbox);
+        home.private("hiddenco", PRIVATE_TERM);
+        let mut policy = home.sanitizing_write_policy_naming_home(sandbox);
+        policy["replacements"] = json!([{"term": PRIVATE_TERM, "with": REPLACED_BY}]);
+        Some(policy)
+    });
+    store.seed();
+    let label = format!("{PRIVATE_TERM} design");
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        let mut verb = record(BAR).to_vec();
+        verb.extend(["--label", &label]);
+        let recorded = answer(&store.exits(&verb, Some(&approved.to_string()), 0));
+        assert_eq!(recorded["key"], approved["key"], "{name}");
+
+        // What landed is what the policy passed: the term replaced in the line and the record.
+        let held = store.approval_comments(name, &id);
+        let [(_, body)] = held.as_slice() else {
+            panic!("{name}: one approval comment: {held:?}");
+        };
+        assert!(!body.contains(PRIVATE_TERM), "{name}: {body}");
+        assert!(
+            visible(body)[0].starts_with(&format!("✅ {REPLACED_BY} design approved by ada")),
+            "{name}: {body}"
+        );
+        let read = ApprovalComment::read(body).expect("the comment carries its record");
+        assert_eq!(
+            read.label.as_str(),
+            format!("{REPLACED_BY} design"),
+            "{name}"
+        );
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+        store.undo(&approved);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+
+        // A bar the policy would rewrite is what the approval is of: refused, writing nothing.
+        let bar = format!("{PRIVATE_TERM}-bar");
+        let approved = request(&store.snapshot(&id, &bar), ACTOR, None);
+        let wrote = store.watch_for_a_write(name);
+        let (kind, message) = store.refused(&record(&bar), Some(&approved.to_string()));
+        assert!(
+            message.contains("rewrote what"),
+            "{name}: {kind}: {message}"
+        );
+        assert!(message.contains("next:"), "{name}: {message}");
+        assert!(
+            !wrote.load(std::sync::atomic::Ordering::SeqCst),
+            "{name}: a refused record wrote"
+        );
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+    }
+}
+
+#[test]
+fn two_hosted_approvals_of_one_document_take_turns_from_before_the_read_each_is_decided_on() {
+    let store = Store::hosted_with(false, checked_by(WAITING_CHECK));
+    store.seed();
+    let gate = gate_in(&store.sandbox);
+    for name in HOSTS {
+        let id = store.design_in(name);
+        takes_turns(&store, &gate, &id, false);
+        assert_eq!(store.approval_comments(name, &id).len(), 1, "{name}");
+    }
+}
+
+#[test]
+fn a_stored_approval_comment_that_does_not_read_as_a_record_is_text_to_every_verb() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
+        let body = store.approval_comments(name, &id)[0].1.clone();
+        store.undo(&approved);
+
+        // The source's own account, holding a block of another version and one that does not
+        // parse: neither is an approval.
+        let unread = [
+            body.replace("\"schema\":1", "\"schema\":2"),
+            body.replace("\"kind\":", "\"kinds\":"),
+        ];
+        for text in &unread {
+            assert_ne!(*text, body, "{name}: the record was altered");
+            store.comment_as(name, &id, text, None);
+        }
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+
+        // A record writes its own beside them, and an undo removes only that.
+        store.record(&approved, BAR);
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+        assert_eq!(store.approval_comments(name, &id).len(), 3, "{name}");
+        store.undo(&approved);
+        let left: Vec<String> = store
+            .approval_comments(name, &id)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        assert_eq!(left, unread.to_vec(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+    }
+}
+
 #[test]
 fn a_hosted_approval_with_the_cache_on_reads_and_writes_its_comment_at_the_source() {
-    let store = Store::hosted_with(true, None);
+    let store = Store::hosted_with(true, |_| None);
     store.seed();
     for name in HOSTS {
         let id = store.design_in(name);

@@ -77,6 +77,27 @@ impl Engine {
         let body = self
             .admitted_body(source, id, &record.body(source.kind()))
             .await?;
+        // The write policy may have replaced a term in what the comment says — the label, who
+        // approved — and what lands is what it passed. It may not move what the approval is of:
+        // a body whose record no longer reads, or names another kind, content, bar or document,
+        // is refused before it is written.
+        let sent = ApprovalComment::read(body.as_str())
+            .filter(|sent| {
+                sent.kind == record.kind
+                    && sent.content_digest == record.content_digest
+                    && sent.bar == record.bar
+                    && sent.board_copy == record.board_copy
+            })
+            .ok_or_else(|| {
+                refused(
+                    source,
+                    format!(
+                        "the write policy rewrote what the {kind} approval of {id} is of, so it \
+                         was not written; next: approve under a bar, kind and label the policy \
+                         passes unchanged"
+                    ),
+                )
+            })?;
         let written = match &existing {
             None => source
                 .source()
@@ -94,7 +115,7 @@ impl Engine {
         // What the source answers it holds is the record sent, field for field: `at` read back
         // to the second is the instant written, so the whole record compares.
         let holds = trusted(&written, kind).is_some_and(|read| {
-            read == record && ApprovalKey::of_record(&read.attestation()) == request.key
+            read == sent && ApprovalKey::of_record(&read.attestation()) == request.key
         }) && existing
             .as_ref()
             .is_none_or(|comment| *comment == written.comment.id);

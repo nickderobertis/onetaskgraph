@@ -4181,7 +4181,12 @@ inside it is the machine-readable record, the only part a reader parses. On GitH
 ````
 
 When `on_behalf_of` is given the line names that principal and `Recorded by` reads
-`` `<actor>` on behalf of `<on_behalf_of>` ``.
+`` `<actor>` on behalf of `<on_behalf_of>` ``. The label and the name are written literally:
+Markdown punctuation and `@` in them are escaped with a backslash, so neither can format the line,
+link anywhere or mention anybody. The comment is admitted by the store's `write_policy` as any
+document write is; a policy may replace a term in what it says — the label, who approved — and
+what lands is what it passed, but one that would rewrite the kind, the bar, the content digest or
+the document approved is refused before anything is written.
 
 **What a reader trusts.** A comment counts only when it carries that block for the kind asked
 about, for this document, and was written by the account the source's credential signs in as —
