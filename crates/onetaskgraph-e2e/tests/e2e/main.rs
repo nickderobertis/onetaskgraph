@@ -140,6 +140,10 @@ mod copy_uncertain;
 // crate's edge, which AGENTS.md forbids depending on the engine at any depth, and AGENTS.md
 // requires a journey to drive the compiled binary rather than the engine in process.
 mod delivery;
+// `document approval snapshot`, `record` and `undo` against a folder of Markdown, the loopback
+// board and the loopback Linear workspace: no credential and no network. The protocol is the
+// engine's and its writes differ by store, so it is proven across all three here.
+mod document_approval;
 mod document_store;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] Not expensive, and there is no
 // narrower edge for it: every journey here drives the engine the binary links against the

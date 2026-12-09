@@ -16,6 +16,8 @@
 //! Nothing here writes anything down. See [`fetch`] for the walk that makes that true.
 
 mod all_pages;
+mod approval;
+mod approval_hold;
 mod assets;
 pub(crate) mod assignees;
 mod attestation;

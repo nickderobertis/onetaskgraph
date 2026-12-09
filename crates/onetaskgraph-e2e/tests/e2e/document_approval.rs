@@ -1,0 +1,1234 @@
+//! `document approval snapshot`, `record` and `undo`, driven through the binary against a
+//! folder of Markdown — which holds a write to the document it read — and against the loopback
+//! GitHub board and the loopback Linear workspace, which cannot and so refuse both writes.
+//!
+//! A snapshot writes nothing. A record under the key a snapshot answered writes one attestation
+//! that checks `valid`, naming who approved and whom they approved for; under a key the content
+//! or the bar has moved past it answers the current key and writes nothing. An undo removes the
+//! record its key names whatever the document and the bar have become since, is repeatable,
+//! and leaves a different approval, every other kind and every other key as they were. A
+//! change made while either write is on its way refuses the write, and a request that is not
+//! one is refused before any source is read.
+
+use std::path::PathBuf;
+use std::process::Output;
+
+use serde_json::{Value, json};
+
+use crate::common::{Sandbox, stderr, stdout};
+use crate::document_store::interpreter;
+use crate::fixtures::{
+    GitHubBoardFields, LinearWorkspace, document, github_projects_with_board, linear_workspace,
+};
+use crate::machine::{bundle, validates};
+
+const KIND: &str = "design-approval";
+const BAR: &str = "bar-1";
+/// Another kind recorded beside the approval, which no approval verb may touch.
+const OTHER_KIND: &str = "plan-review";
+
+/// The stores whose backend holds a write to the document it read, by the source name each is
+/// configured under: an approval is recorded and undone there.
+const STORES: [&str; 1] = ["notes"];
+
+/// The hosted stores, whose backends take no precondition on a write: an approval is refused.
+const HOSTS: [&str; 2] = ["board", "linear"];
+
+/// A write-policy check that passes every write and, while the file its first argument names
+/// exists, first removes it and appends a line to the file its second names: an edit made by
+/// somebody else while a write is being admitted.
+const EDITING_CHECK: &str = "import json, os, sys\n\
+    json.load(sys.stdin)\n\
+    if os.path.exists(sys.argv[1]):\n\
+    \x20   os.remove(sys.argv[1])\n\
+    \x20   with open(sys.argv[2], 'a', encoding='utf-8') as edited:\n\
+    \x20       edited.write('\\nAdded while the approval was on its way.\\n')\n\
+    print(json.dumps({'verdict': 'pass'}))\n";
+
+/// A write-policy check that passes every write and, while the file its first argument names
+/// exists, first creates that name with `.entered` after it and — only when it was the one to
+/// create it — then waits for the first to be removed: a write held, by the test, at its
+/// admission, after the read it was decided on.
+const WAITING_CHECK: &str = "import json, os, sys, time\n\
+    json.load(sys.stdin)\n\
+    if os.path.exists(sys.argv[1]):\n\
+    \x20   try:\n\
+    \x20       os.close(os.open(sys.argv[1] + '.entered', os.O_CREAT | os.O_EXCL | os.O_WRONLY))\n\
+    \x20   except FileExistsError:\n\
+    \x20       pass\n\
+    \x20   else:\n\
+    \x20       while os.path.exists(sys.argv[1]):\n\
+    \x20           time.sleep(0.01)\n\
+    print(json.dumps({'verdict': 'pass'}))\n";
+
+/// A sandbox holding the folder of Markdown `notes` and, when it is hosted, the loopback board
+/// `board` and the loopback Linear `linear`.
+struct Store {
+    sandbox: Sandbox,
+    notes: PathBuf,
+    board: Option<GitHubBoardFields>,
+    linear: Option<LinearWorkspace>,
+}
+
+impl Store {
+    /// The folder, the board and the workspace, nothing screened.
+    fn hosted() -> Self {
+        let sandbox = Sandbox::new();
+        let notes = sandbox.subdirectory("notes");
+        let (board, fields) = github_projects_with_board(&sandbox);
+        let (linear, workspace) = linear_workspace(
+            &sandbox,
+            json!({"tasks": [], "projects": [], "documents": [], "labels": [],
+                   "task_dependencies": [], "project_dependencies": []}),
+        );
+        sandbox
+            .secrets_file("GITHUB_PROJECTS_FIXTURE_TOKEN=test-token\nLINEAR_API_KEY=fixture-key\n");
+        sandbox.project_document(&document(&json!({
+            "notes": {"plugin": "local-md", "config": {"root": notes}},
+            "board": {"plugin": "github-projects", "config": board},
+            "linear": {"plugin": "linear", "config": linear},
+        })));
+        Self {
+            sandbox,
+            notes,
+            board: Some(fields),
+            linear: Some(workspace),
+        }
+    }
+
+    /// The folder alone, declared public, every write to it admitted by [`EDITING_CHECK`]; and
+    /// the file whose presence arms that check's edit of the design document.
+    fn screened() -> (Self, PathBuf) {
+        Self::screened_by(EDITING_CHECK)
+    }
+
+    /// [`Self::screened`], every write admitted by `check` instead.
+    fn screened_by(check: &str) -> (Self, PathBuf) {
+        let sandbox = Sandbox::new();
+        let notes = sandbox.subdirectory("notes");
+        let armed = sandbox.subdirectory("inputs").join("armed");
+        let design = notes.join("documents").join("design.md");
+        let configured = json!({
+            "sources": {"notes": {"plugin": "local-md", "visibility": "public",
+                                  "config": {"root": notes}}},
+            "write_policy": {"check_command": [interpreter(), "-c", check, armed, design]},
+        });
+        sandbox.project_document(&configured.to_string());
+        let store = Self {
+            sandbox,
+            notes,
+            board: None,
+            linear: None,
+        };
+        (store, armed)
+    }
+
+    fn run(&self, arguments: &[&str], input: Option<&str>) -> Output {
+        let mut command = self.sandbox.command();
+        command.args(arguments);
+        if let Some(input) = input {
+            command.write_stdin(input.to_owned());
+        }
+        command.assert().get_output().clone()
+    }
+
+    fn exits(&self, arguments: &[&str], input: Option<&str>, code: i32) -> Output {
+        let output = self.run(arguments, input);
+        assert_eq!(
+            output.status.code(),
+            Some(code),
+            "`onetaskgraph {}` exited {:?}\nstdout:\n{}\nstderr:\n{}",
+            arguments.join(" "),
+            output.status.code(),
+            stdout(&output),
+            stderr(&output)
+        );
+        output
+    }
+
+    fn json(&self, arguments: &[&str]) -> Value {
+        let mut arguments = arguments.to_vec();
+        arguments.push("--json");
+        answer(&self.exits(&arguments, None, 0))
+    }
+
+    /// A project and its design document in the folder, the document carrying one caller key
+    /// and a record of [`OTHER_KIND`]; answering the document's id.
+    fn seed(&self) -> String {
+        let body = self.sandbox.subdirectory("inputs").join("design.md");
+        std::fs::write(&body, "The design, as drafted.\n").expect("a body file");
+        let body = body.to_str().expect("a UTF-8 path").to_owned();
+        self.exits(
+            &[
+                "project",
+                "create",
+                "notes",
+                "--id",
+                "plan-1",
+                "--title",
+                "The plan",
+                "--body-file",
+                &body,
+                "--no-interactive",
+            ],
+            None,
+            0,
+        );
+        self.exits(
+            &[
+                "document",
+                "create",
+                "notes",
+                "--project",
+                "plan-1",
+                "--id",
+                "design",
+                "--title",
+                "Design",
+                "--body-file",
+                &body,
+                "--metadata",
+                "myapp.size=1",
+                "--no-interactive",
+            ],
+            None,
+            0,
+        );
+        "notes:design".to_owned()
+    }
+
+    /// The design document's id in `store`: the folder's own, or its copy with its project.
+    fn design_in(&self, store: &str) -> String {
+        if store == "notes" {
+            return "notes:design".to_owned();
+        }
+        self.json(&["project", "copy", "notes:plan-1", "--to", store]);
+        let copied = self.json(&["document", "copy", "notes:design", "--to", store]);
+        copied["items"][0]["destination"]
+            .as_str()
+            .unwrap_or_else(|| panic!("the design landed in {store}: {copied}"))
+            .to_owned()
+    }
+
+    /// Record [`OTHER_KIND`] on `id` the ordinary way, answering its record.
+    fn attest_other(&self, id: &str) -> Value {
+        self.json(&[
+            "document", "attest", id, "--kind", OTHER_KIND, "--by", "ada", "--bar", BAR,
+        ])["record"]
+            .clone()
+    }
+
+    /// `document attestation check ID --kind KIND [--bar BAR]`, whatever it exits.
+    fn check(&self, id: &str, kind: &str, bar: Option<&str>) -> Value {
+        let mut arguments = vec![
+            "document",
+            "attestation",
+            "check",
+            id,
+            "--kind",
+            kind,
+            "--json",
+        ];
+        if let Some(bar) = bar {
+            arguments.extend(["--bar", bar]);
+        }
+        answer(&self.run(&arguments, None))
+    }
+
+    fn shown(&self, id: &str) -> Value {
+        self.json(&["document", "show", id])["items"][0]["item"].clone()
+    }
+
+    fn snapshot(&self, id: &str, bar: &str) -> Value {
+        self.json(&[
+            "document", "approval", "snapshot", id, "--kind", KIND, "--bar", bar,
+        ])
+    }
+
+    /// `document approval record --kind KIND --bar BAR` given `request`, held to exit 0.
+    fn record(&self, request: &Value, bar: &str) -> Value {
+        answer(&self.exits(&record(bar), Some(&request.to_string()), 0))
+    }
+
+    /// `document approval undo --kind KIND` given `request`, held to exit 0.
+    fn undo(&self, request: &Value) -> Value {
+        answer(&self.exits(&UNDO, Some(&request.to_string()), 0))
+    }
+
+    /// Run `arguments` under `--json` given `input`, held to exit 1 and to answering the
+    /// failure document alone: its kind and its message.
+    fn refused(&self, arguments: &[&str], input: Option<&str>) -> (String, String) {
+        let mut arguments = arguments.to_vec();
+        arguments.push("--json");
+        let failed = answer(&self.exits(&arguments, input, 1));
+        assert!(
+            failed.get("key").is_none() && failed.get("board_copy").is_none(),
+            "a refusal answers no approval: {failed}"
+        );
+        let text = |member: &str| {
+            failed["failure"][member]
+                .as_str()
+                .unwrap_or_else(|| panic!("a failure's {member}: {failed}"))
+                .to_owned()
+        };
+        (text("kind"), text("message"))
+    }
+
+    /// Change the design document in `store` as a person editing it there would, by hand.
+    fn edit_by_hand(&self, store: &str, id: &str) {
+        edit(&self.editor(store), id);
+    }
+
+    /// A flag the hosted `store` raises on the next mutation it is sent.
+    fn watch_for_a_write(&self, store: &str) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        let wrote = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let raised = std::sync::Arc::clone(&wrote);
+        let writes = |sent: &str, _: &Value| sent.contains("mutation");
+        let raise = move || raised.store(true, std::sync::atomic::Ordering::SeqCst);
+        match store {
+            "board" => {
+                self.board
+                    .as_ref()
+                    .expect("a hosted store")
+                    .after_request(writes, 0, move |_| raise())
+            }
+            _ => {
+                self.linear
+                    .as_ref()
+                    .expect("a hosted store")
+                    .after_request(writes, 0, move |_| raise())
+            }
+        }
+        wrote
+    }
+
+    /// What edits the design document in `store` outside this product.
+    fn editor(&self, store: &str) -> Editor {
+        match store {
+            "notes" => Editor::Folder(self.notes.join("documents").join("design.md")),
+            "board" => Editor::Board(self.board.clone().expect("a hosted store")),
+            _ => Editor::Linear(self.linear.clone().expect("a hosted store")),
+        }
+    }
+}
+
+/// A person's way into one store, outside this product.
+#[derive(Clone)]
+enum Editor {
+    Folder(PathBuf),
+    Board(GitHubBoardFields),
+    Linear(LinearWorkspace),
+}
+
+/// Add a line to the body of the document `id` names, keeping everything else it holds.
+fn edit(editor: &Editor, id: &str) {
+    let native = id.split_once(':').expect("a qualified id").1;
+    let added = "Added by a person, by hand.";
+    match editor {
+        Editor::Folder(file) => {
+            let text = std::fs::read_to_string(file).expect("the document's file");
+            std::fs::write(file, format!("{text}\n{added}\n")).expect("an edit");
+        }
+        Editor::Board(board) => {
+            let body = board.body(native);
+            let body = body.as_str().expect("the issue's body");
+            board.edit_body(native, &format!("{added}\n\n{body}"));
+        }
+        Editor::Linear(linear) => linear.prepend_long_form("documents", native, added),
+    }
+}
+
+const UNDO: [&str; 5] = ["document", "approval", "undo", "--kind", KIND];
+
+fn record(bar: &str) -> [&str; 7] {
+    [
+        "document", "approval", "record", "--kind", KIND, "--bar", bar,
+    ]
+}
+
+fn answer(output: &Output) -> Value {
+    serde_json::from_str(&stdout(output)).unwrap_or_else(|error| {
+        panic!(
+            "the command wrote no JSON ({error})\nstdout:\n{}\nstderr:\n{}",
+            stdout(output),
+            stderr(output)
+        )
+    })
+}
+
+fn request(snapshot: &Value, actor: &str, on_behalf_of: Option<&str>) -> Value {
+    json!({"board_copy": snapshot["board_copy"], "key": snapshot["key"], "actor": actor,
+           "on_behalf_of": on_behalf_of})
+}
+
+#[test]
+fn an_approval_is_snapshotted_recorded_checked_and_undone_on_every_store_that_holds_its_write() {
+    let store = Store::hosted();
+    store.seed();
+    let schemas = bundle(&store.sandbox);
+    for (round, name) in STORES.into_iter().enumerate() {
+        let id = store.design_in(name);
+        let other = store.attest_other(&id);
+        // A copy carries the caller's key as the store before left it, so each store moves it
+        // to a value of its own.
+        let size = (round + 2).to_string();
+
+        // A snapshot answers the document and its key, twice the same, and writes nothing.
+        let before = store.shown(&id);
+        let snapshot = store.snapshot(&id, BAR);
+        validates(&schemas, "DocumentApproval", &snapshot, "approval snapshot");
+        assert_eq!(snapshot["board_copy"], json!(id), "{name}");
+        assert_eq!(store.snapshot(&id, BAR), snapshot, "{name}");
+        assert_ne!(
+            store.snapshot(&id, "bar-2")["key"],
+            snapshot["key"],
+            "{name}"
+        );
+        assert_eq!(
+            store.shown(&id),
+            before,
+            "{name}: a snapshot writes nothing"
+        );
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+
+        // Recorded under that key, it is a valid attestation naming both identities.
+        let approved = request(&snapshot, "ada", Some("grace"));
+        validates(
+            &schemas,
+            "DocumentApprovalRequest",
+            &approved,
+            "approval request",
+        );
+        assert_eq!(store.record(&approved, BAR), snapshot, "{name}");
+        let checked = store.check(&id, KIND, Some(BAR));
+        assert_eq!(checked["state"], "valid", "{name}: {checked}");
+        let recorded = checked["record"].clone();
+        validates(&schemas, "Attestation", &recorded, "the approval's record");
+        assert_eq!(
+            (&recorded["by"], &recorded["bar"]),
+            (&json!("ada"), &json!(BAR))
+        );
+        let note: Value = serde_json::from_str(recorded["note"].as_str().expect("a note"))
+            .expect("the note is JSON");
+        validates(&schemas, "ApprovalNote", &note, "the approval's note");
+        assert_eq!(
+            note,
+            json!({"actor": "ada", "on_behalf_of": "grace"}),
+            "{name}"
+        );
+        assert_eq!(
+            store.snapshot(&id, BAR),
+            snapshot,
+            "{name}: an approval moves no key"
+        );
+
+        // The bar moved: the current key comes back, and nothing is written.
+        let rebarred = store.record(&approved, "bar-2");
+        assert_eq!(rebarred, store.snapshot(&id, "bar-2"), "{name}");
+        assert_ne!(rebarred["key"], snapshot["key"], "{name}");
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["record"],
+            recorded,
+            "{name}"
+        );
+
+        // The content moved: the same, and the record stands as it was, now void.
+        store.exits(
+            &["document", "metadata", "set", &id, "myapp.size", &size],
+            None,
+            0,
+        );
+        let moved = store.record(&approved, BAR);
+        assert_eq!(moved, store.snapshot(&id, BAR), "{name}");
+        assert_ne!(moved["key"], snapshot["key"], "{name}");
+        let voided = store.check(&id, KIND, Some(BAR));
+        assert_eq!(
+            (&voided["state"], &voided["reason"], &voided["record"]),
+            (&json!("void"), &json!("content-moved"), &recorded),
+            "{name}"
+        );
+
+        // Undone by the key it was recorded under, whatever the document has become since;
+        // undone again, it is still undone. The other kind and the caller's key are untouched.
+        assert_eq!(store.undo(&approved), snapshot, "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+        assert_eq!(store.undo(&approved), snapshot, "{name}: undone twice");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+        assert_eq!(
+            store.check(&id, OTHER_KIND, None)["record"],
+            other,
+            "{name}"
+        );
+        assert_eq!(
+            store.shown(&id)["metadata"]["myapp.size"].to_string(),
+            size,
+            "{name}"
+        );
+
+        // Approved by the actor for nobody else, the note says so.
+        let again = store.snapshot(&id, BAR);
+        assert_eq!(
+            store.record(&request(&again, "ada", None), BAR),
+            again,
+            "{name}"
+        );
+        let checked = store.check(&id, KIND, Some(BAR));
+        assert_eq!(checked["state"], "valid", "{name}: {checked}");
+        let note: Value =
+            serde_json::from_str(checked["record"]["note"].as_str().expect("a note")).unwrap();
+        assert_eq!(
+            note,
+            json!({"actor": "ada", "on_behalf_of": null}),
+            "{name}"
+        );
+        // A copy carries an item's records, so the next store starts from a document holding
+        // none of this kind.
+        store.undo(&request(&again, "ada", None));
+    }
+}
+
+/// One approval recorded and one undone, each with somebody else changing the document while
+/// the write is on its way: `arm` makes that change happen during the next command.
+fn raced(store: &Store, name: &str, id: &str, arm: &dyn Fn()) {
+    let other = store.attest_other(id);
+    let snapshot = store.snapshot(id, BAR);
+    let approved = request(&snapshot, "ada", None);
+    let input = approved.to_string();
+
+    // The document changed after the read the approval was decided on: nothing is written, the
+    // change stands, and no approval is answered.
+    arm();
+    let (kind, message) = store.refused(&record(BAR), Some(&input));
+    assert_eq!(kind, "approval-moved", "{name}: {message}");
+    assert_eq!(store.check(id, KIND, None)["state"], "absent", "{name}");
+    let edited = store.shown(id);
+    assert!(
+        edited["content"]
+            .as_str()
+            .is_some_and(|content| content.contains("Added")),
+        "{name}: the change made meanwhile stands: {edited}"
+    );
+    assert_eq!(store.check(id, OTHER_KIND, None)["record"], other, "{name}");
+
+    // Asked again, the key no longer names what the document holds: the current key, and
+    // still nothing written. Approved as it now reads, it is recorded.
+    let current = store.record(&approved, BAR);
+    assert_ne!(current["key"], snapshot["key"], "{name}");
+    assert_eq!(store.check(id, KIND, None)["state"], "absent", "{name}");
+    let reapproved = request(&current, "ada", None);
+    assert_eq!(store.record(&reapproved, BAR), current, "{name}");
+    let recorded = store.check(id, KIND, Some(BAR));
+    assert_eq!(recorded["state"], "valid", "{name}: {recorded}");
+
+    // The same change while an undo is on its way: the approval is left where it was.
+    arm();
+    let (kind, message) = store.refused(&UNDO, Some(&reapproved.to_string()));
+    assert_eq!(kind, "approval-moved", "{name}: {message}");
+    assert_eq!(
+        store.check(id, KIND, None)["record"],
+        recorded["record"],
+        "{name}: a refused undo removes nothing"
+    );
+    assert_eq!(store.undo(&reapproved), current, "{name}");
+    assert_eq!(store.check(id, KIND, None)["state"], "absent", "{name}");
+}
+
+#[test]
+fn a_file_edited_while_an_approval_is_being_admitted_is_never_approved() {
+    let (store, armed) = Store::screened();
+    let id = store.seed();
+    raced(&store, "notes", &id, &|| {
+        std::fs::write(&armed, "").expect("the check is armed");
+    });
+    assert!(
+        !armed.exists(),
+        "the check made its edit each time it was armed"
+    );
+}
+
+/// What the second of two writers [`in_turn`] is held back from while the first holds the
+/// document.
+#[derive(Clone, Copy, PartialEq)]
+enum Waits {
+    /// Its read: it takes the document's hold before anything else, as an approval does.
+    BeforeItsRead,
+    /// Its write alone: it is read and admitted first, as every other document write is.
+    BeforeItsWrite,
+}
+
+/// Run `first` until its admission, start `second` while it is held there, let `first` go, and
+/// answer what each printed: two writers of one document, the second arriving after the first
+/// has made its last read and before it writes.
+fn in_turn(
+    store: &Store,
+    gate: &std::path::Path,
+    first: (&[&str], &Value),
+    second: (&[&str], &Value),
+    waits: Waits,
+) -> (Output, Output) {
+    let entered = PathBuf::from(format!("{}.entered", gate.display()));
+    let wait = |until: &dyn Fn() -> bool, what: &str| {
+        let started = std::time::Instant::now();
+        while !until() {
+            if started.elapsed() > std::time::Duration::from_secs(60) {
+                // Nothing is left waiting on the gate once this fails.
+                let _ = std::fs::remove_file(gate);
+                panic!("{what}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    };
+    std::fs::write(gate, "").expect("the gate");
+    std::thread::scope(|scope| {
+        let ahead = scope.spawn(|| store.run(first.0, Some(&first.1.to_string())));
+        wait(
+            &|| entered.exists(),
+            "the first write reaches its admission",
+        );
+        // Left in place for a writer admitted before it waits, whose check then passes at once.
+        if waits == Waits::BeforeItsRead {
+            std::fs::remove_file(&entered).expect("the first write's mark");
+        }
+        let behind = scope.spawn(|| store.run(second.0, Some(&second.1.to_string())));
+        // llmlint: ignore-block[tests_hold_no_nonfunctional_thresholds] A writer waiting on a lock emits nothing to synchronise on, so what is observed, decided and asserted here is the absence of its next step for this long. It bounds nothing about speed: under the lock that step cannot happen however slow the machine is, so the wait can never fail a correct build, only give an unheld second writer time to be caught.
+        std::thread::sleep(std::time::Duration::from_millis(750));
+        let overtook = match waits {
+            Waits::BeforeItsRead => entered.exists() || behind.is_finished(),
+            Waits::BeforeItsWrite => behind.is_finished(),
+        };
+        // Let both go before anything is asserted: a writer left waiting on the gate would
+        // keep this scope, and so the failing test, from ever ending.
+        std::fs::remove_file(gate).expect("the gate");
+        let answers = (
+            ahead.join().expect("the first writer"),
+            behind.join().expect("the second writer"),
+        );
+        let _ = std::fs::remove_file(&entered);
+        assert!(
+            !overtook,
+            "the second writer got past the first while the first held the document"
+        );
+        // llmlint: ignore-end[tests_hold_no_nonfunctional_thresholds]
+        answers
+    })
+}
+
+/// Two approvals of the document `id` in `store`, and an undo against a newer approval both
+/// ways round, each second writer arriving after the first's last read and before its write.
+fn takes_turns(store: &Store, gate: &std::path::Path, id: &str) {
+    let other = store.attest_other(id);
+    let before = store.shown(id);
+    let ada = request(&store.snapshot(id, BAR), "ada", None);
+    let grace = request(&store.snapshot(id, "bar-2"), "grace", None);
+    let (record_1, record_2) = (record(BAR), record("bar-2"));
+    let untouched = |what: &str| {
+        let shown = store.shown(id);
+        assert_eq!(shown["content"], before["content"], "{what}");
+        assert_eq!(
+            shown["metadata"]["myapp.size"], before["metadata"]["myapp.size"],
+            "{what}"
+        );
+        assert_eq!(store.check(id, OTHER_KIND, None)["record"], other, "{what}");
+    };
+
+    // A newer approval arriving after ada's last read and before her write waits for her
+    // write, is decided on what she left, and stands.
+    let (first, second) = in_turn(
+        store,
+        gate,
+        (&record_1, &ada),
+        (&record_2, &grace),
+        Waits::BeforeItsRead,
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(answer(&first)["key"], ada["key"]);
+    assert_eq!(answer(&second)["key"], grace["key"]);
+    let held = store.check(id, KIND, Some("bar-2"));
+    assert_eq!(held["state"], "valid", "{held}");
+    assert_eq!(held["record"]["by"], "grace", "{held}");
+    untouched("after two records");
+
+    // A newer approval arriving while an undo of the older one is about to write: the undo
+    // has nothing of its own key left to remove — grace's replaced it — so ada's is refused
+    // and grace's, recorded again meanwhile, stands.
+    let (first, second) = in_turn(
+        store,
+        gate,
+        (&record_2, &grace),
+        (&UNDO, &ada),
+        Waits::BeforeItsRead,
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(1), "{}", stdout(&second));
+    assert!(stderr(&second).contains("next:"), "{}", stderr(&second));
+    let held = store.check(id, KIND, Some("bar-2"));
+    assert_eq!(held["state"], "valid", "{held}");
+    assert_eq!(held["record"]["by"], "grace", "{held}");
+    untouched("after a refused undo");
+
+    // And the other way round: grace's undo is about to write when ada's approval arrives.
+    // The undo removes grace's record, and ada's — decided after it — is recorded and stands.
+    let (first, second) = in_turn(
+        store,
+        gate,
+        (&UNDO, &grace),
+        (&record_1, &ada),
+        Waits::BeforeItsRead,
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    let held = store.check(id, KIND, Some(BAR));
+    assert_eq!(held["state"], "valid", "{held}");
+    assert_eq!(held["record"]["by"], "ada", "{held}");
+    untouched("after an undo and a record");
+}
+
+#[test]
+fn two_approvals_of_one_file_take_turns_from_before_the_read_each_is_decided_on() {
+    let (store, gate) = Store::screened_by(WAITING_CHECK);
+    let id = store.seed();
+    takes_turns(&store, &gate, &id);
+}
+
+#[test]
+fn an_ordinary_document_write_waits_for_an_approval_holding_the_file() {
+    let (store, gate) = Store::screened_by(WAITING_CHECK);
+    let id = store.seed();
+    let other = store.attest_other(&id);
+    let ada = request(&store.snapshot(&id, BAR), "ada", None);
+    let set = [
+        "document",
+        "metadata",
+        "set",
+        &id,
+        "myapp.note",
+        "\"later\"",
+    ];
+
+    // The key is set after the approval's last read and before its write. An ordinary write is
+    // read and admitted first, so it is its write that waits for the approval's: the record
+    // lands on the document that was read and the key lands beside it.
+    let (first, second) = in_turn(
+        &store,
+        &gate,
+        (&record(BAR), &ada),
+        (&set, &Value::Null),
+        Waits::BeforeItsWrite,
+    );
+    assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+    assert_eq!(answer(&first)["key"], ada["key"]);
+    let shown = store.shown(&id);
+    assert_eq!(shown["metadata"]["myapp.note"], "later", "{shown}");
+    assert_eq!(store.check(&id, KIND, None)["record"]["by"], "ada");
+    assert_eq!(store.check(&id, OTHER_KIND, None)["record"], other);
+}
+
+#[test]
+fn a_hosted_document_refuses_a_record_and_an_undo_before_anything_is_written() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let other = store.attest_other(&id);
+        // A snapshot still answers: it reads, and writes nothing.
+        let first = request(&store.snapshot(&id, BAR), "ada", None);
+
+        // Since that snapshot a person has edited the document in the tracker and somebody
+        // else has approved it as it now reads — the two things a write made on an earlier
+        // read would silently write over.
+        store.edit_by_hand(name, &id);
+        store.json(&[
+            "document", "attest", &id, "--kind", KIND, "--by", "grace", "--bar", "bar-9",
+        ]);
+        let before = store.shown(&id);
+        let newer = store.check(&id, KIND, None)["record"].clone();
+        assert_eq!(newer["by"], "grace", "{name}: {newer}");
+        let current = request(&store.snapshot(&id, "bar-9"), "ada", None);
+        let wrote = store.watch_for_a_write(name);
+
+        // Under the key of what was first read and under the key of what it holds now, a
+        // record and an undo each fail, answer no approval and send the tracker no write.
+        for approved in [&first, &current] {
+            for verb in [
+                record(BAR).to_vec(),
+                record("bar-9").to_vec(),
+                UNDO.to_vec(),
+            ] {
+                let (kind, message) = store.refused(&verb, Some(&approved.to_string()));
+                assert_eq!(kind, "approval-unconditional", "{name}: {message}");
+                assert!(message.contains("next:"), "{name}: {message}");
+            }
+        }
+        assert!(
+            !wrote.load(std::sync::atomic::Ordering::SeqCst),
+            "{name}: a refused approval sent the tracker a write"
+        );
+
+        // The edit, the newer approval, the other kind's record and the caller's key stand.
+        let after = store.shown(&id);
+        assert_eq!(after, before, "{name}: nothing of the document moved");
+        assert!(
+            after["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("Added")),
+            "{name}: {after}"
+        );
+        assert!(
+            after["metadata"].get("myapp.size").is_some(),
+            "{name}: {after}"
+        );
+        assert_eq!(store.check(&id, KIND, None)["record"], newer, "{name}");
+        assert_eq!(
+            store.check(&id, OTHER_KIND, None)["record"],
+            other,
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn a_source_hosted_over_stdio_answers_a_snapshot_and_refuses_both_writes_unconditional() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.subdirectory("hosted");
+    sandbox.project_document(&document(&json!({
+        "notes": {"plugin": "subprocess", "config": {
+            "command": onetaskgraph_e2e_support::source_binary(),
+            "settings": {"kind": "local-md", "config": {"root": root}}}},
+    })));
+    let store = Store {
+        notes: root,
+        sandbox,
+        board: None,
+        linear: None,
+    };
+    let id = store.seed();
+    let before = std::fs::read(store.notes.join("documents").join("design.md")).expect("the file");
+    let approved = request(&store.snapshot(&id, BAR), "ada", None).to_string();
+    for verb in [record(BAR).to_vec(), UNDO.to_vec()] {
+        let (kind, message) = store.refused(&verb, Some(&approved));
+        assert_eq!(kind, "approval-unconditional", "{message}");
+        assert!(message.contains("next:"), "{message}");
+    }
+    assert_eq!(
+        std::fs::read(store.notes.join("documents").join("design.md")).expect("the file"),
+        before,
+        "a refused approval writes nothing"
+    );
+}
+
+#[test]
+fn an_older_key_never_undoes_a_newer_approval() {
+    let store = Store::hosted();
+    store.seed();
+    for name in STORES {
+        let id = store.design_in(name);
+        let other = store.attest_other(&id);
+        let first = request(&store.snapshot(&id, BAR), "ada", None);
+        store.record(&first, BAR);
+
+        // The document is edited and approved again, as it now reads, by somebody else.
+        store.edit_by_hand(name, &id);
+        let newer = store.snapshot(&id, BAR);
+        assert_ne!(newer["key"], first["key"], "{name}");
+        assert_eq!(
+            store.record(&request(&newer, "grace", Some("ada")), BAR),
+            newer
+        );
+        let standing = store.check(&id, KIND, Some(BAR));
+        assert_eq!(
+            (&standing["state"], &standing["record"]["by"]),
+            (&json!("valid"), &json!("grace")),
+            "{name}"
+        );
+        let before = store.shown(&id);
+
+        let (kind, message) = store.refused(&UNDO, Some(&first.to_string()));
+        assert_eq!(kind, "approval-superseded", "{name}: {message}");
+        assert_eq!(
+            store.shown(&id),
+            before,
+            "{name}: a refused undo writes nothing"
+        );
+        assert_eq!(store.check(&id, KIND, Some(BAR)), standing, "{name}");
+        assert_eq!(
+            store.check(&id, OTHER_KIND, None)["record"],
+            other,
+            "{name}"
+        );
+
+        // Its own key undoes it, and the other kind and the caller's key still stand.
+        let own = request(&newer, "grace", Some("ada"));
+        assert_eq!(store.undo(&own), newer, "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+        assert_eq!(
+            store.check(&id, OTHER_KIND, None)["record"],
+            other,
+            "{name}"
+        );
+        assert_eq!(store.shown(&id)["metadata"]["myapp.size"], 1, "{name}");
+    }
+}
+
+#[test]
+fn a_record_written_by_document_attest_is_undone_by_the_key_of_what_it_holds() {
+    // The record an approval writes is the one every attestation reader reads, so the other
+    // way round holds too: a record `document attest` wrote is under the key a snapshot of the
+    // same content, kind and bar answers.
+    let store = Store::hosted();
+    let id = store.seed();
+    let snapshot = store.snapshot(&id, BAR);
+    store.json(&[
+        "document", "attest", &id, "--kind", KIND, "--by", "ada", "--bar", BAR,
+    ]);
+    assert_eq!(store.undo(&request(&snapshot, "ada", None)), snapshot);
+    assert_eq!(store.check(&id, KIND, None)["state"], "absent");
+}
+
+#[test]
+fn a_request_that_is_not_one_is_refused_before_any_source_is_read() {
+    let store = Store::hosted();
+    let id = store.seed();
+    let file = store.notes.join("documents").join("design.md");
+    let before = std::fs::read(&file).expect("the document's file");
+    let snapshot = store.snapshot(&id, BAR);
+    let key = snapshot["key"].as_str().expect("a key");
+    let hex = &key["v1:".len()..];
+    let with = |member: &str, value: Value| {
+        let mut request = request(&snapshot, "ada", Some("grace"));
+        request[member] = value;
+        request.to_string()
+    };
+    let mut without_a_key = request(&snapshot, "ada", None);
+    without_a_key
+        .as_object_mut()
+        .expect("an object")
+        .remove("key");
+    let malformed = [
+        (String::new(), "the request"),
+        ("not JSON".to_owned(), "the request"),
+        ("[]".to_owned(), "the request"),
+        // Its members in order, as an array: a request is an object alone.
+        (
+            json!([snapshot["board_copy"], snapshot["key"], "ada", null]).to_string(),
+            "the request",
+        ),
+        (without_a_key.to_string(), "the request"),
+        (with("approved", json!(true)), "the request"),
+        (with("actor", json!(7)), "the request"),
+        (with("actor", json!("  ")), "actor"),
+        (with("actor", json!("ada\nlovelace")), "actor"),
+        (with("on_behalf_of", json!("")), "on_behalf_of"),
+        (with("board_copy", json!("design")), "board_copy"),
+        (with("key", json!(hex)), "key"),
+        (with("key", json!(format!("v2:{hex}"))), "key"),
+        (
+            with("key", json!(format!("v1:{}", hex.to_uppercase()))),
+            "key",
+        ),
+        (with("key", json!(format!("v1:{hex}0"))), "key"),
+    ];
+    let undo = UNDO.to_vec();
+    for (input, names) in &malformed {
+        for verb in [record(BAR).to_vec(), undo.clone()] {
+            let (kind, message) = store.refused(&verb, Some(input));
+            assert_eq!(kind, "invalid-approval", "{input}: {message}");
+            assert!(message.starts_with(names), "{input}: {message}");
+            assert!(message.contains("next:"), "{input}: {message}");
+        }
+    }
+    // A kind and a bar are held to the attestation's own syntax.
+    let good = request(&snapshot, "ada", None).to_string();
+    for (arguments, input) in [
+        (
+            vec![
+                "document",
+                "approval",
+                "snapshot",
+                &id,
+                "--kind",
+                "two words",
+                "--bar",
+                BAR,
+            ],
+            None,
+        ),
+        (
+            vec![
+                "document", "approval", "snapshot", &id, "--kind", KIND, "--bar", "  ",
+            ],
+            None,
+        ),
+        (
+            vec![
+                "document", "approval", "record", "--kind", KIND, "--bar", " ",
+            ],
+            Some(&good),
+        ),
+        (
+            vec!["document", "approval", "undo", "--kind", "a/b"],
+            Some(&good),
+        ),
+    ] {
+        let (kind, message) = store.refused(&arguments, input.map(String::as_str));
+        assert_eq!(kind, "invalid-attestation", "{arguments:?}: {message}");
+    }
+    // An unqualified id, a source nothing configures and a document the source does not hold.
+    let (kind, _) = store.refused(
+        &[
+            "document", "approval", "snapshot", "design", "--kind", KIND, "--bar", BAR,
+        ],
+        None,
+    );
+    assert_eq!(kind, "invalid-id");
+    let elsewhere = with("board_copy", json!("nowhere:design"));
+    let missing = with("board_copy", json!("notes:no-such-document"));
+    for verb in [record(BAR).to_vec(), undo] {
+        assert_eq!(store.refused(&verb, Some(&elsewhere)).0, "unknown-source");
+        assert_eq!(store.refused(&verb, Some(&missing)).0, "no-such-item");
+    }
+    assert_eq!(
+        std::fs::read(&file).expect("the file"),
+        before,
+        "nothing was written"
+    );
+    assert_eq!(store.check(&id, KIND, None)["state"], "absent");
+}
+
+#[test]
+fn a_source_with_no_write_side_answers_a_snapshot_and_refuses_both_writes() {
+    let sandbox = Sandbox::new();
+    sandbox.project_document(&document(&json!({
+        "frozen": {"plugin": "in-memory", "config": {
+            "capabilities": {"documents": "native", "writes": "unsupported"},
+            "documents": [{"id": "D-1", "title": "Design", "content": "The design.",
+                           "project": null, "labels": []}]}},
+    })));
+    let store = Store {
+        notes: sandbox.subdirectory("notes"),
+        sandbox,
+        board: None,
+        linear: None,
+    };
+    let approved = request(&store.snapshot("frozen:D-1", BAR), "ada", None).to_string();
+    for verb in [record(BAR).to_vec(), UNDO.to_vec()] {
+        let (kind, message) = store.refused(&verb, Some(&approved));
+        assert_eq!(kind, "not-writable", "{message}");
+        assert!(message.contains("next:"), "{message}");
+    }
+}
+
+#[test]
+fn a_snapshot_reads_as_text_and_a_record_and_an_undo_answer_json_without_the_flag() {
+    let store = Store::hosted();
+    let id = store.seed();
+    let snapshot = store.snapshot(&id, BAR);
+    let printed = stdout(&store.exits(
+        &[
+            "document", "approval", "snapshot", &id, "--kind", KIND, "--bar", BAR,
+        ],
+        None,
+        0,
+    ));
+    assert_eq!(
+        printed.trim_end(),
+        format!("{id}\t{}", snapshot["key"].as_str().expect("a key"))
+    );
+    // What a caller hands back is JSON whatever the output format, and a refusal without
+    // `--json` leaves standard output empty.
+    let approved = request(&snapshot, "ada", None).to_string();
+    assert_eq!(
+        answer(&store.exits(&record(BAR), Some(&approved), 0)),
+        snapshot
+    );
+    assert_eq!(answer(&store.exits(&UNDO, Some(&approved), 0)), snapshot);
+    let refused = store.exits(&record(BAR), Some("{}"), 1);
+    assert_eq!(stdout(&refused), "");
+    assert!(
+        stderr(&refused).contains("the request"),
+        "{}",
+        stderr(&refused)
+    );
+}
+
+#[test]
+fn a_request_named_by_input_is_read_from_that_file_and_a_missing_one_is_refused() {
+    let store = Store::hosted();
+    let id = store.seed();
+    let snapshot = store.snapshot(&id, BAR);
+    let file = store.notes.join("../approval.json");
+    std::fs::write(&file, request(&snapshot, "ada", Some("grace")).to_string())
+        .expect("the request file is written");
+    let path = file.to_str().expect("a path in UTF-8");
+
+    // Standard input is closed and empty: the request is the file's alone.
+    let mut recording = record(BAR).to_vec();
+    recording.extend(["--input", path]);
+    assert_eq!(answer(&store.exits(&recording, None, 0)), snapshot);
+    assert_eq!(store.check(&id, KIND, Some(BAR))["state"], "valid");
+    let mut undoing = UNDO.to_vec();
+    undoing.extend(["--input", path]);
+    assert_eq!(answer(&store.exits(&undoing, None, 0)), snapshot);
+    assert_eq!(store.check(&id, KIND, None)["state"], "absent");
+
+    // `-` is standard input, as leaving the option out is.
+    let approved = request(&snapshot, "ada", None).to_string();
+    let mut piped = record(BAR).to_vec();
+    piped.extend(["--input", "-"]);
+    assert_eq!(answer(&store.exits(&piped, Some(&approved), 0)), snapshot);
+    assert_eq!(answer(&store.exits(&UNDO, Some(&approved), 0)), snapshot);
+
+    let missing = store.notes.join("../no-such-request.json");
+    let missing = missing.to_str().expect("a path in UTF-8");
+    for verb in [&record(BAR)[..], &UNDO[..]] {
+        let mut arguments = verb.to_vec();
+        arguments.extend(["--input", missing]);
+        let (kind, message) = store.refused(&arguments, None);
+        assert_eq!(kind, "invalid-approval");
+        assert!(
+            message.contains("--input") && message.contains("no-such-request.json"),
+            "{message}"
+        );
+    }
+    assert_eq!(store.check(&id, KIND, None)["state"], "absent");
+}
+
+/// The README's section on approvals, from its heading to the next section's.
+fn readme_section() -> String {
+    let readme = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md"),
+    )
+    .expect("README.md is readable");
+    let start = readme
+        .find("### Approving the document a person read")
+        .expect("the README's section on approvals");
+    let end = readme[start..].find("\n## ").expect("a section after it");
+    readme[start..start + end].to_owned()
+}
+
+#[test]
+fn the_readme_s_approval_examples_are_what_the_binary_answers_reads_and_records() {
+    // The three JSON documents the README shows are the answer, the request and the note of
+    // one real approval: the document `seed` writes, of the README's kind against its bar.
+    let section = readme_section();
+    let examples: Vec<Value> = section
+        .split("```json\n")
+        .skip(1)
+        .map(|block| {
+            let text = block.split("\n```").next().expect("a closed block");
+            serde_json::from_str(text).unwrap_or_else(|error| panic!("{error}: {text}"))
+        })
+        .collect();
+    let [answered, asked, noted] = &examples[..] else {
+        panic!("the section shows an answer, a request and a note: {examples:?}");
+    };
+
+    let store = Store::hosted();
+    let schemas = bundle(&store.sandbox);
+    validates(
+        &schemas,
+        "DocumentApproval",
+        answered,
+        "the README's answer",
+    );
+    validates(
+        &schemas,
+        "DocumentApprovalRequest",
+        asked,
+        "the README's request",
+    );
+    validates(&schemas, "ApprovalNote", noted, "the README's note");
+
+    let id = store.seed();
+    assert_eq!(&store.snapshot(&id, BAR), answered);
+    assert_eq!(&store.record(asked, BAR), answered);
+    let checked = store.check(&id, KIND, Some(BAR));
+    assert_eq!(checked["state"], "valid", "{checked}");
+    let note: Value = serde_json::from_str(
+        checked["record"]["note"]
+            .as_str()
+            .expect("the record's note"),
+    )
+    .expect("the note is JSON");
+    assert_eq!(&note, noted);
+    assert_eq!(&store.undo(asked), answered);
+
+    // Each verb's synopsis names flags that verb takes, and the refusal a request that is
+    // not one answers is the kind the table gives it.
+    for line in section
+        .lines()
+        .filter(|line| line.starts_with("onetaskgraph document approval "))
+    {
+        let verb = line.split(' ').nth(3).expect("a verb");
+        let help = stdout(&store.exits(&["document", "approval", verb, "--help"], None, 0));
+        for flag in line
+            .split([' ', '[', ']'])
+            .filter(|word| word.starts_with("--"))
+        {
+            assert!(help.contains(flag), "`{verb} --help` names no {flag}");
+        }
+    }
+    let (kind, _) = store.refused(&record(BAR), Some("{}"));
+    assert!(
+        section.contains(&format!("| `{kind}` |")),
+        "the README's table has no row for {kind}"
+    );
+}
+
+#[test]
+fn a_source_holding_no_documents_refuses_all_three_verbs_naming_it() {
+    let sandbox = Sandbox::new();
+    sandbox.project_document(&document(&json!({
+        "memo": {"plugin": "in-memory", "config": {"capabilities": {"documents": "unsupported"}}},
+    })));
+    let store = Store {
+        notes: sandbox.subdirectory("notes"),
+        sandbox,
+        board: None,
+        linear: None,
+    };
+    let (kind, message) = store.refused(
+        &[
+            "document", "approval", "snapshot", "memo:D-1", "--kind", KIND, "--bar", BAR,
+        ],
+        None,
+    );
+    assert_eq!(kind, "no-documents", "{message}");
+    assert!(
+        message.contains("memo") && message.contains("next:"),
+        "{message}"
+    );
+    let key = format!("v1:{}", "0".repeat(64));
+    let asked = json!({"board_copy": "memo:D-1", "key": key, "actor": "ada", "on_behalf_of": null})
+        .to_string();
+    for verb in [record(BAR).to_vec(), UNDO.to_vec()] {
+        let (_, message) = store.refused(&verb, Some(&asked));
+        assert!(
+            message.contains("memo") && message.contains("next:"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn a_stored_record_that_does_not_read_as_one_is_never_undone() {
+    // A record of the kind a person rewrote by hand names no key this product can compute, so
+    // no request is the one that made it: it is left byte for byte, never removed.
+    let store = Store::hosted();
+    let id = store.seed();
+    let approved = request(&store.snapshot(&id, BAR), "ada", None);
+    store.record(&approved, BAR);
+    let file = store.notes.join("documents").join("design.md");
+    let recorded = std::fs::read_to_string(&file).expect("the document's file");
+    assert!(recorded.contains("content_digest"), "{recorded}");
+    let rewritten = recorded.replace("content_digest", "digest_of_content");
+    std::fs::write(&file, &rewritten).expect("a hand edit");
+
+    let (kind, message) = store.refused(&UNDO, Some(&approved.to_string()));
+    assert_eq!(kind, "approval-superseded", "{message}");
+    assert_eq!(
+        std::fs::read_to_string(&file).expect("the document's file"),
+        rewritten
+    );
+}

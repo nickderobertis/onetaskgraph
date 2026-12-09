@@ -84,6 +84,10 @@ RESPONSE_ROOTS = {
     "document_metadata_set": "MetadataSet",
     "document_attest": "Attested",
     "document_attestation_check": "AttestationCheck",
+    # The document an approval names and the key its content, kind and bar make.
+    "document_approval_snapshot": "DocumentApproval",
+    "document_approval_record": "DocumentApproval",
+    "document_approval_undo": "DocumentApproval",
     "label_list": "QueryResponseOfQualifiedLabel",
     "search": "QueryResponseOfSearchHit",
     "sources_list": "SourceListing",
@@ -200,6 +204,10 @@ CONTRACT_ROOTS = {
     "Attestation",
     "AttestationState",
     "VoidReason",
+    # The request `document approval record` and `undo` read, which their generated methods
+    # take typed, and what the record keeps in its note, which a reader of it parses by name.
+    "DocumentApprovalRequest",
+    "ApprovalNote",
     # One member of a project template's plan graph, which a caller writing a project template
     # models by name.
     "MemberDeclaration",
@@ -538,6 +546,10 @@ COMMAND_OPTIONS: dict[tuple[str, ...], dict[str, OptionShape]] = {
         (noun, *verb): {"kind": OptionShape(type="str", placeholder="KIND")}
         for noun in ("task", "project", "document")
         for verb in (("attest",), ("attestation", "check"))
+    },
+    **{
+        ("document", "approval", verb): {"kind": OptionShape(type="str", placeholder="KIND")}
+        for verb in ("snapshot", "record", "undo")
     },
     # `project attestation check --tasks` narrows its tasks by the categories each names.
     ("project", "attestation", "check"): {
@@ -1040,6 +1052,8 @@ def operands(command: tuple[str, ...]) -> tuple[str, ...]:
             return ("id",)
         case ("task", "digest"):
             return ("id",)
+        case ("document", "approval", "snapshot"):
+            return ("id",)
         case ("task" | "project" | "document", "show" | "deps" | "copy"):
             return ("id",)
         case ("project", "graph"):
@@ -1081,6 +1095,10 @@ REQUIRED_OPTIONS: dict[tuple[str, ...], tuple[str, ...]] = {
     # An attestation names its kind, who attests and the bar; a check names the kind.
     **{(noun, "attest"): ("kind", "by", "bar") for noun in ("task", "project", "document")},
     **{(noun, "attestation", "check"): ("kind",) for noun in ("task", "project", "document")},
+    # An approval's key binds a kind and a bar; an undo matches the bar its record holds.
+    ("document", "approval", "snapshot"): ("kind", "bar"),
+    ("document", "approval", "record"): ("kind", "bar"),
+    ("document", "approval", "undo"): ("kind",),
     # A comments listing has no instant to read from without `--since`.
     ("task", "comments"): ("since",),
 }
@@ -1147,6 +1165,12 @@ DOCUMENT_COMMANDS: dict[tuple[str, ...], DocumentCommand] = {
     ),
     ("task", "link", "remove-many"): DocumentCommand(
         option="input", parameter="batch", model="LinkBatch"
+    ),
+    ("document", "approval", "record"): DocumentCommand(
+        option="input", parameter="request", model="DocumentApprovalRequest"
+    ),
+    ("document", "approval", "undo"): DocumentCommand(
+        option="input", parameter="request", model="DocumentApprovalRequest"
     ),
 }
 

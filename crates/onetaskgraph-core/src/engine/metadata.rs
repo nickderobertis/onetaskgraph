@@ -186,17 +186,7 @@ impl Engine {
                 .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })?;
             let at = read.version.unwrap_or_default();
             if source.source().order_versions(&at, version) != Some(std::cmp::Ordering::Equal) {
-                return Err(EngineError::VersionMoved {
-                    id: id.to_string(),
-                    expected: version.to_owned(),
-                    held: Box::new(crate::cache::WriteResult {
-                        version: Some(at.clone()),
-                        parts: None,
-                        status: None,
-                        priority: None,
-                    }),
-                    found: at,
-                });
+                return Err(moved(id, version, at));
             }
             stored = Some((read.classification, read.repositories, read.project));
         }
@@ -219,7 +209,35 @@ impl Engine {
             Option<onetaskgraph_plugin_api::NativeId>,
         )>,
     ) -> Result<MetadataSet, EngineError> {
-        let read = stored.is_some();
+        let document = self
+            .write_document_entry(source, id, key, value, stored, None)
+            .await?
+            .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })?;
+        answer(source, id, key, &document.metadata, document.location)
+    }
+
+    /// [`write_read_document`](Self::write_read_document), answering the document as the source
+    /// left it rather than the one key written: what a write that must hold what it left to
+    /// what it read — an approval — compares.
+    async fn write_document_entry(
+        &self,
+        source: &ResolvedSource,
+        id: &GlobalId,
+        key: &MetadataKey,
+        value: &Value,
+        stored: Option<(
+            onetaskgraph_plugin_api::Classification,
+            Vec<onetaskgraph_plugin_api::Repository>,
+            Option<onetaskgraph_plugin_api::NativeId>,
+        )>,
+        held: Option<HeldWrite<'_>>,
+    ) -> Result<Option<onetaskgraph_plugin_api::Document>, EngineError> {
+        // A write its source cannot condition is sent unprimed, so the source reads the
+        // document itself as the first half of its write and keeps what that read finds.
+        let read = stored.is_some()
+            && held
+                .as_ref()
+                .is_none_or(|held| held.hold == WriteHold::SourceConditional);
         let exposure = Exposure::of_entry(key.as_str(), value);
         let rewrite = match stored {
             Some(stored) => {
@@ -247,23 +265,82 @@ impl Engine {
         let mut value = value.clone();
         rewrite.value(&mut value);
         let value = &value;
+        // Admission can take as long as the caller's policy does, so a write held to the read
+        // it was decided on reads the document once more after it, immediately before the
+        // write, and sends nothing when anything moved it since.
+        if let Some(held) = &held {
+            let now = source
+                .source()
+                .get_document(&id.native)
+                .await
+                .map_err(|error| source_failed(source, error))?
+                .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })?;
+            if !unmoved(source, held.read, &now) {
+                return Ok(None);
+            }
+        }
         // The write takes what the read above left, rather than reading the document again.
         let primed = read
             && source
                 .source()
                 .write_context(&id.native)
                 .is_some_and(|context| source.source().prime_write(&id.native, &context, None));
-        let written = source
+        let write = source
             .source()
-            .set_document_metadata(&id.native, key, value)
-            .await;
+            .set_document_metadata(&id.native, key, value);
+        let written = match &held {
+            // A source holding the document checks it and writes it as one step: the hold
+            // tells it which write is the one held.
+            Some(held) if held.hold == WriteHold::SourceConditional => {
+                let version = held.read.version.clone().unwrap_or_default();
+                onetaskgraph_plugin_api::HeldVersion::scope(
+                    std::sync::Arc::new(onetaskgraph_plugin_api::HeldVersion::new(
+                        id.native.clone(),
+                        version,
+                    )),
+                    write,
+                )
+                .await
+            }
+            _ => write.await,
+        };
         if primed {
             source.source().unprime(&id.native);
         }
-        let document = written
+        written
             .map_err(|error| source_failed(source, error))?
-            .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })?;
-        answer(source, id, key, &document.metadata, document.location)
+            .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })
+            .map(Some)
+    }
+
+    /// Set one key of the document `read` is, admitted on that read as
+    /// [`set_read_document_metadata`] admits it, only while the document is still as `read`
+    /// found it once the write has been admitted: it is read once more, immediately before
+    /// the write, and held to `read` by [`unmoved`]. Answers the document as the source left
+    /// it, or `None` — nothing having been sent — when it had moved.
+    ///
+    /// [`set_read_document_metadata`]: Self::set_read_document_metadata
+    pub(super) async fn write_held_document_entry(
+        &self,
+        source: &ResolvedSource,
+        id: &GlobalId,
+        key: &MetadataKey,
+        value: &Value,
+        held: HeldWrite<'_>,
+    ) -> Result<Option<onetaskgraph_plugin_api::Document>, EngineError> {
+        self.write_document_entry(
+            source,
+            id,
+            key,
+            value,
+            Some((
+                held.read.classification,
+                held.read.repositories.clone(),
+                held.read.project.clone(),
+            )),
+            Some(held),
+        )
+        .await
     }
 
     /// Set one key of the document `read` is, as that read found it: who may read it is taken
@@ -314,6 +391,56 @@ impl Engine {
             });
         }
         Ok(source)
+    }
+}
+
+/// What holds a document write to the read it was decided on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WriteHold {
+    /// The source holds the document, and checks it and writes it as one step.
+    SourceConditional,
+    /// The source can hold nothing: the document is read again immediately before the write.
+    HostRechecked,
+}
+
+/// A document write held to the read it was decided on.
+pub(super) struct HeldWrite<'a> {
+    /// The document as it was read.
+    pub(super) read: &'a onetaskgraph_plugin_api::Document,
+    /// What holds the write to that read.
+    pub(super) hold: WriteHold,
+}
+
+/// Whether the document `now` reads is still the one `read` found: by the version its source
+/// gave both, where it gives one it can order, and otherwise — a source reporting no version
+/// of a document, as a folder of Markdown does — by the whole record, which is then all there
+/// is to hold a write to.
+pub(super) fn unmoved(
+    source: &ResolvedSource,
+    read: &onetaskgraph_plugin_api::Document,
+    now: &onetaskgraph_plugin_api::Document,
+) -> bool {
+    let order = |a: &str, b: &str| source.source().order_versions(a, b);
+    match (read.version.as_deref(), now.version.as_deref()) {
+        (Some(read), Some(now)) if order(read, read) == Some(std::cmp::Ordering::Equal) => {
+            order(now, read) == Some(std::cmp::Ordering::Equal)
+        }
+        _ => read == now,
+    }
+}
+
+/// The refusal of a write held to `expected` of a document found at `found`.
+fn moved(id: &GlobalId, expected: &str, found: String) -> EngineError {
+    EngineError::VersionMoved {
+        id: id.to_string(),
+        expected: expected.to_owned(),
+        held: Box::new(crate::cache::WriteResult {
+            version: Some(found.clone()),
+            parts: None,
+            status: None,
+            priority: None,
+        }),
+        found,
     }
 }
 

@@ -23,6 +23,8 @@ if TYPE_CHECKING:
         CommentWritten,
         CopyReport,
         DeletedComment,
+        DocumentApproval,
+        DocumentApprovalRequest,
         DocumentDetail,
         EffectiveConfig,
         FieldsReport,
@@ -82,6 +84,7 @@ if TYPE_CHECKING:
 POSITIONALS: dict[tuple[str, ...], tuple[str, ...]] = {
     ("cache", "clear"): ("source",),
     ("document", "answers"): ("id",),
+    ("document", "approval", "snapshot"): ("id",),
     ("document", "attest"): ("id",),
     ("document", "attestation", "check"): ("id",),
     ("document", "copy"): ("ids",),
@@ -529,6 +532,232 @@ class GeneratedClient:
             replace=replace,
             sanitize_dry_run=sanitize_dry_run,
             set=set,
+        )
+
+    @overload
+    async def document_approval_record(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[False] | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval: ...
+
+    @overload
+    async def document_approval_record(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[True],
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun: ...
+
+    @overload
+    async def document_approval_record(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun: ...
+
+    async def document_approval_record(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun:
+        """Run ``onetaskgraph document approval record``."""
+        return await self._invoke(
+            ["document", "approval", "record"],
+            _models.DocumentApproval | _models.SanitizeDryRun,
+            kind=kind,
+            bar=bar,
+            default_sources=default_sources,
+            page_size=page_size,
+            reject=reject,
+            replace=replace,
+            sanitize_dry_run=sanitize_dry_run,
+            set=set,
+            term_scope=_strings("document_approval_record", "term_scope", term_scope),
+            input="-",
+            stdin=_document("document_approval_record", _models.DocumentApprovalRequest, request),
+        )
+
+    @overload
+    async def document_approval_snapshot(
+        self,
+        id: GlobalId | str,
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[False] | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval: ...
+
+    @overload
+    async def document_approval_snapshot(
+        self,
+        id: GlobalId | str,
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[True],
+        set: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun: ...
+
+    @overload
+    async def document_approval_snapshot(
+        self,
+        id: GlobalId | str,
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun: ...
+
+    async def document_approval_snapshot(
+        self,
+        id: GlobalId | str,
+        kind: str,
+        bar: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun:
+        """Run ``onetaskgraph document approval snapshot``."""
+        return await self._invoke(
+            ["document", "approval", "snapshot"],
+            _models.DocumentApproval | _models.SanitizeDryRun,
+            id=id,
+            kind=kind,
+            bar=bar,
+            default_sources=default_sources,
+            page_size=page_size,
+            reject=reject,
+            replace=replace,
+            sanitize_dry_run=sanitize_dry_run,
+            set=set,
+        )
+
+    @overload
+    async def document_approval_undo(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[False] | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval: ...
+
+    @overload
+    async def document_approval_undo(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[True],
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun: ...
+
+    @overload
+    async def document_approval_undo(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun: ...
+
+    async def document_approval_undo(
+        self,
+        request: DocumentApprovalRequest | Mapping[str, JsonValue],
+        kind: str,
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        term_scope: list[str] | tuple[str, ...] | None = None,
+    ) -> DocumentApproval | SanitizeDryRun:
+        """Run ``onetaskgraph document approval undo``."""
+        return await self._invoke(
+            ["document", "approval", "undo"],
+            _models.DocumentApproval | _models.SanitizeDryRun,
+            kind=kind,
+            default_sources=default_sources,
+            page_size=page_size,
+            reject=reject,
+            replace=replace,
+            sanitize_dry_run=sanitize_dry_run,
+            set=set,
+            term_scope=_strings("document_approval_undo", "term_scope", term_scope),
+            input="-",
+            stdin=_document("document_approval_undo", _models.DocumentApprovalRequest, request),
         )
 
     @overload

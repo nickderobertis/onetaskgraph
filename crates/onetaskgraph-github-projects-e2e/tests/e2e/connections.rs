@@ -168,7 +168,9 @@ fn a_connection_closed_before_its_answer_is_named_beneath_the_failed_send() {
     let closed = said.contains("connection closed before message completed")
         || (cfg!(windows) && said.contains("(os error 10054)"));
     assert!(
-        said.contains("GitHub GraphQL request failed: error sending request for url") && closed,
+        said.contains("GitHub GraphQL request failed while ")
+            && said.contains(": error sending request for url")
+            && closed,
         "the failure names the client's error and the cause beneath it: {said}"
     );
 }
@@ -186,7 +188,8 @@ fn an_answer_cut_short_is_named_beneath_the_failed_read() {
     });
     let said = unreached(&sandbox, &board);
     assert!(
-        said.contains("GitHub GraphQL response could not be read: error decoding response body:"),
+        said.contains("GitHub GraphQL response could not be read while ")
+            && said.contains(": error decoding response body:"),
         "the failure names the cause beneath the client's error: {said}"
     );
 }

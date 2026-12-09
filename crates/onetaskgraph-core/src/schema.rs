@@ -18,6 +18,7 @@ use onetaskgraph_plugin_api::{
 use schemars::{Schema, schema_for};
 use serde_json::{Value, json};
 
+use crate::attestation::approval::{ApprovalNote, DocumentApproval, DocumentApprovalRequest};
 use crate::attestation::{
     Attestation, AttestationCheck, AttestationState, Attested, ProjectAttestationCheck,
     TaskContentDigest, VoidReason,
@@ -58,7 +59,7 @@ use crate::{
 /// that it moves whenever [`schema_bundle`] below emits a different document. The golden
 /// that holds it to that is `PUBLISHED_BUNDLES` in `tests/engine.rs`, which records every
 /// root's schema by digest from this version on.
-pub const SCHEMA_BUNDLE_VERSION: u32 = 76;
+pub const SCHEMA_BUNDLE_VERSION: u32 = 77;
 
 /// The same typed envelope the command line serializes, keeping the payload's root name.
 pub(crate) fn write_answer_schema<T: schemars::JsonSchema>() -> Schema {
@@ -292,6 +293,15 @@ pub fn schema_bundle() -> Value {
     roots.insert("TaskContentDigest", schema_for!(TaskContentDigest));
     roots.insert("AttestationState", schema_for!(AttestationState));
     roots.insert("VoidReason", schema_for!(VoidReason));
+    // The document approval protocol: what `document approval snapshot`, `record` and `undo`
+    // answer, what the last two read on standard input, and the note a recorded approval's
+    // attestation carries as JSON text.
+    roots.insert("DocumentApproval", schema_for!(DocumentApproval));
+    roots.insert(
+        "DocumentApprovalRequest",
+        schema_for!(DocumentApprovalRequest),
+    );
+    roots.insert("ApprovalNote", schema_for!(ApprovalNote));
     // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
 
     roots.insert("CopyReport", write_answer_schema::<CopyReport>());

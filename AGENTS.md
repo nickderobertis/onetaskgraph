@@ -85,7 +85,7 @@ silence. See the note on `Health` below for the one difference it carries delibe
   comment types `Comment`, `CommentBody`, `NewComment`, `CommentOrigin`, `CommentCopy`,
   `AuthorKind` and `TaskDetailRead`; the section types `StoredHeading`, `BodyMarkup` and `SharedBodyMarkup`; the
   metering types `Metering` and `Metered`; the quota types `QuotaReading`, `RequestGate`,
-  `GatedRequest`, `AdmittedRequest` and `ReportedCost`; the metadata-projection types `ProjectedValue` and `ProjectedField`; the `status_mapping` types `StatusMapping`,
+  `GatedRequest`, `AdmittedRequest`, `ReportedCost`, `RequestReport` and `RequestOutcome`; the metadata-projection types `ProjectedValue` and `ProjectedField`; the `status_mapping` types `StatusMapping`,
   `StatusNames`, `StatusName` and `UnmappedStatus`; the image-asset types `Asset`,
   `AssetName`, `AssetContentType`, `AssetPayload`, `AssetUpload`, `AssetUploads`, `AssetWrite`
   and `AssetsWritten`; the clock types `Clock`, `SharedClock` and `WaitCause`; the held-write type `HeldVersion`;
@@ -1709,6 +1709,40 @@ them do; this is the inventory of what is owed, not a status board.
      task's `projected` values, a shortened one included, and each commented task once under
      `tasks`, with no `updated:` board filter and no item read after the listing; a folder of
      Markdown, projecting nothing, holds the same match to its stored metadata.
+179. `document approval snapshot` answers a document's key and writes nothing; `record` under
+     that key writes the kind's attestation — `by` the actor, its note both identities as JSON —
+     which checks `valid`, and under a key the content or the bar has moved past answers the
+     current key, writing nothing; `undo` removes the record its key made, repeatably and
+     whatever the document and the bar have become, refuses a record another key made, and
+     leaves every other kind and metadata key — in a folder of Markdown, the request on standard
+     input or from `--input`.
+180. A file edited while an approval's write is admitted is refused `approval-moved`, writing
+     nothing and approving nothing; an older key never undoes a newer approval, nor any key a
+     stored record that does not read as one; and a request that is not one, a key of another
+     form, a source with no write side or no documents and an unknown document each exit
+     non-zero answering no approval. The README's three examples are what the binary answers,
+     reads and records for the document they name.
+181. A second approval of one file — a newer record, and an undo against one both ways round —
+     started after the first's last read and before its write waits for it and is decided on
+     what it left, and an ordinary document write made at that same moment waits for the
+     approval's write and lands beside it.
+182. On a GitHub board and in Linear a snapshot answers and a record and an undo are each
+     refused `approval-unconditional`, under the key first read and the current one, sending the
+     tracker no write: a person's edit, a newer approval, every other kind and metadata key
+     stand as they were. A source hosted over the stdio plugin protocol is refused the same
+     way, its file byte for byte.
+183. A caller's request gate is handed one `RequestReport` for every HTTP request a GitHub board
+     sends — GraphQL, the quota read, the repository-visibility read and each attachment stage —
+     in the order sent, each retry as the next `attempt`, after that response's readings and
+     cost and before its end, whether it was answered, rate-limited, refused, closed unanswered
+     or cut short after its headers, and none for a request its admission refused; no report
+     holds the credential, a title, a body or an image's bytes; and with no gate, or one that
+     keeps no reports, the board receives the same requests.
+184. A GitHub board's request after a pause longer than `IDLE_CONNECTION_BOUND`, the calling
+     thread parked and its runtime not driven, is answered on a connection opened after the
+     pause — a read, a mutation and an attachment read alike — and a mutation or an upload
+     whose connection closes unanswered, or whose answer is cut short, is sent exactly once and
+     fails naming the operation, that the write's outcome is unknown, and the idle time.
 
 ## The public boundary
 

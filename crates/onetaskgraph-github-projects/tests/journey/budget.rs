@@ -862,6 +862,8 @@ impl Gauge for GitHubGauge<'_> {
         // The session's own answers were read before the window this wait is for came back,
         // so after it they say nothing about the budget: only what is read again does.
         self.latest.clear();
+        super::quota::paused(wait)
+            .unwrap_or_else(|error| panic!("live-session quota pause cannot be recorded: {error}"));
         super::say(&format!(
             "the {SESSION_NAME} live session is pausing {wait} s, until {until} (UTC epoch \
              seconds), under the 40% rule"

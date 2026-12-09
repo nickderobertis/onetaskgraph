@@ -3721,6 +3721,49 @@ answers with the refusal, nothing sent for it — so sending only the items not 
 lands them, and nothing is written twice. With no gate installed, every source sends exactly
 what it sends without one.
 
+**Every request's outcome: `RequestGate::request_reported`.** The same gate is handed a
+`RequestReport` of every HTTP request a reporting source sends, so the program embedding the
+store can keep, in its own records, what the store sent and what became of it. The method is
+defaulted to doing nothing, so a gate written before it compiles unchanged. A report holds:
+
+| Field | What it says |
+| --- | --- |
+| `source` | The name the configuration gives the source that sent the request. |
+| `sent_at` | When it was sent. |
+| `operation` | The source's own name for what it sent: a GraphQL document's inventory name (`updating an issue's body`), a REST endpoint's template (`GET /repos/{owner}/{repo}`), an attachment request's stage (`asset upload`). Never a URL holding an id. |
+| `kind` | An open vocabulary; a GitHub board says `query`, `mutation`, `rest` or `asset`. |
+| `attempt` | 1 for a first send, 2 for its first retry, and so on. |
+| `request_bytes` | The size of the request body sent. |
+| `response_bytes` | The size of the response body read; `null` when none was read. |
+| `idle_ms` | Milliseconds since this source's previous response finished; `null` for its first request. |
+| `elapsed_ms` | Milliseconds from the send to the response read, or to the failure. |
+| `outcome` | `answered`; `rate-limited`, refused by a limiter so it never ran; `refused`, answered and not done for any other reason; or `transport-error`, no whole response read, so whether it took effect is unknown. |
+| `http_status` | The status of the response whose headers arrived; `null` only when none arrived, so a response cut short after its headers keeps it. |
+| `error` | The transport error's text; `null` unless `outcome` is `transport-error`. |
+
+**When it is delivered.** Exactly once for every request sent, each retry as its own report
+with the next `attempt`, whatever became of the request; after any `after_response` and
+`cost_reported` its response carried and before its `request_ended`; and inline on the call
+that sent it, so a failing call's report reaches the gate before that call returns its error. A
+request `before_request` refused was never sent and has no report, and with no gate installed
+nothing is reported and nothing else changes. **What it never holds:** the credential, a
+request's variables or body, or any of a response's body — names, sizes, times and a status —
+and `error` has the credential removed. Both types are `#[non_exhaustive]`: a later field or
+outcome is an addition, and a caller reads a report and never constructs one. The store decides
+nothing about where a report goes: it has no trace file, no environment variable and no message
+bus of its own. A GitHub board reports every request it sends — GraphQL, the quota read, the
+repository-visibility read and each attachment request; a Linear source and a folder of
+Markdown do not report yet, and a stdio plugin's own requests are not carried over the protocol.
+
+**A request that fails in transit says what it was doing.** A GitHub board keeps no connection
+idle longer than 10 seconds — GitHub closes an idle one within thirty, and a request written
+onto a connection closed during a pause fails — and a send that fails, or an answer that cannot
+be read to its end, names the operation, says when it was a write whose outcome is unknown, and
+says how long the source had been idle: `GitHub GraphQL request failed while updating an
+issue's body (a write: it may or may not have taken effect), 47s after this source's previous
+response: error sending request …: connection closed before message completed`. Such a request
+is never sent again by the store: a write may have landed.
+
 **A task owns its classification.** Who may read a task is its own declaration and every
 repository it names, and nothing else: all-public repositories leave it public unless it says
 `private`, and any private or unknown one makes it private. The project it is filed under never
@@ -4006,6 +4049,98 @@ tasks a review still owes, and exits `0` exactly when there are none. No filter 
 a decision of its own was taken against. A library caller reaches it as
 `Engine::task_content_digest`. The store records and checks and decides nothing else: who may
 attest, and which kinds anything requires, are the caller's.
+
+### Approving the document a person read
+
+`document attest` records on whatever the document holds when it runs. An approval is a
+decision about what a person *saw*, so it is three verbs, and the store carries the key between
+them — a caller stores the key and hands it back, and never parses one or computes a digest:
+
+```sh
+onetaskgraph document approval snapshot notes:design --kind design-approval --bar bar-1 --json
+onetaskgraph document approval record --kind design-approval --bar bar-1 [--input FILE]
+onetaskgraph document approval undo --kind design-approval [--input FILE]
+```
+
+`snapshot` writes nothing and answers the document and its key:
+
+```json
+{
+  "board_copy": "notes:design",
+  "key": "v1:9608675bbb6a32288a0ba186bdb1dc581219cd5ad416033449aef5a447e3d9b7"
+}
+```
+
+The key is opaque and versioned — `v1:` and 64 hex digits — and binds the `content_digest`
+above (no key excluded), the kind and the bar, so it moves when any of the three does. `ID` is
+a qualified document id, `--kind` an attestation kind and `--bar` one line that is not blank.
+
+`record` and `undo` read one JSON object — on standard input, or from the file `--input` names
+— of these four members and no other: the snapshot, who approved (`actor`, one line, not
+blank), and whom they approved for (`on_behalf_of`, the same, or `null`, which leaving it out
+also means):
+
+```json
+{
+  "board_copy": "notes:design",
+  "key": "v1:9608675bbb6a32288a0ba186bdb1dc581219cd5ad416033449aef5a447e3d9b7",
+  "actor": "ada",
+  "on_behalf_of": "grace"
+}
+```
+
+Both always print JSON, and exit `0` only with a `{"board_copy", "key"}` answer:
+
+- **`record`** computes the document's key again. While it is still the key given it writes the
+  kind's attestation and answers **that key**: an ordinary record, `by` the actor, `bar` the
+  bar, `content_digest` the store's own, and `note` the JSON text below, so `document
+  attestation check` reads it as it reads any other and both identities read back by machine.
+  When the content or the bar has moved it writes nothing and answers the document's
+  **current** key, so a caller comparing the key it sent with the key it got knows whether to
+  show the document again.
+- **`undo`** removes the kind's record when it is the one the key given made, and answers that
+  key once no such record is left — so it is repeatable, and a document holding no record of
+  the kind is already undone. The record is matched by the key it was recorded under, its own
+  bar and the content it cleared, never by what the document or the bar are now. A record under
+  any other key is a different approval: it is left, and the command exits non-zero. Every
+  other kind's record and every other metadata key stays as it was.
+
+```json
+{
+  "actor": "ada",
+  "on_behalf_of": "grace"
+}
+```
+
+Everything else exits `1` with the problem and a next action on standard error and, under
+`--json`, a failure document in place of an answer:
+
+| `kind` | What happened |
+| --- | --- |
+| `invalid-approval` | The request is not one: not JSON, an unknown or missing member, a blank or multi-line `actor` or `on_behalf_of`, an id that is not qualified, or a key of a form or version this build does not write. Refused before any source is read. |
+| `invalid-attestation` | `--kind` or `--bar` is malformed. Refused before any source is read. |
+| `approval-moved` | The document changed after the read the write was decided on, or the store refused the write because it had. Nothing was written. |
+| `approval-overtaken` | The source answered the write holding content other than the content that was approved: the record does not hold, and a check answers it `void`. |
+| `approval-superseded` | `undo` found a record of the kind that another key made. It was left. |
+| `approval-unconditional` | The source can make no write conditional on what was read — a GitHub board, Linear and a stdio plugin — so the write is refused. Nothing was written. |
+| `approval-unconfirmed` | The source answered the write with a document that does not hold what was written. |
+
+A source that cannot be written, cannot be reached or does not hold the document fails as it
+does for `document metadata set`, which is the write both verbs make.
+
+**What holds each write to the document that was read is the backend's own, and it differs:**
+
+| Source | What a `record` or an `undo` is held by |
+| --- | --- |
+| A folder of Markdown | An exclusive lock on the lock file beside the document, taken before the read the write is decided on and held through the comparison, the replacement of the file — written whole beside it, then renamed over it — and the confirmation. Every document write this store makes takes that lock, from any process, so none lands in between. A program that edits the file without the lock is seen only up to the last comparison before the replacement. |
+| An `in-memory` source | The comparison and the write are one step under the source's own lock: a document that is not the one read is refused, nothing written. |
+| A GitHub board, Linear | **Refused as `approval-unconditional`, exit `1`, before anything is written.** Neither takes a precondition on a write, and both keep a document's metadata in its body, so a write made on any earlier read sends that read's body: driven against both, it wrote over a person's edit and over a newer approval made in between, answered success, and left nothing to detect it by. `snapshot` still answers, and `document attest` still records there. |
+| Any other source, a stdio plugin included | Refused as `approval-unconditional` before anything is written. `snapshot` still answers. |
+
+A record never reads `valid` over content other than the content it names, on any source. A library caller reaches
+the three as `Engine::document_approval_snapshot`, `record_document_approval` and
+`undo_document_approval`; the store decides nothing about who may approve or which kinds
+anything requires.
 
 ## Writing a source in another language
 

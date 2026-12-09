@@ -249,7 +249,8 @@ const MAIN_WAIT_SECONDS: u64 = 25 * 60;
 /// main record completing, which it does only after its own cleanup, is what keeps the lane's
 /// credentialed writes in one process at a time. A main entry point that ended without completing
 /// its record, or one that has not completed it by the bound, failed or never ran, and this one
-/// refuses before spending anything.
+/// refuses before spending anything. A quota pause is published separately and refuses this
+/// dependent on its next poll; it cannot add a 25-minute wait to hourly quota pauses.
 async fn wait_for_current_main(
     directory: &std::path::Path,
     current: &onetaskgraph_github_live::quota::CurrentSession<'_>,
@@ -275,6 +276,11 @@ async fn wait_for_current_main(
     loop {
         match onetaskgraph_github_live::quota::require_current_main(directory, current) {
             Ok(()) => return Ok(()),
+            Err(error) if directory.join("main.paused").exists() => {
+                return Err(format!(
+                    "{error}; the main entry point paused for quota; this dependent did not run"
+                ));
+            }
             // Its marker follows its final flush, so the record now is the record it left.
             Err(_) if ended.exists() => {
                 return onetaskgraph_github_live::quota::require_current_main(directory, current)

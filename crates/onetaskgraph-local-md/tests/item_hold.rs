@@ -272,3 +272,117 @@ async fn a_removal_that_would_read_back_as_more_than_that_key_gone_writes_nothin
         "nothing was written"
     );
 }
+
+const DESIGN: &str = "---\ntitle: Design\n---\nThe design.\n";
+
+/// Every document write the folder makes, by name, each run against the document `D-1`.
+type DocumentWrite = fn(&dyn TaskSource, &tokio::runtime::Runtime);
+
+const DOCUMENT_WRITES: [(&str, DocumentWrite); 5] = [
+    ("a replacement", |source, runtime| {
+        let write = replacement(source, runtime);
+        runtime
+            .block_on(source.write_document(&write))
+            .expect("a replacement");
+    }),
+    ("a rendered replacement", |source, runtime| {
+        let write = replacement(source, runtime);
+        runtime
+            .block_on(source.write_document_rendered(&write, &std::collections::BTreeMap::new()))
+            .expect("a rendered replacement");
+    }),
+    ("a replacement with its assets", |source, runtime| {
+        let write = replacement(source, runtime);
+        let assets = onetaskgraph_plugin_api::AssetWrite {
+            assets: Vec::new(),
+            recorded_assets: None,
+        };
+        runtime
+            .block_on(source.write_document_with_assets(&write, None, &assets))
+            .expect("a replacement with its assets");
+    }),
+    ("a metadata write", |source, runtime| {
+        let key = onetaskgraph_plugin_api::MetadataKey::new("myapp.note").expect("a key");
+        runtime
+            .block_on(source.set_document_metadata(&NativeId("D-1".to_owned()), &key, &json!(1)))
+            .expect("a metadata write");
+    }),
+    ("a deletion", |source, runtime| {
+        runtime
+            .block_on(source.delete_document(&NativeId("D-1".to_owned())))
+            .expect("a deletion");
+    }),
+];
+
+/// The document `D-1` as `source` holds it, retitled, as a write replacing it.
+fn replacement(
+    source: &dyn TaskSource,
+    runtime: &tokio::runtime::Runtime,
+) -> onetaskgraph_plugin_api::ItemWrite<onetaskgraph_plugin_api::Document> {
+    let mut item = runtime
+        .block_on(source.get_document(&NativeId("D-1".to_owned())))
+        .expect("a read")
+        .expect("the document");
+    item.title = "Design, replaced".to_owned();
+    onetaskgraph_plugin_api::ItemWrite {
+        target: Some(item.id.clone()),
+        item,
+        depends_on: Vec::new(),
+    }
+}
+
+#[test]
+fn every_document_write_waits_for_another_instance_holding_the_document() {
+    for (name, write) in DOCUMENT_WRITES {
+        let root = tempfile::tempdir().expect("a folder");
+        fs::create_dir_all(root.path().join("documents")).expect("documents");
+        fs::write(root.path().join("documents/D-1.md"), DESIGN).expect("a document");
+        let id = NativeId("D-1".to_owned());
+        let first = instance(root.path());
+        assert!(
+            first
+                .hold_item(MetadataRecord::Document, &id)
+                .expect("held"),
+            "{name}"
+        );
+        // As above: the second instance says when it starts, the first lets go only after
+        // that, and exclusion is the order of the release and the write's end.
+        let (asking, asked) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn({
+            let root = root.path().to_owned();
+            move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .build()
+                    .expect("a runtime");
+                let second = instance(&root);
+                asking.send(()).expect("the test is listening");
+                write(second.as_ref(), &runtime);
+                std::time::Instant::now()
+            }
+        });
+        asked.recv().expect("the second instance is writing");
+        // Room for a write that waited for nothing to land before the release below.
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            fs::read_to_string(root.path().join("documents/D-1.md")).expect("the document"),
+            DESIGN,
+            "{name}: nothing is written while the document is held"
+        );
+        let released = std::time::Instant::now();
+        first.release_item(MetadataRecord::Document, &id);
+        let written_at = writer.join().expect("the write");
+        assert!(
+            written_at >= released,
+            "{name} landed only once the holder let go"
+        );
+        assert_ne!(
+            fs::read_to_string(root.path().join("documents/D-1.md")).unwrap_or_default(),
+            DESIGN,
+            "{name} then landed"
+        );
+        assert!(
+            !root.path().join("documents/D-1.md.lock").exists(),
+            "{name}: no lock is left"
+        );
+    }
+}

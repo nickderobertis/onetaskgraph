@@ -219,6 +219,10 @@ impl onetaskgraph_plugin_api::RequestGate for Latched {
     fn request_ended(&self) {
         self.gate.request_ended();
     }
+
+    fn request_reported(&self, report: &onetaskgraph_plugin_api::RequestReport) {
+        self.gate.request_reported(report);
+    }
 }
 
 #[async_trait::async_trait]

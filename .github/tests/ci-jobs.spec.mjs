@@ -18,7 +18,30 @@ const FOUR = {
 const TESTS = ["test-linux", "test-windows", "test-macos"];
 // Each job's execution limit. The three test jobs hold 40 minutes, by the user's decision of
 // 2026-10-31: passing runs reached 29.8 minutes against 30, so ordinary variance cancelled them.
-const TIMEOUT_MINUTES = { lint: 30, "test-linux": 40, "test-windows": 40, "test-macos": 40 };
+// test-linux holds 55 on the release pull request alone, where it also runs the pool-maintenance
+// step (8 to 12 minutes) after those tests: release run 48056802172 was cancelled at 40 twice
+// with every test passed and that step still running.
+const RELEASE_LINUX_MINUTES = 55;
+const TIMEOUT_MINUTES = {
+  lint: 30,
+  "test-linux": `\${{ startsWith(github.head_ref, 'release-plz-') && ${RELEASE_LINUX_MINUTES} || 40 }}`,
+  "test-windows": 40,
+  "test-macos": 40,
+};
+// The limits a job must not hold instead: its neighbours, the one that was refused before, none
+// at all, and for test-linux either of its two limits alone or the pair the other way round.
+const OTHER_LIMITS = (id) =>
+  typeof TIMEOUT_MINUTES[id] === "number"
+    ? [TIMEOUT_MINUTES[id] - 1, TIMEOUT_MINUTES[id] + 1, 45, undefined]
+    : [
+        40,
+        RELEASE_LINUX_MINUTES,
+        45,
+        undefined,
+        `\${{ startsWith(github.head_ref, 'release-plz-') && 40 || ${RELEASE_LINUX_MINUTES} }}`,
+        `\${{ startsWith(github.head_ref, 'release-plz-') && ${RELEASE_LINUX_MINUTES + 1} || 40 }}`,
+        `\${{ startsWith(github.head_ref, 'release-plz-') && ${RELEASE_LINUX_MINUTES} || 41 }}`,
+      ];
 // The release branch runs exactly the same four required jobs as every other branch.
 const PULL_REQUEST = "github.event_name == 'pull_request'";
 const CONDITIONS = {
@@ -330,12 +353,12 @@ test("a job missing, renamed, given a needs edge or another timeout is refused",
       all["ci.yml"].jobs[id].needs = ["deny"];
     }, /needs edge/);
     const limit = TIMEOUT_MINUTES[id];
-    for (const minutes of [limit - 1, limit + 1, 45, undefined])
+    for (const minutes of OTHER_LIMITS(id))
       refuses(
         (all) => {
           all["ci.yml"].jobs[id]["timeout-minutes"] = minutes;
         },
-        new RegExp(`${id} has timeout-minutes other than ${limit}`),
+        { test: (problem) => problem.includes(`${id} has timeout-minutes other than ${limit}`) },
       );
     refuses((all) => {
       all["ci.yml"].jobs[id].if = "github.event_name == 'push'";

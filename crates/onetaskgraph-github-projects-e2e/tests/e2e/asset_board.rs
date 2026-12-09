@@ -293,6 +293,9 @@ struct State {
     assets: BTreeMap<String, Vec<u8>>,
     refusal: Option<Refusal>,
     disconnect: Option<Stage>,
+    /// Every request this board received and closed the connection of with nothing answered,
+    /// by its stage: received, though [`Self::calls`] holds only what was answered.
+    disconnected: Vec<Stage>,
     truncate: Option<Stage>,
     /// Each content creation the board counted, at the time its request arrived.
     creations: VecDeque<Duration>,
@@ -396,6 +399,7 @@ impl Board {
                 if state.disconnect.is_some() && state.disconnect == stage {
                     disconnect = true;
                     state.disconnect = None;
+                    state.disconnected.extend(stage);
                 }
 
                 if state.truncate.is_some() && state.truncate == stage {
@@ -648,6 +652,10 @@ impl Board {
     }
     pub fn disconnect_next(&self, stage: Stage) {
         self.state.lock().unwrap().disconnect = Some(stage);
+    }
+    /// Every request [`Self::disconnect_next`] closed unanswered, by its stage, in order.
+    pub fn disconnected(&self) -> Vec<Stage> {
+        self.state.lock().unwrap().disconnected.clone()
     }
     pub fn truncate_next(&self, stage: Stage) {
         self.state.lock().unwrap().truncate = Some(stage);
