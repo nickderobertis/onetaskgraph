@@ -37,8 +37,28 @@ use crate::template::Sha256Digest;
 /// The info string of the fenced block that holds the record.
 pub const BLOCK_INFO: &str = "json onetaskgraph-approval";
 
-/// The version of the record this build writes and reads.
-pub const SCHEMA: u32 = 1;
+/// The version of the record this build writes and reads, which is the only one there is: it
+/// serialises as `1` and reads back from nothing else, so a record of another version is not
+/// one this build can hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SchemaOne;
+
+impl Serialize for SchemaOne {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(1)
+    }
+}
+
+impl<'de> Deserialize<'de> for SchemaOne {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        match u32::deserialize(deserializer)? {
+            1 => Ok(Self),
+            other => Err(serde::de::Error::custom(format!(
+                "approval record schema {other} is not 1"
+            ))),
+        }
+    }
+}
 
 /// The summary of the collapsed block every field but the visible line sits in.
 const SUMMARY: &str = "Approval details";
@@ -46,8 +66,8 @@ const SUMMARY: &str = "Approval details";
 /// The record one approval comment carries, in the order its block spells it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApprovalComment {
-    /// The record's version: [`SCHEMA`].
-    pub schema: u32,
+    /// The record's version, `1`.
+    pub schema: SchemaOne,
     /// The kind of attestation.
     pub kind: AttestationKind,
     /// The noun the visible line approves: the `--label` given, or the kind.
@@ -143,7 +163,7 @@ impl ApprovalComment {
     }
 
     /// The record `body` carries, when it carries one this build reads: the first fenced
-    /// [`BLOCK_INFO`] block whose JSON is a record of [`SCHEMA`]. Anything else — no block, a
+    /// [`BLOCK_INFO`] block whose JSON is a record of [`SchemaOne`]. Anything else — no block, a
     /// block that does not parse, another version — is `None`, read as text.
     #[must_use]
     pub fn read(body: &str) -> Option<Self> {
@@ -156,9 +176,7 @@ impl ApprovalComment {
                 .by_ref()
                 .take_while(|line| line.trim_end() != "```")
                 .collect();
-            return serde_json::from_str::<Self>(&json.join("\n"))
-                .ok()
-                .filter(|record| record.schema == SCHEMA);
+            return serde_json::from_str::<Self>(&json.join("\n")).ok();
         }
         None
     }
@@ -220,7 +238,7 @@ mod tests {
 
     fn approval(on_behalf_of: Option<&str>) -> ApprovalComment {
         ApprovalComment {
-            schema: SCHEMA,
+            schema: SchemaOne,
             kind: AttestationKind::new("design-approval").expect("a kind"),
             label: label("Design"),
             content_digest: Sha256Digest::of(b"content"),

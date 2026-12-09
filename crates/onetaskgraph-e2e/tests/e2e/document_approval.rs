@@ -1084,6 +1084,90 @@ fn an_approval_comment_past_the_first_page_is_read_edited_and_deleted() {
 }
 
 #[test]
+fn an_older_key_never_deletes_a_newer_approval_comment() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let first = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&first, BAR);
+
+        // Edited and approved again: the one comment now names the new content.
+        store.edit_by_hand(name, &id);
+        let newer = request(&store.snapshot(&id, BAR), ACTOR, Some("grace"));
+        store.record(&newer, BAR);
+        let held = store.approval_comments(name, &id);
+        assert_eq!(held.len(), 1, "{name}: {held:?}");
+
+        // The first key is not the comment's: the undo is refused, deleting nothing.
+        let wrote = store.watch_for_a_write(name);
+        let (kind, message) = store.refused(&UNDO, Some(&first.to_string()));
+        assert_eq!(kind, "approval-superseded", "{name}: {message}");
+        assert!(
+            !wrote.load(std::sync::atomic::Ordering::SeqCst),
+            "{name}: a refused undo wrote"
+        );
+        assert_eq!(store.approval_comments(name, &id), held, "{name}");
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+
+        // Its own key deletes it.
+        store.undo(&newer);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+    }
+}
+
+#[test]
+fn an_approval_comment_answers_a_check_before_a_record_of_the_kind_in_the_body() {
+    // `document attest` still writes its record into a hosted document's body; an approval
+    // never does. Where both are held the comment is the approval a check reads, and once the
+    // comment is undone the body's record — which no approval verb writes or removes — reads
+    // again.
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let in_body = store.json(&[
+            "document", "attest", &id, "--kind", KIND, "--by", "carol", "--bar", "bar-0",
+        ])["record"]
+            .clone();
+        assert_eq!(
+            store.check(&id, KIND, None)["record"],
+            in_body,
+            "{name}: with no comment the body's record answers"
+        );
+        let authored = store.authored(&id);
+
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
+        let checked = store.check(&id, KIND, Some(BAR));
+        assert_eq!(checked["state"], "valid", "{name}: {checked}");
+        assert_eq!(
+            checked["record"]["by"], ACTOR,
+            "{name}: the comment answers first: {checked}"
+        );
+        assert_eq!(
+            store.authored(&id),
+            authored,
+            "{name}: the body's record is left as it was"
+        );
+
+        store.undo(&approved);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(
+            store.check(&id, KIND, None)["record"],
+            in_body,
+            "{name}: the body's record answers again"
+        );
+        assert_eq!(store.authored(&id), authored, "{name}");
+    }
+}
+
+#[test]
 fn a_label_that_is_not_one_is_refused_before_any_source_is_read() {
     let store = Store::hosted();
     store.seed();

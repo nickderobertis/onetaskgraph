@@ -5737,7 +5737,16 @@ impl TaskSource for LinearSource {
                 json!({"id":comment.0,"input":{"body":body.as_str()}}),
             )
             .await?;
-        written_document_comment(&data, MutationRoot::CommentUpdate, &viewer).map(Some)
+        let written = written_document_comment(&data, MutationRoot::CommentUpdate, &viewer)?;
+        if written.comment.id != *comment {
+            return Err(SourceError::Malformed {
+                message: format!(
+                    "Linear answered an edit of comment {} with comment {}",
+                    comment.0, written.comment.id.0
+                ),
+            });
+        }
+        Ok(Some(written))
     }
     async fn delete_document_comment(
         &self,
@@ -6597,6 +6606,15 @@ impl LinearSource {
         let Some(node) = data.get("document").filter(|value| !value.is_null()) else {
             return Ok(None);
         };
+        let answered = backend_id(node, "id")?;
+        if answered != held.id.0 {
+            return Err(SourceError::Malformed {
+                message: format!(
+                    "Linear answered the comments of document {} with document {answered}",
+                    held.id.0
+                ),
+            });
+        }
         let content = backend_id(node, "documentContentId")?.to_owned();
         let connection = node.get("comments").ok_or_else(|| SourceError::Malformed {
             message: "missing document comments".into(),
@@ -6615,7 +6633,13 @@ impl LinearSource {
             .ok_or_else(|| SourceError::Malformed {
                 message: "missing document comments pageInfo".into(),
             })?;
-        let next = if info.get("hasNextPage").and_then(Value::as_bool) == Some(true) {
+        let more = info
+            .get("hasNextPage")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| SourceError::Malformed {
+                message: "missing or non-boolean document comments pageInfo.hasNextPage".into(),
+            })?;
+        let next = if more {
             let cursor = str_at(info, "endCursor")?;
             if after == Some(cursor) {
                 return Err(SourceError::Malformed {

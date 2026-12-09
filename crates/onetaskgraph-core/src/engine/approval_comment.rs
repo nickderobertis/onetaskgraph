@@ -20,7 +20,7 @@ use crate::attestation::approval::{
     ApprovalError, ApprovalKey, ApprovalRecorded, ApprovalWrite, DocumentApproval,
     DocumentApprovalRequest,
 };
-use crate::attestation::approval_comment::{ApprovalComment, SCHEMA};
+use crate::attestation::approval_comment::{ApprovalComment, SchemaOne};
 use crate::attestation::{Attestation, AttestationKind, AttestationLabel, now};
 use crate::resolve::ResolvedSource;
 
@@ -60,7 +60,7 @@ impl Engine {
             several => return Err(ambiguous(id, kind, several).into()),
         };
         let record = ApprovalComment {
-            schema: SCHEMA,
+            schema: SchemaOne,
             kind: kind.clone(),
             label: match label {
                 Some(label) => label.clone(),
@@ -91,9 +91,10 @@ impl Engine {
                 .map_err(|error| source_failed(source, error))?
                 .ok_or_else(|| unconfirmed(id, kind, ApprovalWrite::Recorded))?,
         };
+        // What the source answers it holds is the record sent, field for field: `at` read back
+        // to the second is the instant written, so the whole record compares.
         let holds = trusted(&written, kind).is_some_and(|read| {
-            read.content_digest == record.content_digest
-                && ApprovalKey::of_record(&read.attestation()) == request.key
+            read == record && ApprovalKey::of_record(&read.attestation()) == request.key
         }) && existing
             .as_ref()
             .is_none_or(|comment| *comment == written.comment.id);
