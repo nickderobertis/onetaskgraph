@@ -25,6 +25,20 @@ local_path() {
   printf '%s\n' "$path"
 }
 download() { case "$1" in file://*) cp "$(local_path "$1")" "$2";; *) curl -fsSL "$1" -o "$2";; esac; }
+# libarchive's bsdtar reads a .zip. Windows ships it as System32\tar.exe, which Git Bash's own
+# GNU tar shadows on PATH, so it is found there by name; unzip and zipinfo, which some Git Bash
+# installations lack, are the fallback.
+zip_bsdtar() {
+  if command -v bsdtar >/dev/null 2>&1; then command -v bsdtar; return 0; fi
+  case "$(uname -s)" in
+    MINGW*|MSYS*|CYGWIN*)
+      windows_root=${SYSTEMROOT:-${SystemRoot:-${WINDIR:-${windir:-}}}}
+      [ -n "$windows_root" ] && command -v cygpath >/dev/null 2>&1 || return 1
+      candidate="$(cygpath -u "$windows_root")/System32/tar.exe"
+      [ -f "$candidate" ] && printf '%s\n' "$candidate";;
+    *) return 1;;
+  esac
+}
 
 while [ "$#" -gt 0 ]; do
   case "$1" in
@@ -79,14 +93,25 @@ case "$ext" in
     links=$(printf '%s\n' "$metadata" | awk '$1 ~ /^[lh]/ { print }')
     ;;
   zip)
-    members=$(unzip -Z1 "$tmp/$name") || die 65 "archive is unreadable: $name"
-    metadata=$(zipinfo -l "$tmp/$name") || die 65 "archive metadata is unreadable: $name"
-    links=$(printf '%s\n' "$metadata" | awk '$1 ~ /^l/ { print }')
+    zip_tar=$(zip_bsdtar) || zip_tar=
+    if [ -z "$zip_tar" ] && ! { command -v unzip >/dev/null 2>&1 && command -v zipinfo >/dev/null 2>&1; }; then
+      die 69 "no tool to read a .zip archive is installed: install bsdtar (Windows ships it as %SystemRoot%\\System32\\tar.exe), or both unzip and zipinfo"
+    fi
+    if [ -n "$zip_tar" ]; then
+      members=$("$zip_tar" -tf "$tmp/$name") || die 65 "archive is unreadable: $name"
+      metadata=$("$zip_tar" -tvf "$tmp/$name") || die 65 "archive metadata is unreadable: $name"
+      members=$(printf '%s\n' "$members" | tr -d '\r')
+      metadata=$(printf '%s\n' "$metadata" | tr -d '\r')
+    else
+      members=$(unzip -Z1 "$tmp/$name") || die 65 "archive is unreadable: $name"
+      metadata=$(zipinfo -l "$tmp/$name") || die 65 "archive metadata is unreadable: $name"
+    fi
+    links=$(printf '%s\n' "$metadata" | awk '$1 ~ /^[lh]/ { print }')
     ;;
 esac
 printf '%s\n' "$members" | awk '/^[\\\/]/ || /^[A-Za-z]:/ || /(^|[\\\/])\.\.($|[\\\/])/ { bad=1 } END { exit bad }' || die 65 "archive contains an unsafe member path"
 [ -z "$links" ] || die 65 "archive contains a link entry"
-case "$ext" in tar.gz) tar -xzf "$tmp/$name" -C "$tmp/unpack" || die 74 "could not extract $name";; zip) unzip -q "$tmp/$name" -d "$tmp/unpack" || die 74 "could not extract $name";; esac
+case "$ext" in tar.gz) tar -xzf "$tmp/$name" -C "$tmp/unpack" || die 74 "could not extract $name";; zip) if [ -n "$zip_tar" ]; then "$zip_tar" -xf "$tmp/$name" -C "$tmp/unpack"; else unzip -q "$tmp/$name" -d "$tmp/unpack"; fi || die 74 "could not extract $name";; esac
 [ -f "$tmp/unpack/$binary" ] && [ ! -L "$tmp/unpack/$binary" ] || die 65 "archive binary is not a regular file"
 install -m 755 "$tmp/unpack/$binary" "$install_dir/$binary" || die 74 "could not install into $install_dir"
 printf 'installed %s to %s\n' "$version" "$install_dir/$binary"
