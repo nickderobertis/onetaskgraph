@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.6](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.5...onetaskgraph-core-v0.18.6) - 2026-12-09
+
+### Added
+
+- record a hosted document's approval as one comment on it ([#4179](https://github.com/nickderobertis/onetaskgraph/pull/4179))
+
 ## [0.18.4](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.3...onetaskgraph-core-v0.18.4) - 2026-12-09
 
 ### Added
