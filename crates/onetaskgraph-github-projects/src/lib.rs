@@ -642,6 +642,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use onetaskgraph_plugin_api::ProjectedValue;
+use onetaskgraph_plugin_api::WrittenBy;
 use onetaskgraph_plugin_api::{
     Capabilities, Classification, ClosedAs, Comment, CommentBody, CommentOrigin, Completion,
     ContradictedItem, Coverage, Cursor, DependencyEdge, DependencyEndpoint, DependencyKind,
@@ -17976,8 +17977,15 @@ fn comment_from(value: &Value) -> Result<Comment, SourceError> {
 /// `comment`, marked whether `viewer` — the login the token signs in as — wrote it. A bot's
 /// login is spelled `<login>[bot]` and never matches a person's.
 fn written_by(comment: Comment, viewer: &str) -> DocumentComment {
-    let by_viewer = comment.author.as_deref() == Some(viewer);
-    DocumentComment { comment, by_viewer }
+    let written_by = if comment.author.as_deref() == Some(viewer) {
+        WrittenBy::ThisSource
+    } else {
+        WrittenBy::Another
+    };
+    DocumentComment {
+        comment,
+        written_by,
+    }
 }
 
 /// The page of comments one issue node carries, resumed from `after`.

@@ -22,7 +22,7 @@
 //!
 //! A comment counts only when it carries that block for the kind asked about and the identity
 //! the source's own credential writes as wrote it
-//! ([`DocumentComment::by_viewer`](onetaskgraph_plugin_api::DocumentComment::by_viewer)). A block
+//! ([`DocumentComment::written_by`](onetaskgraph_plugin_api::DocumentComment::written_by)). A block
 //! in anybody else's comment is text.
 
 use chrono::{DateTime, Utc};
@@ -174,11 +174,15 @@ impl ApprovalComment {
             if line.trim_end().strip_prefix("```") != Some(BLOCK_INFO) {
                 continue;
             }
-            let json: Vec<&str> = lines
-                .by_ref()
-                .take_while(|line| line.trim_end() != "```")
-                .collect();
-            return serde_json::from_str::<Self>(&json.join("\n")).ok();
+            // The block ends at its closing fence; one the body never closes is no record.
+            let mut json = Vec::new();
+            for line in lines.by_ref() {
+                if line.trim_end() == "```" {
+                    return serde_json::from_str::<Self>(&json.join("\n")).ok();
+                }
+                json.push(line);
+            }
+            return None;
         }
         None
     }
@@ -302,6 +306,10 @@ mod tests {
         assert_eq!(ApprovalComment::read(&other), None);
         let broken = written.authored().replace("\"kind\"", "\"kinds\"");
         assert_eq!(ApprovalComment::read(&broken), None);
+        let authored = written.authored();
+        let unclosed = &authored[..authored.rfind("```").expect("a closing fence")];
+        assert!(unclosed.contains(BLOCK_INFO), "{unclosed}");
+        assert_eq!(ApprovalComment::read(unclosed), None);
     }
 
     #[test]

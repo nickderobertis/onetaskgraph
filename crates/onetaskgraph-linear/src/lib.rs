@@ -553,7 +553,7 @@ use onetaskgraph_plugin_api::{
     ProjectFilter, ProjectQuery, Repository, SecretResolver, SourceError, SourceName, SourcePlugin,
     Status, StatusCategory, StatusMapping, StatusName, Support, Task, TaskDetailRead, TaskQuery,
     TaskRef, TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, UpdatedField,
-    WriteSupport,
+    WriteSupport, WrittenBy,
 };
 use schemars::{Schema, schema_for};
 use secrecy::{ExposeSecret, SecretString};
@@ -7648,13 +7648,14 @@ fn written_comment(data: &Value, root: MutationRoot) -> Result<Comment, SourceEr
 /// One document comment as Linear answers it, marked whether `viewer` — the id of the user
 /// this source's key acts as — wrote it. A comment an integration wrote names no user.
 fn document_comment(v: &Value, viewer: &str) -> Result<DocumentComment, SourceError> {
-    let by_viewer = match v.get("user") {
-        Some(Value::Null) | None => false,
-        Some(user) => str_at(user, "id")? == viewer,
+    let written_by = match v.get("user") {
+        Some(Value::Null) | None => WrittenBy::Another,
+        Some(user) if str_at(user, "id")? == viewer => WrittenBy::ThisSource,
+        Some(_) => WrittenBy::Another,
     };
     Ok(DocumentComment {
         comment: map_comment(v)?,
-        by_viewer,
+        written_by,
     })
 }
 

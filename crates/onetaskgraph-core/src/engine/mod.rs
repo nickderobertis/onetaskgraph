@@ -1440,7 +1440,7 @@ pub enum EngineError {
          next: delete all but one of them on the document, or remove every one with `document \
          approval undo --kind {kind}`, then approve it again.",
         count = comments.len(),
-        comments = comments.join(", ")
+        comments = comments.iter().map(|comment| comment.0.as_str()).collect::<Vec<_>>().join(", ")
     )]
     ApprovalAmbiguous {
         /// The document, by qualified id.
@@ -1448,7 +1448,7 @@ pub enum EngineError {
         /// The kind of attestation.
         kind: crate::attestation::AttestationKind,
         /// Each approval comment of the kind, by its source's own id, in the order read.
-        comments: Vec<String>,
+        comments: Vec<NativeId>,
     },
 
     /// `project graph --group-by` met a task whose value under the key is neither a string

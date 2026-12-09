@@ -9,7 +9,7 @@
 //! nothing. An undo deletes every one of them once one is under the request's key. The
 //! document's body and metadata are never written.
 
-use onetaskgraph_plugin_api::{CommentBody, DocumentComment, NativeId, PageRequest};
+use onetaskgraph_plugin_api::{CommentBody, DocumentComment, NativeId, PageRequest, WrittenBy};
 
 use super::boundary::{Exposure, Held};
 use super::comment::rewritten_body;
@@ -254,7 +254,7 @@ impl Engine {
 
 /// The record of `kind` `comment` carries, when its source's own credential wrote it.
 fn trusted(comment: &DocumentComment, kind: &AttestationKind) -> Option<ApprovalComment> {
-    if !comment.by_viewer {
+    if comment.written_by != WrittenBy::ThisSource {
         return None;
     }
     ApprovalComment::read(&comment.comment.body).filter(|record| record.kind == *kind)
@@ -264,7 +264,7 @@ fn ambiguous(id: &GlobalId, kind: &AttestationKind, held: &[Found]) -> EngineErr
     EngineError::ApprovalAmbiguous {
         id: id.clone(),
         kind: kind.clone(),
-        comments: held.iter().map(|held| held.id.0.clone()).collect(),
+        comments: held.iter().map(|held| held.id.clone()).collect(),
     }
 }
 

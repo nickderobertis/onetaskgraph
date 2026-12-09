@@ -1595,6 +1595,48 @@ fn an_approval_comment_naming_another_document_is_not_this_one_s_approval() {
 }
 
 #[test]
+fn a_hosted_approval_comment_says_its_label_and_name_literally() {
+    let store = Store::hosted();
+    store.seed();
+    let label = "[Design](https://example.com) *now*";
+    for name in HOSTS {
+        let id = store.design_in(name);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, Some("@grace_b"));
+        let mut verb = record(BAR).to_vec();
+        verb.extend(["--label", label]);
+        store.exits(&verb, Some(&approved.to_string()), 0);
+        let held = store.approval_comments(name, &id);
+        let [(_, body)] = held.as_slice() else {
+            panic!("{name}: one approval comment: {held:?}");
+        };
+        // Neither a link, emphasis nor a mention: every such character is escaped.
+        let shown = visible(body);
+        assert!(
+            shown[0].starts_with(
+                "✅ \\[Design\\]\\(https://example.com\\) \\*now\\* approved by \\@grace\\_b · "
+            ),
+            "{name}: {}",
+            shown[0]
+        );
+        // The record keeps both as they were given.
+        let read = ApprovalComment::read(body).expect("the comment carries its record");
+        assert_eq!(read.label.as_str(), label, "{name}");
+        assert_eq!(
+            read.on_behalf_of
+                .as_ref()
+                .map(|principal| principal.as_str()),
+            Some("@grace_b"),
+            "{name}"
+        );
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+    }
+}
+
+#[test]
 fn a_label_that_is_not_one_is_refused_before_any_source_is_read() {
     let store = Store::hosted();
     store.seed();

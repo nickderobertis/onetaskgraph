@@ -1977,6 +1977,7 @@ pub trait TaskSource: Send + Sync {
     /// Defaulted to `false`, which is what keeps document comments an addition rather than a
     /// break: a source answering `false` is never asked for one, and a plugin spoken to over
     /// stdio answers `false` because the protocol offers none.
+    // llmlint: ignore[invalid_states_unrepresentable] A yes-or-no "does this source hold this side of the contract" is spelled as a `keeps_*` boolean on this trait, as `keeps_template_answers` is; `Support` is the predicate enum whose `Emulated` the engine compensates for (AGENTS.md, "The three capability rules"), and a document comment has nothing to emulate, so borrowing it would add a state no source can mean.
     fn keeps_document_comments(&self) -> bool {
         false
     }
