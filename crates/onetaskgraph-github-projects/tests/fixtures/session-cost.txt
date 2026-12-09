@@ -1,4 +1,4 @@
-requests 243
+requests 244
 node count 336657
 
 requests per call
@@ -42,7 +42,7 @@ requests per call
     1    7463  node-count and point-cost reconciliation while reading a batch of issues with their comments and dependencies for a copy
     1   25150  node-count and point-cost reconciliation while reading a board page with first comments
     1    6095  node-count and point-cost reconciliation while reading a project's tasks
-    1     100  node-count and point-cost reconciliation while reading a task's comments
+    1     100  node-count and point-cost reconciliation while reading a task's or a document's comments
     1     200  node-count and point-cost reconciliation while reading an issue's dependencies
     1    5351  node-count and point-cost reconciliation while reading one document with its project and the project's members
     1     153  node-count and point-cost reconciliation while reading one draft
@@ -58,6 +58,7 @@ requests per call
     1   10150  node-count and point-cost reconciliation while reading the board's items by a projected field
     1   10150  node-count and point-cost reconciliation while reading the board's open items
     1       0  node-count and point-cost reconciliation while reading the destination repository
+    1       0  node-count and point-cost reconciliation while reading the login the token signs in as
     1     103  node-count and point-cost reconciliation while reading what an item depends on
     1     100  node-count and point-cost reconciliation while reading what depends on an issue
     1    2400  node-count and point-cost reconciliation while reading what several issues relate to after a relation write went unanswered
@@ -69,7 +70,7 @@ requests per call
     1     101  nominated board lookup
     2   14544  reading a batch of issues with their comments
     2   12190  reading a project's tasks
-    1     100  reading a task's comments
+    1     100  reading a task's or a document's comments
     3     600  reading an issue's dependencies
     4   21404  reading one document with its project and the project's members
    36   16416  reading one issue

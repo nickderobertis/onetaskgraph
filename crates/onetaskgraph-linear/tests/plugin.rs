@@ -5,7 +5,7 @@ use onetaskgraph_plugin_api::{
     Document, DocumentQuery, ItemKind, ItemWrite, Label, LabelFilter, Location, MetadataKey,
     NativeId, NewComment, PageRequest, Priority, Project, ProjectFilter, ProjectQuery,
     SecretResolver, SourceError, SourceName, SourcePlugin, Status, StatusCategory, Task, TaskQuery,
-    TaskRef, TaskSource, TaskUpdate,
+    TaskRef, TaskSource, TaskUpdate, WrittenBy,
 };
 use secrecy::SecretString;
 use std::{
@@ -8224,4 +8224,174 @@ async fn the_addressed_records_lookup_asks_one_request_for_exactly_what_its_cand
         serde_json::json!({"public": "T"})
     );
     assert_eq!(answered[1].kind, MetadataRecord::Project);
+}
+
+/// What `viewer` answers for the user the key acts as, `u-self`.
+fn viewer() -> serde_json::Value {
+    serde_json::json!({"viewer":{"id":"u-self"}})
+}
+
+/// One comment as the document comment read and writes answer it, by the user `user`.
+fn document_comment_node(id: &str, user: Option<&str>) -> serde_json::Value {
+    serde_json::json!({"id":id,"body":"A note.","url":null,
+        "createdAt":"2026-12-01T12:00:00Z","updatedAt":"2026-12-01T12:00:00Z",
+        "user":user.map(|user| serde_json::json!({"id":user,"displayName":user}))})
+}
+
+/// What the document comment read answers for `d1`, as `document_id` and with `page_info`.
+fn document_comments_page(
+    document_id: &str,
+    nodes: Vec<serde_json::Value>,
+    page_info: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"document":{"id":document_id,"documentContentId":"dc1",
+        "comments":{"nodes":nodes,"pageInfo":page_info}}})
+}
+
+#[tokio::test]
+async fn a_document_s_comments_say_which_the_key_s_own_user_wrote_over_real_http() {
+    let (endpoint, wire) = response_server(vec![
+        held_document("d1", "Body"),
+        viewer(),
+        document_comments_page(
+            "d1",
+            vec![
+                document_comment_node("c1", Some("u-self")),
+                document_comment_node("c2", Some("u-other")),
+                document_comment_node("c3", None),
+            ],
+            serde_json::json!({"hasNextPage":true,"endCursor":"cursor-c3"}),
+        ),
+    ]);
+    let page = source(&endpoint)
+        .document_comments(
+            &"d1".into(),
+            &PageRequest {
+                cursor: None,
+                limit: 3,
+            },
+        )
+        .await
+        .expect("the comments read")
+        .expect("the document is there");
+    let written: Vec<_> = page
+        .items
+        .iter()
+        .map(|held| (held.comment.id.0.as_str(), held.written_by))
+        .collect();
+    assert_eq!(
+        written,
+        vec![
+            ("c1", WrittenBy::ThisSource),
+            ("c2", WrittenBy::Another),
+            ("c3", WrittenBy::Another),
+        ]
+    );
+    assert_eq!(page.next, Some(Cursor("cursor-c3".into())));
+    let requests: Vec<_> = wire.try_iter().map(|request| sent(&request)).collect();
+    assert_eq!(
+        requests[2]["query"],
+        onetaskgraph_linear::graphql::DOCUMENT_COMMENTS
+    );
+    assert_eq!(
+        requests[2]["variables"],
+        serde_json::json!({"id":"d1","first":3,"after":null})
+    );
+}
+
+#[tokio::test]
+async fn a_document_comment_page_that_cannot_be_the_one_asked_for_is_malformed_over_real_http() {
+    let first = PageRequest {
+        cursor: None,
+        limit: 2,
+    };
+    let from_cursor = PageRequest {
+        cursor: Some(Cursor("cursor-1".into())),
+        limit: 2,
+    };
+    for (what, page, request) in [
+        (
+            "another document",
+            document_comments_page(
+                "d-other",
+                vec![],
+                serde_json::json!({"hasNextPage":false,"endCursor":null}),
+            ),
+            &first,
+        ),
+        (
+            "no word on a next page",
+            document_comments_page("d1", vec![], serde_json::json!({"endCursor":null})),
+            &first,
+        ),
+        (
+            "the cursor it was asked from",
+            document_comments_page(
+                "d1",
+                vec![],
+                serde_json::json!({"hasNextPage":true,"endCursor":"cursor-1"}),
+            ),
+            &from_cursor,
+        ),
+    ] {
+        let (endpoint, _) = response_server(vec![held_document("d1", "Body"), viewer(), page]);
+        let answer = source(&endpoint)
+            .document_comments(&"d1".into(), request)
+            .await;
+        assert!(
+            matches!(answer, Err(SourceError::Malformed { .. })),
+            "{what}: {answer:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_real_http() {
+    let body = CommentBody::new("Edited.").unwrap();
+    let listed = || {
+        vec![
+            held_document("d1", "Body"),
+            viewer(),
+            document_comments_page(
+                "d1",
+                vec![],
+                serde_json::json!({"hasNextPage":false,"endCursor":null}),
+            ),
+        ]
+    };
+
+    // A comment on another document's content is not edited: nothing is sent to change it.
+    let mut elsewhere = listed();
+    elsewhere.push(
+        serde_json::json!({"comment":{"id":"c9","body":"x","archivedAt":null,
+        "documentContentId":"dc-other"}}),
+    );
+    let (endpoint, wire) = response_server(elsewhere);
+    let edited = source(&endpoint)
+        .edit_document_comment(&"d1".into(), &"c9".into(), &body)
+        .await
+        .expect("an answer");
+    assert_eq!(edited, None);
+    assert!(
+        wire.try_iter()
+            .all(|request| !sent_document(&request).contains("mutation")),
+        "a comment on another document is never written"
+    );
+
+    // An edit answered with another comment is malformed, never read as the one edited.
+    let mut answered = listed();
+    answered.push(
+        serde_json::json!({"comment":{"id":"c1","body":"x","archivedAt":null,
+        "documentContentId":"dc1"}}),
+    );
+    answered.push(serde_json::json!({"commentUpdate":{"success":true,
+        "comment":document_comment_node("c2", Some("u-self"))}}));
+    let (endpoint, _) = response_server(answered);
+    let edited = source(&endpoint)
+        .edit_document_comment(&"d1".into(), &"c1".into(), &body)
+        .await;
+    assert!(
+        matches!(edited, Err(SourceError::Malformed { .. })),
+        "{edited:?}"
+    );
 }

@@ -1308,6 +1308,7 @@ fn a_hosted_approval_comment_a_policy_rewrites_is_written_and_confirmed_as_rewri
     }
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] This journey drives one engine hold across both hosted plugins, the GitHub board and Linear, in one store; AGENTS.md puts a journey that crosses more than one plugin in `onetaskgraph-e2e`, and splitting it per plugin suite would leave the engine's own hold, which neither plugin owns, with no journey of its own.
 #[test]
 fn two_hosted_approvals_of_one_document_take_turns_from_before_the_read_each_is_decided_on() {
     let store = Store::hosted_with(false, checked_by(WAITING_CHECK));
