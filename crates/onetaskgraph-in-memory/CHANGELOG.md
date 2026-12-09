@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.3](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-in-memory-v0.18.2...onetaskgraph-in-memory-v0.18.3) - 2026-12-08
+
+### Added
+
+- add conditional document approval authority verbs ([#4168](https://github.com/nickderobertis/onetaskgraph/pull/4168))
+
 ## [0.16.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-in-memory-v0.15.1...onetaskgraph-in-memory-v0.16.0) - 2026-11-25
 
 ### Added

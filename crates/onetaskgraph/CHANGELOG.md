@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.3](https://github.com/nickderobertis/onetaskgraph/compare/v0.18.2...v0.18.3) - 2026-12-08
+
+### Added
+
+- add conditional document approval authority verbs ([#4168](https://github.com/nickderobertis/onetaskgraph/pull/4168))
+
 ## [0.18.0](https://github.com/nickderobertis/onetaskgraph/compare/v0.17.6...v0.18.0) - 2026-12-04
 
 ### Added
