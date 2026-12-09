@@ -158,13 +158,13 @@ impl Engine {
             });
         }
         for held in &held {
-            let removed = source
+            // A comment already gone is undone too — its delete answers nothing, which is not a
+            // failure — because what is confirmed below is what is left.
+            source
                 .source()
                 .delete_document_comment(&id.native, &held.id)
                 .await
                 .map_err(|error| source_failed(source, error))?;
-            // A comment already gone is undone too: what is checked is what is left.
-            let _ = removed;
         }
         if !self.approval_comments(source, id, kind).await?.is_empty() {
             return Err(unconfirmed(id, kind, ApprovalWrite::Undone));

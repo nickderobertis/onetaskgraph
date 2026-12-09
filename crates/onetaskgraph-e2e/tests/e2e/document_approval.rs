@@ -1488,6 +1488,74 @@ fn an_undo_that_leaves_an_approval_comment_behind_says_so_and_is_finished_by_rep
     }
 }
 
+/// Whether a request sent to a hosted store is a read of a document's comments.
+fn lists_comments(sent: &str, _: &Value) -> bool {
+    !sent.contains("mutation")
+        && (sent.contains("comments(first:$first") || sent.contains("documentContentId comments("))
+}
+
+impl Store {
+    /// Delete the comment `comment` on `store` the moment the next verb has listed the
+    /// document's comments: somebody else removing it between that listing and its write.
+    fn delete_after_listing(&self, store: &str, comment: &str) {
+        let comment = comment.to_owned();
+        match store {
+            "board" => self.board.as_ref().expect("a hosted store").after_request(
+                lists_comments,
+                0,
+                move |board| board.delete_comment(&comment),
+            ),
+            _ => self.linear.as_ref().expect("a hosted store").after_request(
+                lists_comments,
+                0,
+                move |linear| linear.delete_comment(&comment),
+            ),
+        }
+    }
+}
+
+#[test]
+fn an_approval_comment_somebody_else_deletes_mid_verb_is_never_answered_recorded() {
+    let store = Store::hosted();
+    store.seed();
+    for name in HOSTS {
+        let id = store.design_in(name);
+        store.record(&request(&store.snapshot(&id, BAR), ACTOR, None), BAR);
+        let held = store.approval_comments(name, &id);
+        let [(comment, _)] = held.as_slice() else {
+            panic!("{name}: one approval comment: {held:?}");
+        };
+
+        // Approved again, but the comment it would edit is deleted once it was listed: the
+        // edit finds nothing, nothing is answered recorded, and nothing stands.
+        store.edit_by_hand(name, &id);
+        let again = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.delete_after_listing(name, comment);
+        let (kind, message) = store.refused(&record(BAR), Some(&again.to_string()));
+        assert_eq!(kind, "approval-unconfirmed", "{name}: {message}");
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+
+        // Asked again, it is recorded as a comment of its own.
+        store.record(&again, BAR);
+        let held = store.approval_comments(name, &id);
+        let [(comment, _)] = held.as_slice() else {
+            panic!("{name}: one approval comment: {held:?}");
+        };
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}"
+        );
+
+        // An undo whose comment is deleted once it was listed has nothing left to do.
+        store.delete_after_listing(name, comment);
+        store.undo(&again);
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
+        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
+    }
+}
+
 #[test]
 fn an_approval_comment_naming_another_document_is_not_this_one_s_approval() {
     let store = Store::hosted();
