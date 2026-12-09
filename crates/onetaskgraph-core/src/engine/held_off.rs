@@ -1144,6 +1144,63 @@ impl TaskSource for HeldOff {
         .await
     }
 
+    fn keeps_document_comments(&self) -> bool {
+        self.inner.keeps_document_comments()
+    }
+
+    async fn document_comments(
+        &self,
+        document: &NativeId,
+        page: &PageRequest,
+    ) -> Result<Option<Page<onetaskgraph_plugin_api::DocumentComment>>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.document_comments(document, page).await)
+        })
+        .await
+    }
+
+    async fn add_document_comment(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<onetaskgraph_plugin_api::DocumentComment>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.add_document_comment(document, body).await)
+        })
+        .await
+    }
+
+    async fn edit_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<onetaskgraph_plugin_api::DocumentComment>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(
+                self.inner
+                    .edit_document_comment(document, comment, body)
+                    .await,
+            )
+        })
+        .await
+    }
+
+    async fn delete_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+    ) -> Result<Option<NativeId>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.delete_document_comment(document, comment).await)
+        })
+        .await
+    }
+
     async fn write_comment_copy(
         &self,
         task: &NativeId,

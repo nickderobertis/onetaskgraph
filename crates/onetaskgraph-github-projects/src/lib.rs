@@ -645,14 +645,14 @@ use onetaskgraph_plugin_api::ProjectedValue;
 use onetaskgraph_plugin_api::{
     Capabilities, Classification, ClosedAs, Comment, CommentBody, CommentOrigin, Completion,
     ContradictedItem, Coverage, Cursor, DependencyEdge, DependencyEndpoint, DependencyKind,
-    DependencySupport, Designator, Direction, Document, DocumentQuery, DocumentVersionCoverage,
-    Health, HeldTask, IssueHolding, IssueRef, ItemKind, ItemWrite, Label, LabelFilter, Location,
-    MetadataKey, Metering, NativeId, NewComment, Page, PageRequest, Priority, Project,
-    ProjectFilter, ProjectQuery, ProjectVersionCoverage, Repository, SecretResolver, SharedClock,
-    SourceError, SourceName, SourcePlugin, Status, StatusCategory, StatusContradiction,
-    StatusMapping, Support, Task, TaskDetailRead, TaskQuery, TaskRef, TaskSource, TaskUpdate,
-    TaskUpdateOutcome, TextFields, TextQuery, UnmappedStatus, UpdatedField, VersionCoverage,
-    WaitCause, WriteJournal, WriteSupport, system_clock,
+    DependencySupport, Designator, Direction, Document, DocumentComment, DocumentQuery,
+    DocumentVersionCoverage, Health, HeldTask, IssueHolding, IssueRef, ItemKind, ItemWrite, Label,
+    LabelFilter, Location, MetadataKey, Metering, NativeId, NewComment, Page, PageRequest,
+    Priority, Project, ProjectFilter, ProjectQuery, ProjectVersionCoverage, Repository,
+    SecretResolver, SharedClock, SourceError, SourceName, SourcePlugin, Status, StatusCategory,
+    StatusContradiction, StatusMapping, Support, Task, TaskDetailRead, TaskQuery, TaskRef,
+    TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, UnmappedStatus, UpdatedField,
+    VersionCoverage, WaitCause, WriteJournal, WriteSupport, system_clock,
 };
 use reqwest::{Client, StatusCode, Url};
 use schemars::{Schema, schema_for};
@@ -2390,6 +2390,9 @@ pub mod graphql {
         issue_comment!(),
         r#"}}}"#
     );
+    /// The login the token signs in as: who GitHub records as the author of every comment this
+    /// source writes, which is what a document's approval comment is trusted by.
+    pub const VIEWER_LOGIN: &str = "query{viewer{login}}";
     /// Removes one issue comment. Its payload carries nothing about the comment it removed.
     pub const DELETE_COMMENT: &str = r#"mutation($input:DeleteIssueCommentInput!){deleteIssueComment(input:$input){clientMutationId}}"#;
 
@@ -3058,7 +3061,7 @@ pub mod graphql {
     /// `documents_are_all_inventoried` reads this file back and fails naming any `pub
     /// const` here that this list omits, so the two cannot part — which is the same guard
     /// `CATEGORIES` carries, in the one shape available to a set of `&str` constants.
-    pub const DOCUMENTS: [(&str, &str); 72] = [
+    pub const DOCUMENTS: [(&str, &str); 73] = [
         (USER_IDS, "looking up the people an assignee write names"),
         (
             ISSUE_RELATIONS,
@@ -3166,7 +3169,8 @@ pub mod graphql {
         (REMOVE_BLOCKED_BY, "removing a dependency"),
         (DELETE_ISSUE, "deleting an issue"),
         (DELETE_ISSUES, "deleting several issues together"),
-        (ISSUE_COMMENTS, "reading a task's comments"),
+        (ISSUE_COMMENTS, "reading a task's or a document's comments"),
+        (VIEWER_LOGIN, "reading the login the token signs in as"),
         (ISSUE_DETAIL, "reading one issue with its comments"),
         (
             ISSUE_DETAILS,
@@ -4966,6 +4970,9 @@ pub struct GitHubProjectsSource {
     /// Built on the first request rather than with the source, as [`Self::client`] says.
     client: std::sync::OnceLock<Client>,
     /// Built on the first attachment request, as [`Self::asset_client`] says.
+    /// The login the token signs in as, read once, on the first document comment call that
+    /// needs it: GitHub does not let a token's account change.
+    viewer: std::sync::OnceLock<String>,
     asset_client: std::sync::OnceLock<Client>,
     /// The markup the engine handed this source for its bodies' headings, applied to every
     /// visible body it composes and stripped from every one it reads back: see
@@ -6330,6 +6337,7 @@ impl GitHubProjectsSource {
             project_number: config.project_number,
             repository,
             creation_owners: config.creation_owners,
+            viewer: std::sync::OnceLock::new(),
             asset_client: std::sync::OnceLock::new(),
             body_markup: std::sync::OnceLock::new(),
             endpoint,
@@ -13312,6 +13320,41 @@ impl GitHubProjectsSource {
         Ok(Some(item.id))
     }
 
+    /// The issue of the document `document` names, to read or write its comments on — `None`
+    /// when this board holds no such document. A draft has no comments, and is refused.
+    async fn commented_document(
+        &self,
+        document: &NativeId,
+    ) -> Result<Option<NativeId>, SourceError> {
+        let Some(item) = self
+            .document_by_id(document)
+            .await?
+            .filter(|item| item.kind == BoardKind::Document)
+        else {
+            return Ok(None);
+        };
+        if item.content_kind == ContentKind::DraftIssue {
+            return Err(self.draft_has_no_comments(document));
+        }
+        Ok(Some(item.id))
+    }
+
+    /// The login the token signs in as, read once per source with [`graphql::VIEWER_LOGIN`].
+    async fn viewer_login(&self) -> Result<String, SourceError> {
+        if let Some(login) = self.viewer.get() {
+            return Ok(login.clone());
+        }
+        let data = self.graphql(graphql::VIEWER_LOGIN, json!({})).await?;
+        let login = data
+            .get("viewer")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| SourceError::Malformed {
+                message: "GitHub answered the viewer read with no viewer".into(),
+            })
+            .and_then(|viewer| required_str(viewer, "login").map(str::to_owned))?;
+        Ok(self.viewer.get_or_init(|| login).clone())
+    }
+
     /// The refusal a comment call on a board draft is answered with: GitHub keeps comments on
     /// issues, and a draft is not one.
     fn draft_has_no_comments(&self, task: &NativeId) -> SourceError {
@@ -17692,6 +17735,140 @@ impl TaskSource for GitHubProjectsSource {
         Ok(Some(comment.clone()))
     }
 
+    /// A board's documents are issues, and an issue keeps comments.
+    fn keeps_document_comments(&self) -> bool {
+        true
+    }
+
+    /// One page of the document issue's own comments, oldest first, by GitHub's own cursor —
+    /// each marked whether the login the token signs in as wrote it.
+    async fn document_comments(
+        &self,
+        document: &NativeId,
+        page: &PageRequest,
+    ) -> Result<Option<Page<DocumentComment>>, SourceError> {
+        validate_page(page)?;
+        let Some(issue) = self.commented_document(document).await? else {
+            return Ok(None);
+        };
+        let viewer = self.viewer_login().await?;
+        let after = page.cursor.as_ref().map(|cursor| cursor.0.as_str());
+        let asked = self
+            .graphql(
+                graphql::ISSUE_COMMENTS,
+                json!({"id":issue.0,"first":page.limit.min(MAX_PAGE_SIZE),"after":after}),
+            )
+            .await;
+        let data = match asked {
+            Ok(data) => data,
+            Err(error) if unresolvable_node(&error) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let Some(node) = data.get("node").filter(|value| !value.is_null()) else {
+            return Ok(None);
+        };
+        let read = comment_page(node, &issue.0, after)?;
+        Ok(Some(Page {
+            items: read
+                .items
+                .into_iter()
+                .map(|comment| written_by(comment, &viewer))
+                .collect(),
+            next: read.next,
+        }))
+    }
+
+    async fn add_document_comment(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<DocumentComment>, SourceError> {
+        let Some(issue) = self.commented_document(document).await? else {
+            return Ok(None);
+        };
+        let viewer = self.viewer_login().await?;
+        let data = self
+            .graphql(
+                graphql::ADD_COMMENT,
+                json!({"input":{"subjectId":issue.0,"body":body.as_str()}}),
+            )
+            .await?;
+        let subject = data
+            .pointer("/addComment/subject")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| SourceError::Malformed {
+                message: "GitHub comment addition returned no subject".into(),
+            })?;
+        if required_str(subject, "id")? != issue.0 {
+            return Err(SourceError::Malformed {
+                message: "GitHub comment addition answered about another issue".into(),
+            });
+        }
+        let added = data
+            .pointer("/addComment/commentEdge/node")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| SourceError::Malformed {
+                message: "GitHub comment addition returned no comment".into(),
+            })?;
+        Ok(Some(written_by(comment_from(added)?, &viewer)))
+    }
+
+    async fn edit_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<DocumentComment>, SourceError> {
+        let Some(issue) = self.commented_document(document).await? else {
+            return Ok(None);
+        };
+        if self.comment_on(&issue, comment).await?.is_none() {
+            return Ok(None);
+        }
+        let viewer = self.viewer_login().await?;
+        let data = self
+            .graphql(
+                graphql::UPDATE_COMMENT,
+                json!({"input":{"id":comment.0,"body":body.as_str()}}),
+            )
+            .await?;
+        let edited = data
+            .pointer("/updateIssueComment/issueComment")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| SourceError::Malformed {
+                message: "GitHub comment update returned no comment".into(),
+            })?;
+        let edited = comment_from(edited)?;
+        if edited.id != *comment {
+            return Err(SourceError::Malformed {
+                message: "GitHub comment update returned the wrong comment".into(),
+            });
+        }
+        Ok(Some(written_by(edited, &viewer)))
+    }
+
+    async fn delete_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+    ) -> Result<Option<NativeId>, SourceError> {
+        let Some(issue) = self.commented_document(document).await? else {
+            return Ok(None);
+        };
+        if self.comment_on(&issue, comment).await?.is_none() {
+            return Ok(None);
+        }
+        let data = self
+            .graphql(graphql::DELETE_COMMENT, json!({"input":{"id":comment.0}}))
+            .await?;
+        data.get("deleteIssueComment")
+            .filter(|value| !value.is_null())
+            .ok_or_else(|| SourceError::Malformed {
+                message: "GitHub comment deletion returned no payload".into(),
+            })?;
+        Ok(Some(comment.clone()))
+    }
+
     /// Every request this source has recorded, and what each of GitHub's two budgets was
     /// attributed — read off the same accounting the session report is rendered from, so
     /// the two cannot count one request two ways.
@@ -17794,6 +17971,13 @@ fn comment_from(value: &Value) -> Result<Comment, SourceError> {
         url: optional_str(value, "url")?.map(str::to_owned),
     }
     .unmarked())
+}
+
+/// `comment`, marked whether `viewer` — the login the token signs in as — wrote it. A bot's
+/// login is spelled `<login>[bot]` and never matches a person's.
+fn written_by(comment: Comment, viewer: &str) -> DocumentComment {
+    let by_viewer = comment.author.as_deref() == Some(viewer);
+    DocumentComment { comment, by_viewer }
 }
 
 /// The page of comments one issue node carries, resumed from `after`.

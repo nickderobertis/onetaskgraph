@@ -244,8 +244,9 @@ impl Engine {
     /// Returns [`EngineError::UnknownSource`] for a source nothing configures,
     /// [`EngineError::NoDocuments`] for a document of a source holding none,
     /// [`EngineError::NoSuchTask`], [`EngineError::NoSuchProject`] or
-    /// [`EngineError::NoSuchDocument`] when the item is not there, and
-    /// [`EngineError::SourceFailed`] when a read fails.
+    /// [`EngineError::NoSuchDocument`] when the item is not there,
+    /// [`EngineError::ApprovalAmbiguous`] when a hosted document holds more than one approval
+    /// comment of the kind, and [`EngineError::SourceFailed`] when a read fails.
     pub async fn check_attestation(
         &self,
         record: MetadataRecord,
@@ -263,9 +264,17 @@ impl Engine {
             });
         }
         let read = self.read_authored(source, record, id).await?;
+        // An approval a hosted document holds is a comment on it, never in its body, and
+        // answers before any record its body holds.
+        let commented =
+            if record == MetadataRecord::Document && source.source().keeps_document_comments() {
+                self.comment_record(source, id, kind).await?
+            } else {
+                None
+            };
         Ok(check(
             kind,
-            record_of(read.metadata(), kind),
+            commented.or_else(|| record_of(read.metadata(), kind)),
             |excludes| read.digest(excludes),
             bar,
         ))

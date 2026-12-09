@@ -8,12 +8,13 @@
 //! narrow metadata write of the whole `onetaskgraph.attestations` entry [`Engine::attest`]
 //! makes — admitted on the first read and screened exactly as that one is. The document the
 //! source answers the write with is what each is confirmed against, and the hold is let go
-//! only after that.
+//! only after that. A source that keeps document comments has its approval kept as one comment
+//! instead, never in the body: [`super::approval_comment`].
 
 use onetaskgraph_plugin_api::{Document, MetadataKey, MetadataRecord};
 use serde_json::Value;
 
-use super::approval_hold::ApprovalHold;
+use super::approval_hold::{ApprovalHold, Approving};
 use super::attestation::Read;
 use super::delivery::source_failed;
 use super::metadata::{HeldWrite, WriteHold, unmoved};
@@ -74,10 +75,37 @@ impl Engine {
         kind: &AttestationKind,
         bar: &AttestationLabel,
     ) -> Result<ApprovalRecorded, ApprovalError> {
+        self.record_labelled_document_approval(request, kind, bar, None)
+            .await
+    }
+
+    /// [`record_document_approval`](Self::record_document_approval), naming the approval
+    /// `label` where it is kept as a comment — the noun of the one line a person sees, the
+    /// kind when `None`. A record kept in the document's metadata carries no label.
+    ///
+    /// # Errors
+    ///
+    /// As [`record_document_approval`](Self::record_document_approval), and
+    /// [`EngineError::ApprovalAmbiguous`] when a hosted document already holds more than one
+    /// approval comment of the kind — nothing is written.
+    pub async fn record_labelled_document_approval(
+        &self,
+        request: &DocumentApprovalRequest,
+        kind: &AttestationKind,
+        bar: &AttestationLabel,
+        label: Option<&AttestationLabel>,
+    ) -> Result<ApprovalRecorded, ApprovalError> {
         let id = &request.board_copy;
         let source = self.metadata_writable(id, MetadataRecord::Document)?;
         // Held before the read the write is decided on, and until the write is confirmed.
-        let hold = self.approval_hold(source, id, kind).await?;
+        let hold = match self.approval_hold(source, id, kind).await? {
+            Approving::InBody(hold) => hold,
+            Approving::InComment(_held) => {
+                return self
+                    .record_in_comment(source, request, kind, bar, label)
+                    .await;
+            }
+        };
         let document = self.approved_document(source, id).await?;
         let current = key_of(&document, kind, bar);
         if current != request.key {
@@ -149,7 +177,12 @@ impl Engine {
         let id = &request.board_copy;
         let source = self.metadata_writable(id, MetadataRecord::Document)?;
         // Held before the read the write is decided on, and until the write is confirmed.
-        let hold = self.approval_hold(source, id, kind).await?;
+        let hold = match self.approval_hold(source, id, kind).await? {
+            Approving::InBody(hold) => hold,
+            Approving::InComment(_held) => {
+                return self.undo_in_comment(source, request, kind).await;
+            }
+        };
         let document = self.approved_document(source, id).await?;
         let mut entries = records(&document.metadata);
         if !entries.contains_key(kind.as_str()) {
@@ -234,7 +267,7 @@ impl Engine {
     }
 
     /// The document `id` names, as an approval reads it.
-    async fn approved_document(
+    pub(super) async fn approved_document(
         &self,
         source: &ResolvedSource,
         id: &GlobalId,
@@ -249,7 +282,7 @@ impl Engine {
 }
 
 /// The digest an attestation records for `document`, with no key excluded.
-fn digest(document: &Document) -> crate::template::Sha256Digest {
+pub(super) fn digest(document: &Document) -> crate::template::Sha256Digest {
     Read::Document(document.clone()).digest(&[])
 }
 

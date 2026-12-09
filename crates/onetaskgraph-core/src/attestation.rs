@@ -75,6 +75,7 @@ use crate::GlobalId;
 use crate::template::Sha256Digest;
 
 pub mod approval;
+pub mod approval_comment;
 
 /// What an attestation kind, an attester label or a bar fingerprint may be: a non-empty string
 /// of at most this many characters with no line break, so a record reads back on one line.

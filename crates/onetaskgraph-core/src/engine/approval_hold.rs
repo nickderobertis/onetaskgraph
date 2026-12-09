@@ -6,8 +6,13 @@
 //!   conditional write. A folder of Markdown holds the lock file beside the document, in any
 //!   process, across the read, the comparison and the atomic replace; an in-memory source
 //!   compares and writes under its own mutex.
-//! - A GitHub board and Linear take no precondition on a write. What they get is
-//!   [`HOSTED`], the one place that answer is given: they are refused.
+//! - A source that keeps comments on its documents
+//!   ([`TaskSource::keeps_document_comments`](onetaskgraph_plugin_api::TaskSource::keeps_document_comments))
+//!   — a GitHub board and Linear — has the approval recorded as one comment on the document,
+//!   never in its body ([`crate::attestation::approval_comment`]), under this host's lock. The
+//!   body is never written, so nothing a person wrote there can be written over.
+//! - A hosted backend that keeps no document comments would get [`HOSTED`], the one place that
+//!   answer is given: it is refused.
 //! - Any other source — a plugin spoken to over stdio among them — is refused before anything
 //!   is written.
 
@@ -39,9 +44,10 @@ pub(super) enum Hosted {
     Refused,
 }
 
-/// **The seam.** What a GitHub board and Linear get: change this one value. They are refused,
-/// because the narrowed race was driven against both and silently wrote over a person's edit
-/// and a newer approval; accepting that is their owner's decision and has not been made.
+/// **The seam.** What a hosted backend that keeps no document comments gets: change this one
+/// value. A GitHub board and Linear keep document comments, so their approval is a comment and
+/// this is not reached for them. It is refused, because the narrowed race was driven against
+/// both and silently wrote over a person's edit and a newer approval.
 pub(super) const HOSTED: Hosted = Hosted::Refused;
 
 // llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] These two names are the seam this module exists for: which backends are given `HOSTED`. A plugin declaring this for itself is a new member of the plugin contract, which rebuilds and re-tests every plugin and is that contract's owner's to add once the answer is settled.
@@ -51,6 +57,20 @@ const HOSTED_PLUGINS: [&str; 2] = ["github-projects", "linear"];
 
 /// How long an approval waits for another on this host to let go of a hosted document.
 const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Where one approval is recorded, and what holds it while it is.
+pub(super) enum Approving<'a> {
+    /// In the document's metadata, under the hold the write is made under.
+    InBody(ApprovalHold<'a>),
+    /// As one comment on the document, under this host's lock on it, let go when this is
+    /// dropped. The document's body is never written.
+    InComment(CommentHold),
+}
+
+/// This host's lock on a document whose approval is a comment on it.
+pub(super) struct CommentHold {
+    _lock: HostLock,
+}
 
 /// The hold one approval's write is made under, released when it is dropped.
 pub(super) struct ApprovalHold<'a> {
@@ -87,7 +107,8 @@ impl Drop for ApprovalHold<'_> {
 }
 
 impl Engine {
-    /// Take the hold an approval of `id` is read, written and confirmed under.
+    /// Take the hold an approval of `id` is read, written and confirmed under, and say where it
+    /// is recorded.
     ///
     /// # Errors
     ///
@@ -99,25 +120,29 @@ impl Engine {
         source: &'a ResolvedSource,
         id: &'a GlobalId,
         kind: &AttestationKind,
-    ) -> Result<ApprovalHold<'a>, ApprovalError> {
+    ) -> Result<Approving<'a>, ApprovalError> {
         let held = source
             .source()
             .hold_item(MetadataRecord::Document, &id.native)
             .map_err(|error| source_failed(source, error))?;
         if held {
-            return Ok(ApprovalHold {
+            return Ok(Approving::InBody(ApprovalHold {
                 source,
                 id,
                 held: Held::Source,
-            });
+            }));
+        }
+        if source.source().keeps_document_comments() {
+            let lock = HostLock::take(source, id).await?;
+            return Ok(Approving::InComment(CommentHold { _lock: lock }));
         }
         if HOSTED_PLUGINS.contains(&source.kind()) && HOSTED == Hosted::NarrowedRace {
             let lock = HostLock::take(source, id).await?;
-            return Ok(ApprovalHold {
+            return Ok(Approving::InBody(ApprovalHold {
                 source,
                 id,
                 held: Held::Host { _lock: lock },
-            });
+            }));
         }
         // A source that holds records answers `false` for one it does not hold at all.
         if source

@@ -247,7 +247,10 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
             "DocumentUpdateInput",
             &["title", "content", "projectId"][..],
         ),
-        ("CommentCreateInput", &["body", "issueId"][..]),
+        (
+            "CommentCreateInput",
+            &["body", "issueId", "documentContentId"][..],
+        ),
         ("CommentUpdateInput", &["body"][..]),
     ] {
         let actual = inputs[name]
@@ -380,6 +383,9 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
             Some(include_str!("fixtures/comments.json")),
         ),
         (graphql::COMMENT, None),
+        // What an approval kept as a comment on a document reads.
+        (graphql::DOCUMENT_COMMENTS, None),
+        (graphql::DOCUMENT_COMMENT, None),
         // What the store's cache sends in place of four of the above.
         (graphql::ISSUE_CACHED, None),
         (graphql::ISSUES_CACHED, None),
@@ -608,6 +614,10 @@ fn pinned_schema_names_every_write_operation_the_plugin_sends() {
         (graphql::COMMENT_CREATE, true),
         (graphql::COMMENT_UPDATE, true),
         (graphql::COMMENT_DELETE, true),
+        (graphql::DOCUMENT_COMMENTS, false),
+        (graphql::DOCUMENT_COMMENT, false),
+        (graphql::DOCUMENT_COMMENT_CREATE, true),
+        (graphql::DOCUMENT_COMMENT_UPDATE, true),
         (graphql::USERS, false),
     ]
     .into_iter()
@@ -1406,6 +1416,10 @@ async fn every_variables_object_this_source_sends_conforms_to_the_pinned_schema(
         onetaskgraph_linear::graphql::COMMENT_CREATE,
         onetaskgraph_linear::graphql::COMMENT_UPDATE,
         onetaskgraph_linear::graphql::COMMENT_DELETE,
+        onetaskgraph_linear::graphql::DOCUMENT_COMMENTS,
+        onetaskgraph_linear::graphql::DOCUMENT_COMMENT,
+        onetaskgraph_linear::graphql::DOCUMENT_COMMENT_CREATE,
+        onetaskgraph_linear::graphql::DOCUMENT_COMMENT_UPDATE,
         onetaskgraph_linear::graphql::COUNTERPART_LOOKUPS,
         // Sent by a source with `assignees: true` alone, which the surface above drives.
         onetaskgraph_linear::graphql::USERS,

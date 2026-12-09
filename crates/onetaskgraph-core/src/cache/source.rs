@@ -1927,6 +1927,47 @@ impl TaskSource for CachedSource {
         .await
     }
 
+    // A document's comments are never kept here, and a comment is no part of what a document
+    // entry holds, so each is sent to the source as it is asked.
+    fn keeps_document_comments(&self) -> bool {
+        self.inner.keeps_document_comments()
+    }
+
+    async fn document_comments(
+        &self,
+        document: &NativeId,
+        page: &PageRequest,
+    ) -> Result<Option<Page<onetaskgraph_plugin_api::DocumentComment>>, SourceError> {
+        self.inner.document_comments(document, page).await
+    }
+
+    async fn add_document_comment(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<onetaskgraph_plugin_api::DocumentComment>, SourceError> {
+        self.inner.add_document_comment(document, body).await
+    }
+
+    async fn edit_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<onetaskgraph_plugin_api::DocumentComment>, SourceError> {
+        self.inner
+            .edit_document_comment(document, comment, body)
+            .await
+    }
+
+    async fn delete_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+    ) -> Result<Option<NativeId>, SourceError> {
+        self.inner.delete_document_comment(document, comment).await
+    }
+
     async fn write_comment_copy(
         &self,
         task: &NativeId,
