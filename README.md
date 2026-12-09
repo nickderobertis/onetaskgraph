@@ -4058,7 +4058,7 @@ them — a caller stores the key and hands it back, and never parses one or comp
 
 ```sh
 onetaskgraph document approval snapshot notes:design --kind design-approval --bar bar-1 --json
-onetaskgraph document approval record --kind design-approval --bar bar-1 [--input FILE]
+onetaskgraph document approval record --kind design-approval --bar bar-1 [--label TEXT] [--input FILE]
 onetaskgraph document approval undo --kind design-approval [--input FILE]
 ```
 
@@ -4118,11 +4118,12 @@ Everything else exits `1` with the problem and a next action on standard error a
 | `kind` | What happened |
 | --- | --- |
 | `invalid-approval` | The request is not one: not JSON, an unknown or missing member, a blank or multi-line `actor` or `on_behalf_of`, an id that is not qualified, or a key of a form or version this build does not write. Refused before any source is read. |
-| `invalid-attestation` | `--kind` or `--bar` is malformed. Refused before any source is read. |
+| `invalid-attestation` | `--kind`, `--bar` or `--label` is malformed. Refused before any source is read. |
 | `approval-moved` | The document changed after the read the write was decided on, or the store refused the write because it had. Nothing was written. |
 | `approval-overtaken` | The source answered the write holding content other than the content that was approved: the record does not hold, and a check answers it `void`. |
 | `approval-superseded` | `undo` found a record of the kind that another key made. It was left. |
-| `approval-unconditional` | The source can make no write conditional on what was read — a GitHub board, Linear and a stdio plugin — so the write is refused. Nothing was written. |
+| `approval-unconditional` | The source can make no write conditional on what was read and keeps no comments on its documents — a stdio plugin among them — so the write is refused. Nothing was written. |
+| `approval-ambiguous` | A GitHub board or Linear document holds more than one approval comment of the kind written by the source's own account, so which one stands cannot be told. `record` and `document attestation check` refuse, naming each comment, and write nothing; `undo` removes them all. |
 | `approval-unconfirmed` | The source answered the write with a document that does not hold what was written. |
 
 A source that cannot be written, cannot be reached or does not hold the document fails as it
@@ -4134,13 +4135,71 @@ does for `document metadata set`, which is the write both verbs make.
 | --- | --- |
 | A folder of Markdown | An exclusive lock on the lock file beside the document, taken before the read the write is decided on and held through the comparison, the replacement of the file — written whole beside it, then renamed over it — and the confirmation. Every document write this store makes takes that lock, from any process, so none lands in between. A program that edits the file without the lock is seen only up to the last comparison before the replacement. |
 | An `in-memory` source | The comparison and the write are one step under the source's own lock: a document that is not the one read is refused, nothing written. |
-| A GitHub board, Linear | **Refused as `approval-unconditional`, exit `1`, before anything is written.** Neither takes a precondition on a write, and both keep a document's metadata in its body, so a write made on any earlier read sends that read's body: driven against both, it wrote over a person's edit and over a newer approval made in between, answered success, and left nothing to detect it by. `snapshot` still answers, and `document attest` still records there. |
+| A GitHub board, Linear | **Nothing: the approval is one comment on the document, and the document's body and metadata are never written** — see below. Neither takes a precondition on a write, so a write into the body made on any earlier read would write over a person's edit made in between; a comment writes over nothing. An approval recorded by two processes on one host at once takes turns under a lock on that host. |
 | Any other source, a stdio plugin included | Refused as `approval-unconditional` before anything is written. `snapshot` still answers. |
 
 A record never reads `valid` over content other than the content it names, on any source. A library caller reaches
-the three as `Engine::document_approval_snapshot`, `record_document_approval` and
+the three as `Engine::document_approval_snapshot`, `record_document_approval` (or
+`record_labelled_document_approval`, which takes the label) and
 `undo_document_approval`; the store decides nothing about who may approve or which kinds
 anything requires.
+
+#### On a GitHub board or Linear: one comment
+
+A hosted document's approval is **one comment on that document per kind**, written by the
+account the source's credential signs in as. `record` adds it the first time and, on every
+later approval, edits that same comment in place — same comment id — to name the content now
+approved; `undo` deletes it. The comment is the whole record: an earlier approval is the
+comment's own edit history. The document's body and metadata are never written by any of the
+three verbs, so recording or removing an approval moves no digest and no key. A source spoken to
+over stdio offers no document comments and is refused `approval-unconditional` as before.
+
+Exactly one line of it is visible. It names the approver by name, never as a mention —
+`on_behalf_of` when it is given, else `actor`, a `user:<login>` label shown as its bare login and
+any other as it is — and the time in UTC. `--label` is the noun on that line (`Design` here);
+without it the line names the kind. Everything else sits in a collapsed block — `<details>` on
+GitHub, a `+++` collapsible section on Linear — and the fenced `json onetaskgraph-approval` block
+inside it is the machine-readable record, the only part a reader parses. On GitHub it reads:
+
+````markdown
+✅ Design approved by ada · 9 Dec 2026, 14:02 UTC
+
+<details>
+<summary>Approval details</summary>
+
+- Approved content: `sha256:4228db0cc7c618516967a565b52bdcd780b46acf0a2716246a06403182213189`
+- Approved on: `board:ISSUE-9`
+- Recorded by: `user:ada`
+- Review bar: `bar-1`
+- Editing the document after this approval stops it counting; approve it again to record the new version.
+
+```json onetaskgraph-approval
+{"schema":1,"kind":"design-approval","label":"Design","content_digest":"sha256:4228db0cc7c618516967a565b52bdcd780b46acf0a2716246a06403182213189","bar":"bar-1","board_copy":"board:ISSUE-9","actor":"user:ada","on_behalf_of":null,"at":"2026-12-09T14:02:00Z"}
+```
+
+</details>
+````
+
+When `on_behalf_of` is given the line names that principal and `Recorded by` reads
+`` `<actor>` on behalf of `<on_behalf_of>` ``. The label and the name are written literally:
+Markdown punctuation and `@` in them are escaped with a backslash, so neither can format the line,
+link anywhere or mention anybody. The comment is admitted by the store's `write_policy` as any
+document write is; a policy may replace a term in what it says — the label, who approved — and
+what lands is what it passed, but one that would rewrite the kind, the bar, the content digest or
+the document approved is refused before anything is written.
+
+**What a reader trusts.** A comment counts only when it carries that block for the kind asked
+about, for this document, and was written by the account the source's credential signs in as —
+a GitHub login, a Linear user id. The same block in anybody else's comment is text, and every
+other comment, every other kind and the body are left alone by all three verbs. Every page of
+the document's comments is read, however many there are. More than one trusted comment of a kind
+is `approval-ambiguous`: `record` and `document attestation check` refuse, naming each, and
+`undo` — once one of them is under the key given — deletes them all. `document attestation
+check` answers a comment-backed approval exactly as it answers one kept in a document: `valid`;
+`void` with `content-moved` once the document's content is not the content the comment names, or
+`bar-moved` against another `--bar`; and `absent` once no such comment is left. On a hosted
+document the comment answers before any record of the kind `document attest` wrote into the
+body.
 
 ## Writing a source in another language
 

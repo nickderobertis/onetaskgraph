@@ -612,8 +612,9 @@ fn run_pair(scenario: &str) {
         // `task status reconcile`, the open-items read of a listing naming every open category,
         // the read by issue reference of `task status complete` and the aliased search of `task
         // find`, the two relation reads, the people an assignee write names and the read of a
-        // listing narrowed by a projected field among them.
-        assert!(said.contains("34 documents agreed"), "{said}");
+        // listing narrowed by a projected field among them, and the read of the login the token
+        // signs in as, which trusts a hosted approval comment.
+        assert!(said.contains("35 documents agreed"), "{said}");
         assert!(!outputs[1].status.success());
         assert!(
             String::from_utf8_lossy(&outputs[1].stderr)
@@ -648,8 +649,9 @@ fn run_pair(scenario: &str) {
         // create key, `SEARCH_BATCH`, `task find`'s aliased search, and the two relation reads,
         // `ISSUE_RELATIONS` and `RELATES_TO_READS`, `USER_IDS`, the people an assignee write
         // names, `OPEN_ITEMS`, the board's open items, and `FIELD_ITEMS`, its items under a
-        // projected field's filter, among them.
-        assert_eq!(probes.len(), 37);
+        // projected field's filter, and `VIEWER_LOGIN`, the login a hosted approval comment's
+        // author is trusted by, among them.
+        assert_eq!(probes.len(), 38);
         assert_eq!(
             probes[1].outcome,
             if scenario == "aliases" {

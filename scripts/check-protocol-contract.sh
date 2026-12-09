@@ -88,8 +88,18 @@ CACHE_ONLY_REASON = (
 
 # Trait methods the protocol deliberately does not carry as methods of its own, each with
 # the reason. A method missing from BOTH this map and the document's table is drift.
+DOCUMENT_COMMENTS_REASON = (
+    "not carried: the paragraph after §4's method table says the engine answers "
+    "`keeps_document_comments` itself, false, and so never sends a document comment call"
+)
+
 NOT_METHODS = {
     "kind": "settled by the handshake response's `kind` field",
+    "keeps_document_comments": DOCUMENT_COMMENTS_REASON,
+    "document_comments": DOCUMENT_COMMENTS_REASON,
+    "add_document_comment": DOCUMENT_COMMENTS_REASON,
+    "edit_document_comment": DOCUMENT_COMMENTS_REASON,
+    "delete_document_comment": DOCUMENT_COMMENTS_REASON,
     "capabilities": "settled by the handshake response's `capabilities` field",
     "writes": "settled by the handshake response's `writes` field, which §3.3 specifies",
     "get_task_details": (

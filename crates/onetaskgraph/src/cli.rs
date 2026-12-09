@@ -1474,6 +1474,11 @@ pub enum ApprovalCommand {
     /// `{"actor", "on_behalf_of"}` — and with another key, the document's current one, when
     /// the content or the bar is not what the key given names, nothing having been written.
     /// Any other outcome exits non-zero.
+    ///
+    /// On a GitHub board or Linear the approval is one comment on the document, never written
+    /// into its body: added the first time, edited in place after. Its one visible line names
+    /// --label and the approver; a document already holding two such comments of KIND is
+    /// refused `approval-ambiguous`, nothing written.
     Record(ApprovalRecordArgs),
     /// Remove the attestation of KIND recorded under the key read on standard input, and
     /// print that `{"board_copy", "key"}` once no such record is left.
@@ -1483,6 +1488,9 @@ pub enum ApprovalCommand {
     /// are now. A document holding no record of the kind is already undone (exit 0); one
     /// holding a record under another key keeps it, and the command exits non-zero. Every
     /// other kind's record and every other metadata key is left as it was.
+    ///
+    /// On a GitHub board or Linear it deletes every approval comment of KIND this source's
+    /// account wrote, once one is under the key, and writes nothing else.
     Undo(ApprovalUndoArgs),
 }
 
@@ -1518,6 +1526,13 @@ pub struct ApprovalBoundArgs {
 pub struct ApprovalRecordArgs {
     #[command(flatten)]
     pub bound: ApprovalBoundArgs,
+
+    /// The noun the one visible line of a hosted approval comment approves, such as `Design`:
+    /// one line, not blank. KIND when it is left out. A record kept in the document itself
+    /// carries none.
+    // llmlint: ignore[invalid_states_unrepresentable] Clap collects the label as text so a blank or multi-line one is refused as a failure document naming the flag; the command converts it to an `AttestationLabel` before any source is read.
+    #[arg(long, value_name = "TEXT")]
+    pub label: Option<String>,
 
     /// The file holding the request, or `-` for standard input.
     #[arg(long, value_name = "FILE", default_value = "-")]

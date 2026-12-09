@@ -1968,6 +1968,87 @@ pub trait TaskSource: Send + Sync {
         Err(commentless(self.kind()))
     }
 
+    /// Whether this source keeps comments on its documents, and so owes a real implementation
+    /// of [`document_comments`](Self::document_comments),
+    /// [`add_document_comment`](Self::add_document_comment),
+    /// [`edit_document_comment`](Self::edit_document_comment) and
+    /// [`delete_document_comment`](Self::delete_document_comment).
+    ///
+    /// Defaulted to `false`, which is what keeps document comments an addition rather than a
+    /// break: a source answering `false` is never asked for one, and a plugin spoken to over
+    /// stdio answers `false` because the protocol offers none.
+    // llmlint: ignore[invalid_states_unrepresentable] A yes-or-no "does this source hold this side of the contract" is spelled as a `keeps_*` boolean on this trait, as `keeps_template_answers` is; `Support` is the predicate enum whose `Emulated` the engine compensates for (AGENTS.md, "The three capability rules"), and a document comment has nothing to emulate, so borrowing it would add a state no source can mean.
+    fn keeps_document_comments(&self) -> bool {
+        false
+    }
+
+    /// One page of the comments on the document `document`, each marked whether this source's
+    /// own credential wrote it — or `None` when this source holds no such document. A document
+    /// that exists and has no comments is an empty page. The order is the source's own: a
+    /// reader walks every page.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`SourceError::Refused`] when this source keeps no document comments, and
+    /// whatever else it could not answer for.
+    async fn document_comments(
+        &self,
+        document: &NativeId,
+        page: &PageRequest,
+    ) -> Result<Option<Page<crate::DocumentComment>>, SourceError> {
+        let _ = (document, page);
+        Err(commentless(self.kind()))
+    }
+
+    /// Add one comment, saying `body`, to the document `document` as this source's credential,
+    /// answering with it as the source now holds it — or `None` when this source holds no such
+    /// document.
+    ///
+    /// # Errors
+    ///
+    /// As [`document_comments`](Self::document_comments).
+    async fn add_document_comment(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<crate::DocumentComment>, SourceError> {
+        let _ = (document, body);
+        Err(commentless(self.kind()))
+    }
+
+    /// Replace the body of the comment `comment` on the document `document`, keeping its id,
+    /// answering with it as the source now holds it — or `None` when this source holds no such
+    /// document or that document no such comment.
+    ///
+    /// # Errors
+    ///
+    /// As [`document_comments`](Self::document_comments).
+    async fn edit_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<crate::DocumentComment>, SourceError> {
+        let _ = (document, comment, body);
+        Err(commentless(self.kind()))
+    }
+
+    /// Remove the comment `comment` from the document `document`, answering with the id it
+    /// removed — or `None` when this source holds no such document or that document no such
+    /// comment.
+    ///
+    /// # Errors
+    ///
+    /// As [`document_comments`](Self::document_comments).
+    async fn delete_document_comment(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+    ) -> Result<Option<NativeId>, SourceError> {
+        let _ = (document, comment);
+        Err(commentless(self.kind()))
+    }
+
     /// Write one comment a copy carries onto `task`: a new one when `existing` is `None`, and
     /// otherwise the comment `existing`, which a copy wrote before, made to say `copy` — or
     /// `None` when this source holds no such task or no such comment.

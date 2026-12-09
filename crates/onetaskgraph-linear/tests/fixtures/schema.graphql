@@ -242,6 +242,12 @@ type Document {
   updatedAt: DateTime!
   archivedAt: DateTime
   project: Project
+  # The id of the document's content record, which a comment on the document hangs off, and
+  # the comments on that record: both from Linear's published schema as recorded on 2026-12-09
+  # (`Document.documentContentId`, `Document.comments`, `CommentCreateInput.documentContentId`),
+  # where `comments` takes `first` and `after` as every forward connection does.
+  documentContentId: String
+  comments(first: Int, after: String): CommentConnection!
 }
 # `user` is null for a comment an integration or a bot wrote, which the published schema says
 # in as many words; `issue` is null for a comment on something other than an issue.
@@ -254,6 +260,8 @@ type Comment {
   archivedAt: DateTime
   issue: Issue
   user: User
+  # The document content record a comment on a document is on, and null on any other.
+  documentContentId: String
 }
 type WorkflowState {
   id: ID!
@@ -623,6 +631,7 @@ input DocumentUpdateInput {
 input CommentCreateInput {
   body: String
   issueId: String
+  documentContentId: String
 }
 input CommentUpdateInput {
   body: String

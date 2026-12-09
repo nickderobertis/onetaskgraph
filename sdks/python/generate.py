@@ -549,7 +549,13 @@ COMMAND_OPTIONS: dict[tuple[str, ...], dict[str, OptionShape]] = {
     },
     **{
         ("document", "approval", verb): {"kind": OptionShape(type="str", placeholder="KIND")}
-        for verb in ("snapshot", "record", "undo")
+        for verb in ("snapshot", "undo")
+    },
+    # `document approval record --label` is the one line of text a hosted approval comment
+    # shows, where `task list --label` filters by labels.
+    ("document", "approval", "record"): {
+        "kind": OptionShape(type="str", placeholder="KIND"),
+        "label": OptionShape(type="str", placeholder="TEXT"),
     },
     # `project attestation check --tasks` narrows its tasks by the categories each names.
     ("project", "attestation", "check"): {

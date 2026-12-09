@@ -385,3 +385,13 @@ through its own field filter, `graphql::FIELD_ITEMS` — the open-item read's se
 document's node count and point cost now covers that read too, priced as the open-item read is,
 so the record moved by that one reconciliation call, to 243 requests and a node count 10,150
 higher. The journey's own listings name no projected field, so no other request moved.
+
+## A document's approval comment, 2026-12-09
+
+A hosted document's approval is one comment on it, which a reader trusts only when the login the
+token signs in as wrote it, so the source reads that login once with `graphql::VIEWER_LOGIN`. The
+session's reconciliation of every document's node count and point cost now covers that read too —
+it selects no connection, so it costs no node — and the record moved by that one reconciliation
+call, to 244 requests and the same node count. The comment listing a document's approval reads is
+the task comment read, now described as reading a task's or a document's comments; the journey
+writes no approval, so no other request moved.

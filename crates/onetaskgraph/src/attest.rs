@@ -152,10 +152,16 @@ pub(crate) async fn approval(
         }
         ApprovalCommand::Record(args) => {
             let (kind, bar) = (kind(&args.bound.kind)?, label(&args.bound.bar)?);
+            let noun = args
+                .label
+                .as_deref()
+                .map(|noun| AttestationLabel::new("--label", noun))
+                .transpose()
+                .map_err(refused)?;
             let request = approval_request(&args.input)?;
             let engine = engine(loaded);
             let recorded = engine
-                .record_document_approval(&request, &kind, &bar)
+                .record_labelled_document_approval(&request, &kind, &bar, noun.as_ref())
                 .await
                 .map_err(|error| approval_failed(&engine, &error))?;
             answered(recorded.approval())?

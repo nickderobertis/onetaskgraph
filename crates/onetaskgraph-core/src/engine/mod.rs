@@ -17,6 +17,7 @@
 
 mod all_pages;
 mod approval;
+mod approval_comment;
 mod approval_hold;
 mod assets;
 pub(crate) mod assignees;
@@ -1429,6 +1430,25 @@ pub enum EngineError {
     NoSuchDocument {
         /// The qualified id that named nothing.
         id: String,
+    },
+
+    /// A hosted document holds more than one approval comment of one kind that its source's
+    /// own credential wrote, so which approval stands cannot be told: nothing was written.
+    #[error(
+        "{id} holds {count} {kind} approval comments written by this source's account — {comments} — \
+         so which approval stands cannot be told, and nothing was written\n\
+         next: delete all but one of them on the document, or remove every one with `document \
+         approval undo --kind {kind}`, then approve it again.",
+        count = comments.len(),
+        comments = comments.iter().map(|comment| comment.0.as_str()).collect::<Vec<_>>().join(", ")
+    )]
+    ApprovalAmbiguous {
+        /// The document, by qualified id.
+        id: GlobalId,
+        /// The kind of attestation.
+        kind: crate::attestation::AttestationKind,
+        /// Each approval comment of the kind, by its source's own id, in the order read.
+        comments: Vec<NativeId>,
     },
 
     /// `project graph --group-by` met a task whose value under the key is neither a string

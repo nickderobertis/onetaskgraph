@@ -538,6 +538,17 @@ The engine never stands `write_task` in for a create from a template, which woul
 content and its provenance without the answers a regenerate needs. A plain-body create is
 `write_task`, `write_project` or `write_document` and crosses as it always has.
 
+Document comments are not carried. There is no method for any of these, and none is sent:
+
+- `keeps_document_comments`, which the engine answers itself: a hosted source keeps none;
+- `document_comments`, `add_document_comment`, `edit_document_comment` and
+  `delete_document_comment`, the reads and writes of a document's comments that a document
+  approval on a GitHub board or Linear is kept in.
+
+So a document approval on a source hosted over this protocol — which can make no write
+conditional on what was read and keeps no document comments — is refused
+`approval-unconditional` before anything is written.
+
 The image-asset methods are not methods of their own either. `write_task_with_assets` and
 `write_document_with_assets` cross as `write_task` and `write_document` carrying the `assets`
 member §4.9a specifies. `task_assets`, `document_assets`, `task_asset` and `document_asset` — a

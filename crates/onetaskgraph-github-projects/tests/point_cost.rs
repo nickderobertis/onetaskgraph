@@ -62,6 +62,7 @@ const PRICES: &[(&str, u64)] = &[
     (graphql::DRAFT, 1),
     (graphql::REPOSITORY, 1),
     (graphql::PROJECT_VISIBILITY, 1),
+    (graphql::VIEWER_LOGIN, 1),
     (graphql::CREATION_CONTEXT, 1),
     (graphql::ISSUE_DEPENDENCIES, 1),
     // llmlint: ignore-block[tests_hold_no_nonfunctional_thresholds] As at `SUB_ISSUES` above: the price is the instrument, not a threshold, and the sweep below refuses any document in `graphql::DOCUMENTS` without a recorded price; these are the two one-direction dependency reads, and what a dependency read spends is the dependency-read budgets', judged by onebudgetspec.

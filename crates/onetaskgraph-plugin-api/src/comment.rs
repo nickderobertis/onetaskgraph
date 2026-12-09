@@ -326,6 +326,32 @@ pub struct TaskDetailRead {
     pub comments: Option<Result<Option<Page<Comment>>, SourceError>>,
 }
 
+/// One comment on a document, as its source holds it, and whether the identity this source's
+/// credential writes as is the one that wrote it.
+///
+/// What [`TaskSource::document_comments`](crate::TaskSource::document_comments) and the
+/// document comment writes answer. Whose comment it is is the plugin's to say, because only the
+/// plugin knows how its backend spells the signed-in account — a login on one, a user id on
+/// another — and a comment's [`Comment::author`] is a name a person reads, not an identity: a
+/// reader that trusts only what its own credential wrote reads [`Self::written_by`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct DocumentComment {
+    /// The comment.
+    pub comment: Comment,
+    /// Whose comment it is, as far as this source's credential can tell.
+    pub written_by: WrittenBy,
+}
+
+/// Who wrote a [`DocumentComment`], as the source holding it tells it apart: the identity its
+/// own credential writes as, or anybody else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WrittenBy {
+    /// The identity this source's credential writes as — a GitHub login, a Linear user id.
+    ThisSource,
+    /// Any other author, an integration naming no user, and an author the source cannot name.
+    Another,
+}
+
 /// The refusal a source with no comments answers a comment call with.
 ///
 /// Spelled once beside [`unwritable`](crate::unwritable) and

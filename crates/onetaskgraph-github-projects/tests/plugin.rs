@@ -20,7 +20,7 @@ use onetaskgraph_plugin_api::{
     NewComment, PageRequest, Priority, Project, ProjectFilter, ProjectQuery, Repository,
     SecretResolver, SourceError, SourceName, SourcePlugin, Status, StatusCategory, Support, Task,
     TaskQuery, TaskRef, TaskSource, TaskUpdate, TextFields, TextQuery, UpdatedField, WriteSupport,
-    WriteTarget,
+    WriteTarget, WrittenBy,
 };
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -679,6 +679,8 @@ struct State {
     board_items_fault: Option<BoardItemsFault>,
     /// How a read of one document with its project answers.
     document_answer: DocumentAnswer,
+    /// What the read of the account the token signs in as answers under `viewer`.
+    viewer: Value,
     /// How the members page beside a batched origin lookup answers.
     members_answer: MembersAnswer,
     /// Whether `createIssue` answers with the new issue's `number`.
@@ -1435,6 +1437,7 @@ fn board_with(items: Vec<Item>, status_field: bool, origin_field: bool) -> Fixtu
         creation_number_is_unreadable: false,
         board_items_fault: None,
         document_answer: DocumentAnswer::WithoutProject,
+        viewer: json!({"login": COMMENTER}),
         members_answer: MembersAnswer::Whole,
         creation_reports_number: true,
         blank_status_snapshot_id: None,
@@ -2260,6 +2263,9 @@ fn answer(state: &Arc<Mutex<State>>, query: &str, variables: &Value) -> Value {
     }
     if let Some(answered) = answer_a_session_call(&mut state, query, variables, &input) {
         return answered;
+    }
+    if query == onetaskgraph_github_projects::graphql::VIEWER_LOGIN {
+        return json!({"viewer": state.viewer});
     }
     if query.contains("addComment(input:$input)") {
         let subject = input["subjectId"]
@@ -23923,4 +23929,106 @@ fn a_callers_priced_document_selects_one_cost_beside_any_rate_limit_already_sele
     assert_eq!(ledger.priced_document(&spelled), spelled);
     let probe = graphql::ISSUE.replacen('{', "{rateLimit(dryRun:true){cost} ", 1);
     assert_eq!(ledger.priced_document(&probe), probe);
+}
+
+#[tokio::test]
+async fn a_document_s_comments_are_read_written_and_marked_by_who_wrote_them() {
+    let fixture = board(vec![
+        design("I_doc", "notes"),
+        design("I_other_doc", "other notes"),
+        Item::draft("D_doc", &format!("{DESIGN_TITLE_PREFIX}draft notes")),
+    ]);
+    let person = fixture.commented("I_doc", Some("octocat"), "A person's note.");
+    let elsewhere = fixture.commented("I_other_doc", Some(COMMENTER), "On another document.");
+    let source = source(&fixture);
+    let document = id("I_doc");
+
+    let added = source
+        .add_document_comment(&document, &comment_body("Approved."))
+        .await
+        .unwrap()
+        .expect("the document is there");
+    assert_eq!(added.written_by, WrittenBy::ThisSource);
+    let listed = source
+        .document_comments(&document, &page(50))
+        .await
+        .unwrap()
+        .expect("the document is there");
+    let written: Vec<_> = listed
+        .items
+        .iter()
+        .map(|held| (held.comment.id.clone(), held.written_by))
+        .collect();
+    assert_eq!(
+        written,
+        vec![
+            (id(&person), WrittenBy::Another),
+            (added.comment.id.clone(), WrittenBy::ThisSource),
+        ]
+    );
+
+    let edited = source
+        .edit_document_comment(
+            &document,
+            &added.comment.id,
+            &comment_body("Approved again."),
+        )
+        .await
+        .unwrap()
+        .expect("the comment is on the document");
+    assert_eq!(edited.comment.id, added.comment.id);
+    assert_eq!(edited.written_by, WrittenBy::ThisSource);
+
+    // A comment on another document is neither edited nor deleted through this one.
+    let sent = fixture.seen().len();
+    assert_eq!(
+        source
+            .edit_document_comment(&document, &id(&elsewhere), &comment_body("x"))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(
+        source
+            .delete_document_comment(&document, &id(&elsewhere))
+            .await
+            .unwrap(),
+        None
+    );
+    assert_eq!(fixture.seen().len(), sent, "nothing was written");
+
+    assert_eq!(
+        source
+            .delete_document_comment(&document, &added.comment.id)
+            .await
+            .unwrap(),
+        Some(added.comment.id.clone())
+    );
+    assert_eq!(
+        source
+            .document_comments(&document, &page(50))
+            .await
+            .unwrap()
+            .expect("the document is there")
+            .items
+            .len(),
+        1
+    );
+
+    // A draft has no comments, and says so.
+    let draft = source.document_comments(&id("D_doc"), &page(50)).await;
+    assert!(draft.is_err(), "{draft:?}");
+}
+
+#[tokio::test]
+async fn a_viewer_read_this_source_cannot_read_is_refused_as_malformed() {
+    let fixture = board(vec![design("I_doc", "notes")]);
+    fixture.state.lock().unwrap().viewer = json!(null);
+    let refused = source(&fixture)
+        .document_comments(&id("I_doc"), &page(50))
+        .await;
+    let Err(SourceError::Malformed { message }) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert!(message.contains("viewer"), "{message}");
 }
