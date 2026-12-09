@@ -1,17 +1,12 @@
 #!/usr/bin/env bash
-# The installer reads a Windows release .zip with whichever reader the host has: libarchive's
-# bsdtar (Windows ships it as System32\tar.exe), else unzip and zipinfo. A Git Bash without
-# unzip once failed the release's Windows install verification and every user like it, so each
-# reader is driven here through the same install and the same refusals, on a PATH holding only
-# the tools the installer needs, and a host with neither is refused naming both.
-#
-# Off Windows the host is made to read as Windows by a stand-in `uname`. Linux runners ship no
-# bsdtar, so there the bsdtar reader runs only where one is installed; macOS and Windows always
-# have it, and refuse to pass without it.
+# Drives scripts/install.sh's .zip path with each reader it accepts — bsdtar (on Windows,
+# System32\tar.exe), else unzip and zipinfo — and with neither, each on a PATH holding only the
+# tools the installer needs. Off Windows a stand-in `uname` makes the host read as Windows.
+# Linux runners ship no bsdtar, so there its reader runs only where one is installed; macOS and
+# Windows always ship one and fail without it.
 set -euo pipefail
-# Quiet on success; `--verbose` names each case as it passes.
 verbose=false
-case "$*" in "") ;; --verbose) verbose=true;; *) echo "usage: scripts/check-install-zip.sh [--verbose]" >&2; exit 2;; esac
+case "$*" in "") ;; --verbose) verbose=true;; *) echo "check-install-zip: unknown arguments '$*'; next: rerun with none, or with --verbose to name each case" >&2; exit 2;; esac
 say() { if $verbose; then echo "$1"; fi; }
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 tmp=$(mktemp -d)
@@ -41,6 +36,7 @@ out, payload = Path(sys.argv[1]), Path(sys.argv[2]).read_bytes()
 def write(name, add):
     with zipfile.ZipFile(out / name, "w", zipfile.ZIP_DEFLATED) as archive:
         add(archive)
+(out / "garbage.zip").write_bytes(b"not an archive")
 write("valid.zip", lambda a: a.writestr("onetaskgraph.exe", payload))
 write("unsafe.zip", lambda a: (a.writestr("onetaskgraph.exe", payload), a.writestr("..\\escape", b"unsafe")))
 def link(archive):
@@ -112,6 +108,8 @@ drive() {
   [[ $status -eq 0 ]] || { cat "$tmp/error" >&2; fail "with $reader, a valid release .zip did not install (exit $status)" "inspect the zip branch of scripts/install.sh"; }
   cmp -s "$tmp/onetaskgraph.exe" "$tmp/bin/onetaskgraph.exe" || fail "with $reader, the installed binary is not the archived one" "inspect extraction"
   say "ok: $reader installs a valid release .zip"
+  publish garbage.zip
+  expect_refusal "$reader" "$path" "$windows_root" 65 "archive is unreadable" "a file that is not an archive"
   publish valid.zip "$(printf '%064d first\n%064d second' 0 1)"
   expect_refusal "$reader" "$path" "$windows_root" 65 "exactly one SHA-256 record" "a checksum file with two records"
   publish valid.zip "$(printf '%064d  %s' 0 "$name")"
