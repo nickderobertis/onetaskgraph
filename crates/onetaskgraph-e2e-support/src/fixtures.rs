@@ -7385,7 +7385,6 @@ impl LinearWorkspace {
         self.state.lock().unwrap()["_linear_refuse_unknown_projects"] = json!(true);
     }
 
-    // llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] Controls and reads of the loopback Linear's private comment rows, which only its responder here answers from; like `prepend_long_form` they can only be methods of this handle.
     /// Add a comment saying `body` to the document `document`, written by the user `user` —
     /// [`LINEAR_VIEWER`] for this workspace's own key — answering its id.
     pub fn add_document_comment_by(&self, document: &str, body: &str, user: &str) -> String {
@@ -7413,7 +7412,6 @@ impl LinearWorkspace {
             .map(|row| json!({"id": row["id"], "body": row["body"], "author": row["user"]["id"]}))
             .collect()
     }
-    // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
 
     /// Put `text` before everything one held item's long-form field holds — an issue's or a
     /// project's `description`, a document's `content`, its metadata slot kept after it — as a
