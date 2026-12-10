@@ -13,9 +13,9 @@
 # Every other check of this file excludes both labels. ci.yml's `budgets` job leaves out everything
 # labelled `not-measured-on-pr`, which a pull request cannot measure or move, and those budgets stay
 # enforced at the place above; it reports the three left without enforcing them: the CI-time pair, from
-# the pull request's own run, and `onetaskgraph-cache-headroom`, whose command runs and reads
-# unavailable until the re-copy of create-repo's fix, because a workflow token's read of
-# actions/cache/storage-limit answers 403.
+# the pull request's own run, and `onetaskgraph-cache-headroom`, whose command runs and writes a
+# figure: a workflow token's read of actions/cache/storage-limit answers 403 and falls back to the
+# documented 10 GiB.
 # `onetaskgraph-ci-check-time` also carries `report-only`, because 7 of
 # 19 sampled pull requests exceeded it. The workloads below are the shapes the
 # thresholds were set at: 46 releases and 126 merged pull requests in 30 days (2026-09-15 to
@@ -173,8 +173,11 @@ budgets:
     direction: min
     threshold: 100
     timeout_seconds: 300
-  # Workload: one reading of this repository's real listing as it stands when the command runs,
-  # about 1,900 entries on 2026-11-07. The threshold is arithmetic: one warm run saves C = 2.554 GB
+  # Workload: eight reads whatever the cache count — the storage limit, GitHub's actions/cache/usage
+  # total, one key-narrowed page per named family (figure 0 once its total_count passes two), one
+  # page of the results and one of the 100 largest — 8 requests in 2.3 s over 2,386 caches on
+  # 2026-12-09. The usage total can lag the listing by a few hundred MB (506 MB measured during
+  # deletions); a report-only figure accepts that over reads that grow with the cache. The threshold is arithmetic: one warm run saves C = 2.554 GB
   # (test-linux 1.306, test-windows 0.635, test-macos 0.613), plus g = 0.449 from each family's
   # largest growth, R = 0.05 for results and 0.32 for lint's lines, 3.37 GB. A family's cleanup runs
   # before its save and keeps the newest copy, so it holds at most two copies at any moment.
