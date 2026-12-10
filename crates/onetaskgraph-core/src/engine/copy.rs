@@ -1428,6 +1428,145 @@ type Intended = (
     Option<intent::Intent>,
 );
 
+/// What a copy that failed had written, by the source id each item was copied from: what its
+/// refusal names, so a user told the copy failed can see what it attempted and what it took
+/// back, rather than only what the destination said.
+struct Attempted {
+    /// Every destination item this copy wrote: where, under which id, whether it created it,
+    /// and the source item it was copied from when the copy knows it.
+    written: Vec<(SourceName, NativeId, bool, Option<GlobalId>)>,
+}
+
+impl Attempted {
+    fn of(journal: &Journal) -> Self {
+        let from = |kind: Level, id: &NativeId| {
+            journal
+                .landed
+                .iter()
+                .find(|((level, _), landed)| *level == kind && *landed == id)
+                .map(|((_, source), _)| source.clone())
+        };
+        let written = journal
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                Undo::Created { at, kind, id } => {
+                    Some((at.clone(), id.clone(), true, from(*kind, id)))
+                }
+                Undo::Updated { at, id, prior } => Some((
+                    at.clone(),
+                    id.clone(),
+                    false,
+                    journal
+                        .writing
+                        .get(&(at.clone(), id.clone()))
+                        .cloned()
+                        .or_else(|| from(prior.item.level(), id)),
+                )),
+                Undo::Allocated { .. } => None,
+            })
+            .collect();
+        Self { written }
+    }
+
+    /// `error`, which a copy that wrote [`Self::written`] failed with once every write had been
+    /// taken back, naming by its source id each item of this copy the source's refusal names —
+    /// the two issues of a refused link, say — and every item the copy created and took back.
+    /// A copy that could not be undone is [`EngineError::CopyNotUndone`], which names what is
+    /// still there, and is answered as it is.
+    fn described(&self, error: EngineError) -> EngineError {
+        match error {
+            EngineError::SourceRefused { name, error } => {
+                let suffix = self.suffix(&error.to_string());
+                EngineError::SourceRefused {
+                    name,
+                    error: with_suffix(error, &suffix),
+                }
+            }
+            other => other,
+        }
+    }
+
+    /// What [`Self::described`] adds to a refusal `said`.
+    fn suffix(&self, said: &str) -> String {
+        let spelled = |(at, id, created, from): &(SourceName, NativeId, bool, Option<GlobalId>)| {
+            let landed = format!("{at}:{}", id.0);
+            match (from, created) {
+                (Some(from), true) => format!("{from} (created by this copy as {landed})"),
+                (Some(from), false) => format!("{from} (written by this copy over {landed})"),
+                (None, _) => landed,
+            }
+        };
+        let mut lines = Vec::new();
+        let named: Vec<String> = self
+            .written
+            .iter()
+            .filter(|(_, id, _, _)| says_id(said, &id.0))
+            .map(spelled)
+            .collect();
+        if !named.is_empty() {
+            lines.push(format!("the refused write named {}", named.join(", ")));
+        }
+        let taken_back: Vec<String> = self
+            .written
+            .iter()
+            .filter(|(_, _, created, _)| *created)
+            .map(|(at, id, _, from)| {
+                let landed = format!("{at}:{}", id.0);
+                match from {
+                    Some(from) => format!("{landed} (copied from {from})"),
+                    None => landed,
+                }
+            })
+            .collect();
+        if !taken_back.is_empty() {
+            lines.push(format!(
+                "the copy took back every item it had created, which the destination no longer \
+                 holds: {}",
+                taken_back.join(", ")
+            ));
+        }
+        lines.join("\n")
+    }
+}
+
+/// Whether `said` names `id` as a whole word: not as the start of a longer id (`ISSUE-2` of
+/// `ISSUE-25`) nor as the end of one.
+fn says_id(said: &str, id: &str) -> bool {
+    let part = |c: char| c.is_alphanumeric() || c == '_' || c == '-';
+    said.match_indices(id).any(|(at, _)| {
+        !said[..at].chars().next_back().is_some_and(part)
+            && !said[at + id.len()..].chars().next().is_some_and(part)
+    })
+}
+
+/// `error` with `suffix` added to what it says, on lines of their own — the same failure, of
+/// the same kind, saying more.
+fn with_suffix(error: SourceError, suffix: &str) -> SourceError {
+    if suffix.is_empty() {
+        return error;
+    }
+    let more = |message: String| format!("{message}\n{suffix}");
+    match error {
+        SourceError::Config { message } => SourceError::Config {
+            message: more(message),
+        },
+        SourceError::Auth { message } => SourceError::Auth {
+            message: more(message),
+        },
+        SourceError::Refused { message } => SourceError::Refused {
+            message: more(message),
+        },
+        SourceError::Unavailable { message } => SourceError::Unavailable {
+            message: more(message),
+        },
+        SourceError::Malformed { message } => SourceError::Malformed {
+            message: more(message),
+        },
+        other => other,
+    }
+}
+
 /// Everything one copy has written, in the order it wrote it, so a copy that cannot finish
 /// can undo its own writes.
 ///
@@ -1441,6 +1580,10 @@ struct Journal {
     /// Every item this copy landed, by interface and source id, and the id it landed under —
     /// which a later body's link to it names.
     landed: HashMap<(Level, GlobalId), NativeId>,
+    /// The source item each destination item this copy wrote over was copied from, recorded
+    /// before that write is sent: what a refusal of the write names it by, since `landed` learns
+    /// it only once the write has landed.
+    writing: HashMap<(SourceName, NativeId), GlobalId>,
     /// The title of each project and document this copy wrote, by destination and by its address
     /// there: what a destination that titles a bare link to one links it under.
     titles: HashMap<SourceName, BTreeMap<String, String>>,
@@ -3254,7 +3397,8 @@ impl Engine {
         // A create a source refused left nothing (§4.9); one that got no answer at all may have.
         let unanswered = Failure::from(&error).class() == crate::FailureClass::Transient;
         let sending = std::mem::take(&mut journal.sending);
-        let error = self.undo_writes(journal, error).await;
+        let attempted = Attempted::of(&journal);
+        let error = attempted.described(self.undo_writes(journal, error).await);
         let uncertain = matches!(error, EngineError::CopyDestinationUncertain { .. });
         let not_undone = matches!(error, EngineError::CopyNotUndone { .. });
         for (level, item, destination, snapshot, intent) in intents {
@@ -10517,6 +10661,10 @@ impl Engine {
                 // Putting this item back then has to take away the assets this write adds.
                 prior.assets = Some(Vec::new());
             }
+            journal.writing.insert(
+                (destination.name().clone(), id.clone()),
+                item.source.clone(),
+            );
             journal.record(Undo::Updated {
                 at: destination.name().clone(),
                 id,

@@ -548,10 +548,25 @@ fn unchanged_as_text(text: &Output, machine: &Output, what: &str) {
         stdout(text)
     );
     assert_eq!(
-        stderr(text),
-        stderr(machine),
+        board_ids_unnumbered(&stderr(text)),
+        board_ids_unnumbered(&stderr(machine)),
         "`{what}`: machine output changes nothing on stderr"
     );
+}
+
+/// `said` with the number of every loopback board issue it names taken out: a refused copy names
+/// each issue it created and took back, and the second run of the same command is given the next
+/// numbers.
+fn board_ids_unnumbered(said: &str) -> String {
+    let mut out = String::with_capacity(said.len());
+    let mut rest = said;
+    while let Some(at) = rest.find("ISSUE-") {
+        out.push_str(&rest[..at + "ISSUE-".len()]);
+        rest = rest[at + "ISSUE-".len()..].trim_start_matches(|c: char| c.is_ascii_digit());
+        out.push('n');
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A folder of plans holding one project in progress and one task to do in it.

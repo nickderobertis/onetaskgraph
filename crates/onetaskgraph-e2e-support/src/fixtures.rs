@@ -946,6 +946,37 @@ fn github_document(
     )
 }
 
+/// What GitHub answers an `addBlockedBy` naming an `(issueId, blockingIssueId)` pair the issue
+/// already holds: the message a plan copy onto the `plans` board was refused with on
+/// 2026-12-09, word for word.
+pub const DUPLICATE_BLOCKED_BY: &str = "An error occurred while adding the blocking issue to the \
+     issue. Validation failed: Target issue has already been taken";
+
+/// Whether `board` refuses an `addBlockedBy` of `issue` by `blocker` sent under `alias` as GitHub
+/// refuses a pair it already holds — every board does, as GitHub does — and if so, the error
+/// that alias is owed, recorded.
+fn refuse_held_blocked_by(
+    board: &mut GitHubBoard,
+    issue: &str,
+    blocker: &str,
+    alias: &str,
+) -> bool {
+    let held = board
+        .blocked_by
+        .iter()
+        .any(|(near, blockers)| near == issue && blockers.iter().any(|held| held == blocker));
+    if !(held || board.refuses_every_blocked_by) {
+        return false;
+    }
+    board.owed_error_objects.push(json!({
+        "type": "UNPROCESSABLE", "path": [alias], "locations": [{"line": 1, "column": 1}],
+        "message": DUPLICATE_BLOCKED_BY}));
+    board
+        .refused_blocked_by
+        .push((issue.to_owned(), blocker.to_owned(), alias.to_owned()));
+    true
+}
+
 /// The board's own `blockedBy` graph: which item waits on which.
 ///
 /// The dataset's fourth task edge is `related` rather than `blocks`, and GitHub has no
@@ -1283,6 +1314,13 @@ struct GitHubBoard {
     /// Whether a project's members listing answers without what blocks each member, as
     /// ai-orchestrator's GitHub double answers it, though the read selects it.
     members_without_blocked_by: bool,
+    /// Whether every `addBlockedBy` is refused as GitHub refuses a pair it already holds —
+    /// [`DUPLICATE_BLOCKED_BY`] — whatever this board holds: a link refused for a journey that
+    /// follows what a copy does when one is. A pair it does hold is refused regardless.
+    refuses_every_blocked_by: bool,
+    /// Every `addBlockedBy` this board refused as a duplicate pair, in order: the issue, the
+    /// issue blocking it, and the alias it was sent under (`addBlockedBy` when sent alone).
+    refused_blocked_by: Vec<(String, String, String)>,
     /// How many more reads of created issues' board items answer that GitHub has not filed
     /// them yet, as it may not have in the moments after a create naming the board.
     unfiled_board_item_reads: usize,
@@ -2119,6 +2157,36 @@ impl GitHubBoardFields {
     /// added one — or, with `false`, at `Todo`, as a board with that workflow turned on does.
     pub fn file_new_items_without_status(&self, without: bool) {
         self.board.lock().unwrap().files_without_status = without;
+    }
+
+    /// Refuse every `addBlockedBy` as GitHub refuses one naming a pair it already holds —
+    /// [`DUPLICATE_BLOCKED_BY`] as an `UNPROCESSABLE` error at the mutation's alias, the alias
+    /// answered `null` — whatever this board holds; or, with `false`, only a pair it does hold,
+    /// as every board does.
+    pub fn refuse_every_blocked_by(&self, refuse: bool) {
+        self.board.lock().unwrap().refuses_every_blocked_by = refuse;
+    }
+
+    /// Every `addBlockedBy` this board refused, in order: the issue, the issue blocking it, and
+    /// the alias it was sent under.
+    pub fn refused_blocked_by(&self) -> Vec<(String, String, String)> {
+        self.board.lock().unwrap().refused_blocked_by.clone()
+    }
+
+    /// Every `(issue, blocking issue)` pair the board holds now, in the order each issue's
+    /// first relationship was recorded.
+    pub fn blocked_by_pairs(&self) -> Vec<(String, String)> {
+        self.board
+            .lock()
+            .unwrap()
+            .blocked_by
+            .iter()
+            .flat_map(|(issue, blockers)| {
+                blockers
+                    .iter()
+                    .map(move |blocker| (issue.clone(), blocker.clone()))
+            })
+            .collect()
     }
 
     /// Answer every listing of a project's members without what blocks each member, as
@@ -4268,6 +4336,8 @@ fn github_projects_board_at(
         omit_added_status_option: false,
         files_without_status: false,
         members_without_blocked_by: false,
+        refuses_every_blocked_by: false,
+        refused_blocked_by: Vec::new(),
         unfiled_board_item_reads: 0,
         placement: None,
         members_page_misanswers: Vec::new(),
@@ -5306,6 +5376,22 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
                         result.insert(alias, Value::Null);
                         continue;
                     }
+                    if root == "addBlockedBy" {
+                        let input = &variables[&alias];
+                        let issue = input["issueId"].as_str().expect("an issue id");
+                        let blocker = input["blockingIssueId"]
+                            .as_str()
+                            .expect("a blocking issue id");
+                        if refuse_held_blocked_by(
+                            &mut board.lock().unwrap(),
+                            issue,
+                            blocker,
+                            &alias,
+                        ) {
+                            result.insert(alias, Value::Null);
+                            continue;
+                        }
+                    }
                     let failing = {
                         let mut held = board.lock().unwrap();
                         let field = variables[&alias]["fieldId"].as_str();
@@ -6176,6 +6262,9 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             .as_str()
             .expect("a blocking issue id")
             .to_owned();
+        if adding && refuse_held_blocked_by(&mut board, &issue, &blocker, "addBlockedBy") {
+            return json!({"addBlockedBy": null});
+        }
         let entry = match board.blocked_by.iter().position(|(near, _)| *near == issue) {
             Some(at) => &mut board.blocked_by[at].1,
             None => {

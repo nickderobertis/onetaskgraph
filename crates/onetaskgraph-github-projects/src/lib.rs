@@ -286,6 +286,18 @@
 //! refusal names that key, what it now holds and what it held. `crates/onetaskgraph-github-projects-e2e/tests/e2e/write_order.rs` refuses each
 //! of those writes in turn, whole and as one aliased field failing after the one before it.
 //!
+//! **A link is written once.** GitHub refuses an `addBlockedBy` naming a pair the issue already
+//! holds — "Target issue has already been taken" — so no write sends one. An issue this command
+//! created is blocked by exactly what this source has sent onto it since: nothing when created,
+//! then the links its held-back batch or a later write of it sent. A later write of it in the
+//! same command reconciles its links against that record, reading no
+//! [`graphql::ISSUE_DEPENDENCIES`], and every mutation — each aliased input of a batch included —
+//! drops whatever this source held of the items it names, so a record read before the batch
+//! wrote an item never answers that later write with the `Status` and links the batch has since
+//! written. A plan copy whose attested records the engine writes again after the batch sends no
+//! `Status` and no link a second time. `crates/onetaskgraph-github-projects-e2e/tests/e2e/refused_link.rs`
+//! copies every plan shape that was once refused against a board refusing a held pair.
+//!
 //! **Two facts about GitHub the write rows rest on, each read off GitHub's published schema
 //! artifact <https://docs.github.com/public/fpt/schema.docs.graphql> on 2026-10-01 and pinned
 //! in `tests/fixtures/schema.graphql`, and the first then put to GitHub itself:**
@@ -319,6 +331,7 @@
 //! | copy --create | 4 | CREATION_CONTEXT, CREATE_ISSUE, CREATED_BOARD_ITEMS, WRITE_FIELD_VALUES: the new copy with no origin to ask about |
 //! | bound copy | 3 | ISSUE (with the board's fields and the issue's `blockedBy`, so no BOARD_FIELDS or ISSUE_DEPENDENCIES), UPDATE_FIELDS when a board field differs, then UPDATE_ISSUE last carrying only the title, body or state that differs — none, when nothing does |
 //! | bound copy, filed under a project | 4 | the bound copy's three, and one ISSUE of the destination project its link names, read once per command |
+//! | its links, on a later write in the same command of an issue it created | + n | none read — no ISSUE_DEPENDENCIES — because they are the ones this command sent onto it; one ADD_BLOCKED_BY or REMOVE_BLOCKED_BY for each of the n links that write changes, and none for a link the issue holds |
 //! | bound copy, newly naming n dependencies | + ceil(n / DETAIL_BATCH) + n | ISSUE_DETAILS for the far ends that do not already block the item, DETAIL_BATCH (24) to a request (one alone is ISSUE), then one ADD_BLOCKED_BY each; a far end already blocking it is answered by its own read and costs nothing |
 //! | comment | 2 | ISSUE, ADD_COMMENT: the target is read first, because GitHub accepts a comment on any issue or pull request (see below) |
 //! | detail | 1 | ISSUE_DETAIL: the item and its first page of comments, for `task show` and `task comment list`; `--no-comments` is ISSUE alone |
@@ -5064,6 +5077,14 @@ pub struct GitHubProjectsSource {
     /// page of labels or field values that did not end — records `None`, which a read would
     /// not improve on.
     written_tokens: Mutex<BTreeMap<NativeId, (String, Option<String>)>>,
+    /// The whole `blockedBy` of every issue this command created, by the far ends' ids, as this
+    /// process wrote it: blocked by nothing when it was created, then by every link sent onto it
+    /// since — held back and sent in a batch, or reconciled by a later write of it. What a
+    /// later write of the same issue in this command reconciles its links against, so a link
+    /// the issue already holds is never sent again — GitHub refuses one as "Target issue has
+    /// already been taken" — and no read is spent finding out what this process itself wrote.
+    /// Cleared by [`TaskSource::end_command`].
+    created_blocked_by: Mutex<BTreeMap<NativeId, Vec<String>>>,
     clock: SharedClock,
     /// Whether the configuration declares this source private, as
     /// [`TaskSource::declare_visibility`] told it: what decides where a new issue whose one
@@ -6383,6 +6404,7 @@ impl GitHubProjectsSource {
             held_comments: Mutex::new(BTreeMap::new()),
             task_writes: Mutex::new(None),
             written_tokens: Mutex::new(BTreeMap::new()),
+            created_blocked_by: Mutex::new(BTreeMap::new()),
             clock: system_clock(),
             declared_private: std::sync::atomic::AtomicBool::new(false),
             numeric_repositories: tokio::sync::Mutex::new(BTreeMap::new()),
@@ -6605,22 +6627,29 @@ impl GitHubProjectsSource {
             let mut cache = self.resolved_cache()?;
             let mut ahead = self.read_ahead()?;
             let mut carried = self.carried()?;
-            for argument in ["input", "second", "third", "clear"] {
-                if let Some(input) = variables.get(argument) {
-                    let names = |id: &NativeId, item_id: Option<&str>| {
-                        ["id", "issueId", "subjectId", "itemId"].iter().any(|key| {
-                            input
-                                .get(key)
-                                .and_then(Value::as_str)
-                                .is_some_and(|value| value == id.0 || Some(value) == item_id)
-                        })
-                    };
-                    cache.retain(|id, item| !names(id, Some(&item.item_id)));
-                    ahead.retain(|id, item| {
-                        !names(id, item.as_ref().map(|item| item.item_id.as_str()))
-                    });
-                    carried.retain(|id, item| !names(id, Some(&item.item_id)));
-                }
+            // Every input the document sends — `input` and its kin, and each aliased `field<n>`,
+            // `block<n>`, `close<n>` or `update<n>` of a batch alike — drops what this source held
+            // of the item it names, exactly as `forget_written_tokens` does: a record read
+            // before a batch wrote the item would otherwise answer the next write of it in this
+            // command with what it was, and that write would send the batch's writes again.
+            for input in variables
+                .as_object()
+                .into_iter()
+                .flat_map(|arguments| arguments.values())
+                .filter(|input| input.is_object())
+            {
+                let names = |id: &NativeId, item_id: Option<&str>| {
+                    ["id", "issueId", "subjectId", "itemId"].iter().any(|key| {
+                        input
+                            .get(key)
+                            .and_then(Value::as_str)
+                            .is_some_and(|value| value == id.0 || Some(value) == item_id)
+                    })
+                };
+                cache.retain(|id, item| !names(id, Some(&item.item_id)));
+                ahead
+                    .retain(|id, item| !names(id, item.as_ref().map(|item| item.item_id.as_str())));
+                carried.retain(|id, item| !names(id, Some(&item.item_id)));
             }
         }
         let doing = operation_description(query);
@@ -7101,6 +7130,9 @@ impl GitHubProjectsSource {
             graphql::SET_PARENTS,
             graphql::ADD_RELATES_TO,
             graphql::REMOVE_RELATES_TO,
+            graphql::WRITE_FIELDS_AND_EDGES,
+            graphql::WRITE_FIELD_VALUES,
+            graphql::ADD_BLOCKED_BYS,
         ]
         .contains(&query)
         {
@@ -9159,6 +9191,14 @@ impl GitHubProjectsSource {
         self.resolved_cache()?.remove(id);
         self.read_ahead()?.remove(id);
         self.carried()?.remove(id);
+        // GitHub drops every relationship of an issue it deletes, at both ends.
+        {
+            let mut written = self.created_blocked_by()?;
+            written.remove(id);
+            for far in written.values_mut() {
+                far.retain(|far| *far != id.0);
+            }
+        }
         self.created()?.retain(|own| own.id != *id);
         self.updated()?.retain(|own| own.id != *id);
         self.commented()?.retain(|own| own != id);
@@ -12784,6 +12824,11 @@ impl GitHubProjectsSource {
                 }
             }
             let data = self.graphql(document, Value::Object(variables)).await?;
+            // GitHub runs every alias and answers each one it refused `null`, naming it in an
+            // error beside the rest: which write it was is said, a link by both of its issues.
+            if data.get(ANSWER_ERRORS).is_some() {
+                return Err(refused_held_writes(&data, &values, &blocks));
+            }
             for (prefix, inputs, _, answers) in kinds {
                 check_aliased_answers(document, &data, prefix, inputs, answers)?;
             }
@@ -12803,8 +12848,14 @@ impl GitHubProjectsSource {
             let inputs: Vec<&Value> = chunk.iter().collect();
             check_aliased_answers(graphql::CLOSE_ISSUES, &data, "close", &inputs, close_answer)?;
         }
+        let mut written = self.created_blocked_by()?;
         for held in created {
             self.learn_item(&held.content, &items[&held.content].0)?;
+            // Created in this command, blocked by nothing until now: exactly these.
+            written.insert(
+                held.content.clone(),
+                held.edges.iter().map(|far| far.0.clone()).collect(),
+            );
         }
         Ok(())
     }
@@ -13962,21 +14013,28 @@ impl GitHubProjectsSource {
     /// whether there was one.
     ///
     /// An issue [`Issue::Created`] by this very write is blocked by nothing yet, so its
-    /// relationships are not read: there is nothing a read of them could find.
+    /// relationships are not read: there is nothing a read of them could find. Nor are those of
+    /// an issue created earlier in this command, which hold exactly what this process wrote onto
+    /// it since — see [`Self::created_blocked_by`](GitHubProjectsSource::created_blocked_by) —
+    /// and which a record read before those writes would otherwise misstate.
     async fn reconcile_blocked_by(
         &self,
         content_id: &NativeId,
         native: &[String],
         issue: Issue<'_>,
     ) -> Result<bool, SourceError> {
-        let current = match issue {
-            Issue::Created => Vec::new(),
-            Issue::Existing(Some(held)) => held
+        let written = self.created_blocked_by()?.get(content_id).cloned();
+        let current = match (issue, written) {
+            (Issue::Created, _) => Vec::new(),
+            (Issue::Existing(_), Some(written)) => written,
+            (Issue::Existing(Some(held)), None) => held
                 .iter()
                 .map(|far| required_str(far, "id").map(str::to_owned))
                 .collect::<Result<Vec<_>, _>>()?,
-            Issue::Existing(None) => self.native_dependency_ids(content_id).await?,
+            (Issue::Existing(None), None) => self.native_dependency_ids(content_id).await?,
         };
+        let created =
+            matches!(issue, Issue::Created) || self.created_blocked_by()?.contains_key(content_id);
         let mut changed = false;
         for (operation, far_id) in current
             .iter()
@@ -13989,13 +14047,15 @@ impl GitHubProjectsSource {
                     .map(|id| (graphql::ADD_BLOCKED_BY, id)),
             )
         {
+            let adding = operation == graphql::ADD_BLOCKED_BY;
             let data = self
                 .graphql(
                     operation,
                     json!({"input":{"issueId":content_id.0,"blockingIssueId":far_id}}),
                 )
-                .await?;
-            let root = if operation == graphql::ADD_BLOCKED_BY {
+                .await
+                .map_err(|error| refused_link(error, adding, content_id.0.as_str(), far_id))?;
+            let root = if adding {
                 "addBlockedBy"
             } else {
                 "removeBlockedBy"
@@ -14017,8 +14077,35 @@ impl GitHubProjectsSource {
                 });
             }
             changed = true;
+            if created {
+                let mut held = self.created_blocked_by()?;
+                let entry = held.entry(content_id.clone()).or_default();
+                if adding {
+                    entry.push(far_id.clone());
+                } else {
+                    entry.retain(|held| held != far_id);
+                }
+            }
+        }
+        // Created without a link, it is still recorded as blocked by nothing.
+        if created {
+            self.created_blocked_by()?
+                .entry(content_id.clone())
+                .or_default();
         }
         Ok(changed)
+    }
+
+    fn created_blocked_by(
+        &self,
+    ) -> Result<std::sync::MutexGuard<'_, BTreeMap<NativeId, Vec<String>>>, SourceError> {
+        self.created_blocked_by
+            .lock()
+            .map_err(|_| SourceError::Unavailable {
+                message: "the links this command wrote were left inconsistent; run the command \
+                          again"
+                    .into(),
+            })
     }
 }
 
@@ -14135,6 +14222,76 @@ fn check_aliased_answers(
         }
     }
     Ok(())
+}
+
+/// `error`, which GitHub answered a link's write with, saying which link it was: the issue it
+/// was asked to block and the one to block it, by their ids. Any other failure is its own.
+fn refused_link(error: SourceError, adding: bool, issue: &str, blocker: &str) -> SourceError {
+    match error {
+        SourceError::Refused { message } => SourceError::Refused {
+            message: format!(
+                "GitHub refused {} issue {blocker} as blocking issue {issue}: {message}",
+                if adding { "adding" } else { "removing" }
+            ),
+        },
+        other => other,
+    }
+}
+
+/// The refusal of a request of held-back writes GitHub answered with an error beside its data:
+/// each refused alias as what it wrote — a field value by its board item, a link by both of
+/// its issues — with GitHub's own words, and an error naming no alias as GitHub said it.
+fn refused_held_writes(data: &Value, values: &[&Value], blocks: &[&Value]) -> SourceError {
+    let input = |key: &str, input: &Value| {
+        input
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or("an item it did not name")
+            .to_owned()
+    };
+    let said: Vec<String> = data
+        .get(ANSWER_ERRORS)
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|error| {
+            let message = error
+                .get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("GitHub returned a GraphQL error");
+            let alias = error
+                .pointer("/path/0")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let slot = |prefix: &str| {
+                alias
+                    .strip_prefix(prefix)
+                    .and_then(|slot| slot.parse::<usize>().ok())
+            };
+            if let Some(block) = slot("block").and_then(|slot| blocks.get(slot)) {
+                format!(
+                    "GitHub refused adding issue {} as blocking issue {}: {message}",
+                    input("blockingIssueId", block),
+                    input("issueId", block)
+                )
+            } else if let Some(value) = slot("field").and_then(|slot| values.get(slot)) {
+                format!(
+                    "GitHub refused setting field {} of board item {}: {message}",
+                    input("fieldId", value),
+                    input("itemId", value)
+                )
+            } else {
+                message.to_owned()
+            }
+        })
+        .collect();
+    SourceError::Refused {
+        message: if said.is_empty() {
+            "GitHub answered the held-back writes with an error it did not explain".into()
+        } else {
+            said.join("; ")
+        },
+    }
 }
 
 /// `error`, which stopped a batch of creates, and — when GitHub refused to take any of them
@@ -17928,6 +18085,7 @@ impl TaskSource for GitHubProjectsSource {
         clear(&self.held_comments);
         clear(&self.task_writes);
         clear(&self.written_tokens);
+        clear(&self.created_blocked_by);
         self.forget_at_end_of_call();
         self.expected.end_command();
         Ok(())
