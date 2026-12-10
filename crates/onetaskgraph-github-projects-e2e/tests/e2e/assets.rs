@@ -381,6 +381,93 @@ fn task_and_document_assets_are_uploaded_verified_reused_and_replaced() {
 }
 
 #[test]
+fn an_svg_asset_is_uploaded_as_svg_xml_referenced_by_its_url_and_not_sent_again_unchanged() {
+    let clock = SimulatedClock::start(1);
+    let plan = Plan::new(&clock, 0, None);
+    let svg = images::svg(70);
+    let png = images::png(71, 50_000);
+    for (kind, id) in [("document", "S-D"), ("task", "S-T")] {
+        let directory = plan.root.join(format!("{kind}s/{id}.assets"));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("diagram.svg"), &svg).unwrap();
+        std::fs::write(directory.join("shot.png"), &png).unwrap();
+        std::fs::write(
+            plan.root.join(format!("{kind}s/{id}.md")),
+            format!(
+                "---\ntitle: {id}\n{}---\n![The flow](./diagram.svg)\n![The screen](./shot.png)\n",
+                if kind == "task" { "status: todo\n" } else { "" }
+            ),
+        )
+        .unwrap();
+
+        let before = plan.board.calls().len();
+        let report = plan.copy(kind, id);
+        let calls = plan.board.calls();
+        let sent = uploads(&calls[before..]);
+        assert_eq!(sent.len(), 2, "{kind}: one upload per image");
+        let upload = sent
+            .iter()
+            .find(|call| call.path.contains("name=diagram.svg"))
+            .unwrap_or_else(|| panic!("{kind}: the SVG was uploaded"));
+        assert!(
+            upload.path.contains("content_type=image%2Fsvg%2Bxml"),
+            "{}",
+            upload.path
+        );
+        assert!(
+            upload
+                .headers
+                .to_ascii_lowercase()
+                .contains("content-type: image/svg+xml"),
+            "{}",
+            upload.headers
+        );
+        assert_eq!(
+            upload.bytes, svg,
+            "{kind}: the SVG's bytes are sent unchanged"
+        );
+        // Beside it the PNG keeps its own content type.
+        let other = sent
+            .iter()
+            .find(|call| call.path.contains("name=shot.png"))
+            .unwrap();
+        assert!(other.path.contains("content_type=image%2Fpng"));
+
+        // The issue body references the uploaded URL in place of `./diagram.svg`.
+        let destination = report["items"][0]["destination"].as_str().unwrap();
+        let shown: Value = serde_json::from_str(&stdout(
+            plan.sandbox
+                .command()
+                .args([kind, "show", destination, "--json"])
+                .envs(plan.clock.client_env(plan.client))
+                .assert()
+                .success()
+                .get_output(),
+        ))
+        .unwrap();
+        let recorded = &shown["items"][0]["item"]["metadata"]["onetaskgraph.assets"];
+        assert_eq!(recorded["diagram.svg"]["sha256"], asset_sha256(&svg));
+        let url = recorded["diagram.svg"]["url"].as_str().unwrap();
+        let body = plan
+            .github
+            .body(destination.strip_prefix("board:").unwrap());
+        let body = body.as_str().unwrap();
+        assert!(body.contains(&format!("![The flow]({url})")), "{body}");
+        assert!(!body.contains("./diagram.svg"), "{body}");
+
+        // A second copy of unchanged bytes uploads nothing.
+        let before = plan.board.calls().len();
+        plan.copy(kind, id);
+        let calls = plan.board.calls();
+        assert!(
+            uploads(&calls[before..]).is_empty(),
+            "{kind}: nothing re-sent"
+        );
+        assert_eq!(attachment_reads(&calls[before..]), 0, "{kind}");
+    }
+}
+
+#[test]
 fn refused_uploads_and_broken_verified_urls_never_write_an_issue_body() {
     for (stage, status) in [
         (Stage::Upload, 401),

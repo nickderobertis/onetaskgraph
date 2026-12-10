@@ -300,8 +300,8 @@ async fn regenerated(
 /// The image assets `paths` name, each read whole and named by its file's base name.
 ///
 /// Refused by name before anything is built or asked: a base name that is not an asset name —
-/// an extension outside .png, .jpg, .jpeg, .gif and .webp among them — two paths with one base
-/// name, and a file that cannot be read.
+/// an extension outside .png, .jpg, .jpeg, .gif, .webp and .svg among them — two paths with
+/// one base name, and a file that cannot be read.
 fn asset_files(paths: &[PathBuf]) -> Result<Vec<AssetPayload>, Failure> {
     let mut assets: Vec<AssetPayload> = Vec::with_capacity(paths.len());
     for path in paths {

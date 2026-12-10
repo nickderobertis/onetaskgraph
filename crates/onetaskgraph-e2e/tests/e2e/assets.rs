@@ -418,6 +418,111 @@ fn a_document_and_a_task_store_their_assets_and_show_lists_each_in_first_referen
 }
 
 #[test]
+fn an_svg_asset_is_stored_shown_and_copied_byte_for_byte_beside_every_other_image_type() {
+    let folders = Folders::new();
+    let shot = images::png(200, 60_000);
+    let photo = images::jpeg(201);
+    let anim = images::gif(202);
+    let pic = images::webp(203);
+    let diagram = images::svg(204);
+    let flow = images::svg(205);
+    assert_ne!(diagram, flow, "two seeds, two drawings");
+    let expected = |svg_name: &str, svg: &[u8]| {
+        vec![
+            ("shot.png".to_owned(), sha256(&shot), "image/png".to_owned()),
+            (
+                "photo.jpg".to_owned(),
+                sha256(&photo),
+                "image/jpeg".to_owned(),
+            ),
+            ("anim.gif".to_owned(), sha256(&anim), "image/gif".to_owned()),
+            ("pic.webp".to_owned(), sha256(&pic), "image/webp".to_owned()),
+            (svg_name.to_owned(), sha256(svg), "image/svg+xml".to_owned()),
+        ]
+    };
+
+    // A task and a document, each holding one image of every accepted type — the SVG named in
+    // lower and in upper case.
+    let mut copied = Vec::new();
+    for (verb, svg_name, svg) in [
+        ("task", "diagram.svg", &diagram),
+        ("document", "Flow.SVG", &flow),
+    ] {
+        let content = format!(
+            "# Plan\n\n![shot](./shot.png) ![photo](./photo.jpg) ![anim](./anim.gif) \
+             ![pic](./pic.webp) ![drawn](./{svg_name})\n"
+        );
+        let body = folders.text(&format!("{verb}-svg.md"), &content);
+        let directory = format!("svg-{verb}");
+        let given = [
+            folders.image(&directory, svg_name, svg),
+            folders.image(&directory, "shot.png", &shot),
+            folders.image(&directory, "photo.jpg", &photo),
+            folders.image(&directory, "anim.gif", &anim),
+            folders.image(&directory, "pic.webp", &pic),
+        ];
+        let mut arguments = vec![
+            verb,
+            "create",
+            "notes",
+            "--project",
+            "launch",
+            "--title",
+            "Drawn",
+            "--body-file",
+            &body,
+        ];
+        for path in &given {
+            arguments.extend_from_slice(&["--asset", path]);
+        }
+        let id = folders.created(&arguments);
+
+        let shown = folders.show(verb, &id);
+        assert_eq!(item(&shown)["content"], json!(content), "{verb}");
+        assert_eq!(listed(&shown), expected(svg_name, svg), "{verb}");
+        assert_eq!(
+            held_bytes(&shown),
+            vec![
+                shot.clone(),
+                photo.clone(),
+                anim.clone(),
+                pic.clone(),
+                svg.clone()
+            ],
+            "{verb}: every image, the SVG included, is stored byte for byte"
+        );
+
+        // Copied into a second source, the SVG lands unchanged beside every other type, each
+        // still reported with its own content type.
+        let report = folders.copy(&[verb, "copy", &id, "--to", "back"]);
+        let copy = folders.show(verb, &landed(&report));
+        assert_eq!(listed(&copy), expected(svg_name, svg), "{verb} copied");
+        assert_eq!(held_bytes(&copy), held_bytes(&shown), "{verb} copied");
+        assert_eq!(item(&copy)["content"], json!(content), "{verb} copied");
+        copied.push((verb, id));
+    }
+
+    // Into a plugin serving its assets over the protocol, the SVG is sent as `image/svg+xml`.
+    for (verb, id) in &copied {
+        let writes_before = Folders::logged(&folders.served_log).len();
+        folders.copy(&[verb, "copy", id, "--to", "served"]);
+        let writes = Folders::logged(&folders.served_log);
+        let received = writes[writes_before]["received"]
+            .as_array()
+            .expect("the write carried assets");
+        let svg = received
+            .iter()
+            .find(|asset| {
+                asset["name"]
+                    .as_str()
+                    .is_some_and(|name| name.to_ascii_lowercase().ends_with(".svg"))
+            })
+            .unwrap_or_else(|| panic!("{verb}: the SVG was sent: {received:?}"));
+        assert_eq!(svg["content_type"], json!("image/svg+xml"), "{verb}");
+    }
+}
+
+#[test]
 fn every_refusal_a_create_owes_names_the_file_or_reference_and_writes_nothing() {
     let folders = Folders::new();
     let png = images::png(10, 50_000);
@@ -2354,6 +2459,10 @@ fn the_python_peer_reads_the_asset_convention_exactly_as_the_contract_does() {
         "y.gif",
         "z.webp",
         "W.PNG",
+        "d.svg",
+        "D.SVG",
+        ".svg",
+        "a.svgz",
         ".x.png",
         "a/b.png",
         "a\\b.png",
@@ -2375,6 +2484,7 @@ fn the_python_peer_reads_the_asset_convention_exactly_as_the_contract_does() {
         "![newline](./a.png\n)",
         // Only a title may sit between the target and `)`.
         "![t](./a.png \"t\") ![u](./x.jpg 'u' ) ![v](./y.gif (v)) ![e](./z.webp \"a \\\" b\")",
+        "![drawn](./d.svg) ![upper](./D.SVG \"t\") ![none](./.svg) ![zipped](./a.svgz)",
         "![junk](./a.png arbitrary text) ![open](./x.jpg \"unterminated)\n![more](./y.gif \"t\" more)",
         "![nested](./a.png (a(b))) ![tab](./x.jpg\t'open)\n![spaced](./y.gif   )",
         // Only an image outside code is a reference: each of these is text.

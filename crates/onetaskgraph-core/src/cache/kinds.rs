@@ -2,9 +2,9 @@
 //! project's forward and reverse edges each read on their own, and the verified bytes of an image
 //! asset.
 //!
-//! **Each kind lives in a directory of its own, named with its schema** — `projects-v5/`,
-//! `documents-v5/`, `edges-v5/`, `reverse-edges-v5/`, `project-edges-v5/`,
-//! `project-reverse-edges-v5/`, `bytes-v5/` — so an id cannot name one kind's entry for
+//! **Each kind lives in a directory of its own, named with its schema** — `projects-v6/`,
+//! `documents-v6/`, `edges-v6/`, `reverse-edges-v6/`, `project-edges-v6/`,
+//! `project-reverse-edges-v6/`, `bytes-v6/` — so an id cannot name one kind's entry for
 //! another's, and a release writing this schema never writes over a file a release of another
 //! schema wrote: that one lives in its own directory. Each entry still carries its schema, its
 //! kind and the remote it is from, and a reader holds it to all three, so a file another release
@@ -40,8 +40,9 @@ use super::{SourceCache, digest};
 /// changes no byte an entry holds: the schema these shapes are digested from now describes a
 /// task's classification as its own, never tightened by its project, and an entry version 3
 /// wrote is read as a miss. Version 5 admits the `in-review` status category, which an earlier
-/// release cannot read.
-pub const KIND_ENTRY_SCHEMA: u32 = 5;
+/// release cannot read. Version 6 admits an asset's `image/svg+xml` content type, which an
+/// earlier release cannot read.
+pub const KIND_ENTRY_SCHEMA: u32 = 6;
 
 /// Which kind an entry is: written into it and held to the directory it is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

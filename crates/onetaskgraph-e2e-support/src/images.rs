@@ -4,8 +4,8 @@
 //! representative screenshot's size falls in: real screenshots on a plan are 50 to 500 KB, so
 //! the PNGs the asset journeys carry are that size too, and a copy budget measured over them
 //! is measured at the weight it has to hold. Their pixels are seeded noise, which does not
-//! compress, so the size asked for is the size written. [`jpeg`], [`gif`] and [`webp`] are
-//! small valid files of their format, for the journeys that prove an extension and its
+//! compress, so the size asked for is the size written. [`jpeg`], [`gif`], [`webp`] and
+//! [`svg`] are small valid files of their format, for the journeys that prove an extension and its
 //! content type rather than a copy's weight.
 
 use std::ops::RangeInclusive;
@@ -153,6 +153,25 @@ pub fn webp(seed: u64) -> Vec<u8> {
         out.push(0);
     }
     out
+}
+
+/// A valid SVG: a 1×1 view box filled by one rectangle whose colour is drawn from `seed`.
+///
+/// It is text, and these bytes are what a store must keep exactly: a store that rewrote an
+/// SVG in any way would change its SHA-256.
+pub fn svg(seed: u64) -> Vec<u8> {
+    let mut noise = Noise::new(seed);
+    let colour = format!(
+        "#{:02x}{:02x}{:02x}",
+        noise.byte(),
+        noise.byte(),
+        noise.byte()
+    );
+    format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"1\" height=\"1\" \
+         viewBox=\"0 0 1 1\"><rect width=\"1\" height=\"1\" fill=\"{colour}\"/></svg>\n"
+    )
+    .into_bytes()
 }
 
 /// A seeded xorshift stream: the same bytes for one seed, different bytes for another.

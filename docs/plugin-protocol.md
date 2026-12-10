@@ -1152,7 +1152,8 @@ creates carries anything a single create would not.
 
 A task's or a document's content references an image **asset** as a Markdown image whose
 target is `./<name>` — `![<alt>](./<name>)` — where `<name>` is a bare file name, with no `/`,
-no `\` and no `..`, ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`.
+no `\` and no `..`, ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or
+`.svg`.
 Only an image outside code is one: an image whose `!` is escaped with a backslash, and image
 syntax inside an inline code span or a fenced or indented code block — as CommonMark decides
 what is code, in a list item or a block quote too — is not, and a plugin rewriting references
@@ -1190,7 +1191,7 @@ emits, and each asset is its `AssetPayload`:
 | --- | --- | --- |
 | `name` | string | The asset's name, which the content references as `./<name>`. |
 | `sha256` | string | The lowercase hex SHA-256 of its bytes. |
-| `content_type` | string | `"image/png"`, `"image/jpeg"`, `"image/gif"` or `"image/webp"`, decided by the name's extension alone. |
+| `content_type` | string | `"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/svg+xml"`, decided by the name's extension alone. |
 | `bytes` | string | The bytes, base64 (RFC 4648, with padding). **Absent** exactly when `recorded_assets` records this name with this `sha256`: the destination already serves those bytes, so they are not sent again. |
 
 The plugin stores each asset, and answers with the record and the content it stored:
