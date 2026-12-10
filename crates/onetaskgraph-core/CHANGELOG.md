@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.7...onetaskgraph-core-v0.19.0) - 2026-12-10
+
+### Added
+
+- *(assets)* [**breaking**] store, upload and copy SVG images beside PNG, JPEG, GIF and WebP ([#4196](https://github.com/nickderobertis/onetaskgraph/pull/4196))
+
 ## [0.18.7](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.6...onetaskgraph-core-v0.18.7) - 2026-12-10
 
 ### Fixed
