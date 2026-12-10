@@ -569,3 +569,235 @@ function importProblems(url, prepended = "") {
   visit(url, prepended + readFileSync(new URL(url), "utf8"));
   return found;
 }
+
+// test-windows provisions its five tools with no `unzip` in reach, on every image: Windows image
+// 20261207.335.1 has none on Git Bash's path, taiki-e/install-action unpacks a `.zip` with it,
+// and only the runs that drew that image used to prove the provisioning did not need it. So a
+// step moves every `unzip` aside before the first installer, a step after the last one refuses
+// an `unzip` still in reach and checks each tool runs at the version scripts/ci-tool-pins.sh
+// read, and only then is it put back. install-action installs cargo-binstall at its latest
+// whatever version it is given, so that tool cannot come from it at a pin.
+const WINDOWS_TOOLS = [
+  ["cargo-llvm-cov", "cargo llvm-cov --version"],
+  ["cargo-nextest", "cargo nextest --version"],
+  ["cargo-machete", "cargo machete --version"],
+  ["cargo-deny", "cargo deny --version"],
+  ["cargo-binstall", "cargo binstall -V"],
+];
+const envName = (tool) => `${tool.replaceAll("-", "_").toUpperCase()}_VERSION`;
+const pinOutput = (tool) => `\${{ steps.pins.outputs.${tool} }}`;
+const SEMVER = /\d+\.\d+\.\d+/;
+
+export function windowsProvisioningProblems(all) {
+  const found = [];
+  const list = steps(all["ci.yml"]?.jobs?.["test-windows"]);
+  const at = (id) => list.findIndex((step) => step.id === id);
+  const pins = list.findIndex(
+    (step) => step.id === "pins" && step.run === "bash scripts/ci-tool-pins.sh",
+  );
+  const hide = at("unzip-out-of-reach");
+  const check = at("provisioned-tools");
+  const back = at("unzip-back");
+  const bootstrap = list.findIndex((step) => String(step.run ?? "").startsWith("just bootstrap"));
+  const hideRun = String(list[hide]?.run ?? "");
+  if (
+    hide < 0 ||
+    list[hide].shell !== "bash" ||
+    !/type -aP unzip/.test(hideRun) ||
+    !/\bmv -- /.test(hideRun)
+  )
+    found.push(
+      "test-windows does not move every unzip its bash could find aside before provisioning",
+    );
+  // A step that can be skipped, or whose failure is ignored, guards nothing on the run that skips
+  // it: each of these has to run, and fail the job, on every run.
+  const unconditional = (step, what) => {
+    if (step === undefined) return;
+    if (step.if !== undefined)
+      found.push(`test-windows ${what} only when '${step.if}' holds, not on every run`);
+    if (step["continue-on-error"] !== undefined && step["continue-on-error"] !== false)
+      found.push(`test-windows ${what} with its failure ignored`);
+  };
+  unconditional(list[hide], "moves unzip out of the provisioning's reach");
+  unconditional(list[check], "checks the provisioned tools");
+  const installed = new Map();
+  for (const [index, step] of list.entries()) {
+    if (index === check) continue;
+    const text = JSON.stringify({ run: step.run, with: step.with, env: step.env });
+    const installs = [];
+    if (uses(step).startsWith("taiki-e/install-action@")) {
+      for (const entry of String(step.with?.tool ?? "").split(",")) {
+        const name = entry.split("@")[0];
+        if (!WINDOWS_TOOLS.some(([tool]) => tool === name)) continue;
+        installs.push(name);
+        if (name === "cargo-binstall")
+          found.push(
+            "test-windows installs cargo-binstall through install-action, which floats it to latest",
+          );
+        else if (entry !== `${name}@${pinOutput(name)}`)
+          found.push(`test-windows installs ${name} at '${entry}', not its pin output`);
+      }
+    } else
+      for (const [tool] of WINDOWS_TOOLS) {
+        if (!text.includes(tool)) continue;
+        installs.push(tool);
+        if (
+          step.env?.[envName(tool)] !== pinOutput(tool) ||
+          !String(step.run ?? "").includes(envName(tool)) ||
+          SEMVER.test(text) ||
+          /latest/.test(text)
+        )
+          found.push(`test-windows installs ${tool} at something other than its pin output`);
+      }
+    if (installs.length > 0) unconditional(step, `installs ${installs.join(", ")}`);
+    for (const tool of installs) {
+      installed.set(tool, (installed.get(tool) ?? 0) + 1);
+      if (hide < 0 || index < hide || (check >= 0 && index > check) || (back >= 0 && index > back))
+        found.push(`test-windows installs ${tool} where an unzip of the runner's could be found`);
+      if (pins < 0 || index < pins)
+        found.push(`test-windows installs ${tool} before reading its pin`);
+    }
+  }
+  for (const [tool] of WINDOWS_TOOLS)
+    if (installed.get(tool) !== 1)
+      found.push(`test-windows installs ${tool} ${installed.get(tool) ?? 0} times, not once`);
+  const checker = list[check];
+  const checkRun = String(checker?.run ?? "");
+  if (check < 0 || checker.shell !== "bash" || !/type -P unzip/.test(checkRun))
+    found.push(
+      "test-windows does not refuse an unzip still in reach once its tools are provisioned",
+    );
+  for (const [tool, command] of WINDOWS_TOOLS)
+    if (
+      checker?.env?.[envName(tool)] !== pinOutput(tool) ||
+      !checkRun.includes(`check ${tool} "$${envName(tool)}" ${command}`)
+    )
+      found.push(`test-windows does not check ${tool} runs at its pin output`);
+  if (
+    SEMVER.test(JSON.stringify(checker?.env ?? {})) ||
+    /latest/.test(JSON.stringify(checker?.env ?? {}))
+  )
+    found.push("test-windows checks a tool against a version other than its pin output");
+  if (
+    back < 0 ||
+    back < check ||
+    (bootstrap >= 0 && back > bootstrap) ||
+    !String(list[back]?.run ?? "").includes("unzip-moved-aside")
+  )
+    found.push("test-windows does not put each unzip back after the check and before Bootstrap");
+  return found;
+}
+
+test("test-windows provisions its five tools at their pins with no unzip in reach", () => {
+  assert.deepEqual(windowsProvisioningProblems(definitions()), []);
+});
+
+test("test-windows provisioning that could find unzip, floats or hard-codes a version is refused", () => {
+  const job = (all) => all["ci.yml"].jobs["test-windows"];
+  const mutate = (change) => {
+    const all = structuredClone(definitions());
+    change(steps(job(all)), all);
+    return windowsProvisioningProblems(all);
+  };
+  const find = (list, id) => list.find((step) => step.id === id);
+  const action = (list) => list.find((step) => uses(step).startsWith("taiki-e/install-action@"));
+  const cases = {
+    // The provisioning before this guard: one install-action step for all five tools.
+    "the old provisioning restored": (list) => {
+      action(list).with.tool = WINDOWS_TOOLS.map(([tool]) => `${tool}@${pinOutput(tool)}`).join(
+        ",",
+      );
+      for (const id of ["unzip-out-of-reach", "cargo-binstall", "provisioned-tools", "unzip-back"])
+        list.splice(list.indexOf(find(list, id)), 1);
+    },
+    "no unzip moved aside": (list) =>
+      list.splice(list.indexOf(find(list, "unzip-out-of-reach")), 1),
+    "unzip moved aside after install-action": (list) => {
+      const [hide] = list.splice(list.indexOf(find(list, "unzip-out-of-reach")), 1);
+      list.splice(list.indexOf(action(list)) + 1, 0, hide);
+    },
+    "unzip put back before the check": (list) => {
+      const [back] = list.splice(list.indexOf(find(list, "unzip-back")), 1);
+      list.splice(list.indexOf(find(list, "provisioned-tools")), 0, back);
+    },
+    "no unzip refused at the check": (list) => {
+      const checker = find(list, "provisioned-tools");
+      checker.run = checker.run.replaceAll("type -P unzip", "true");
+    },
+    "cargo-binstall through install-action at its pin": (list) => {
+      action(list).with.tool += `,cargo-binstall@${pinOutput("cargo-binstall")}`;
+      list.splice(list.indexOf(find(list, "cargo-binstall")), 1);
+    },
+    "a floating cargo-deny": (list) => {
+      const step = action(list);
+      step.with.tool = step.with.tool.replace(
+        `cargo-deny@${pinOutput("cargo-deny")}`,
+        "cargo-deny",
+      );
+    },
+    "a floating cargo-binstall download": (list) => {
+      find(list, "cargo-binstall").env.CARGO_BINSTALL_VERSION = "latest";
+    },
+    "a hard-coded cargo-nextest": (list) => {
+      const step = action(list);
+      step.with.tool = step.with.tool.replace(
+        `cargo-nextest@${pinOutput("cargo-nextest")}`,
+        "cargo-nextest@0.9.150",
+      );
+    },
+    "a hard-coded cargo-binstall download": (list) => {
+      find(list, "cargo-binstall").env.CARGO_BINSTALL_VERSION = "1.26.2";
+    },
+    "a hard-coded version in the download's URL": (list) => {
+      const step = find(list, "cargo-binstall");
+      step.run = step.run.replace("v$env:CARGO_BINSTALL_VERSION", "v1.26.2");
+    },
+    "a hard-coded version checked": (list) => {
+      find(list, "provisioned-tools").env.CARGO_LLVM_COV_VERSION = "0.9.1";
+    },
+    "a floating version checked": (list) => {
+      find(list, "provisioned-tools").env.CARGO_BINSTALL_VERSION = "latest";
+    },
+    "a tool left unchecked": (list) => {
+      const checker = find(list, "provisioned-tools");
+      checker.run = checker.run.replace(/^\s*check cargo-machete .*$/m, "");
+    },
+  };
+  for (const [name, change] of Object.entries(cases)) assert.ok(mutate(change).length > 0, name);
+});
+
+test("test-windows skipping, or ignoring, its unzip removal, an installer or its tool check is refused", () => {
+  const mutate = (id, change) => {
+    const all = structuredClone(definitions());
+    const list = steps(all["ci.yml"].jobs["test-windows"]);
+    change(
+      id === "install-action"
+        ? list.find((step) => uses(step).startsWith("taiki-e/install-action@"))
+        : list.find((step) => step.id === id),
+    );
+    return windowsProvisioningProblems(all);
+  };
+  const what = {
+    "unzip-out-of-reach": "moves unzip out of the provisioning's reach",
+    "provisioned-tools": "checks the provisioned tools",
+    "install-action": "installs cargo-llvm-cov, cargo-nextest, cargo-machete, cargo-deny",
+    "cargo-binstall": "installs cargo-binstall",
+  };
+  for (const [id, does] of Object.entries(what)) {
+    for (const condition of ["false", `\${{ github.event.pull_request.draft }}`, "always()"])
+      assert.deepEqual(
+        mutate(id, (step) => {
+          step.if = condition;
+        }),
+        [`test-windows ${does} only when '${condition}' holds, not on every run`],
+        `${id} if: ${condition}`,
+      );
+    assert.deepEqual(
+      mutate(id, (step) => {
+        step["continue-on-error"] = true;
+      }),
+      [`test-windows ${does} with its failure ignored`],
+      `${id} continue-on-error`,
+    );
+  }
+});
