@@ -45,7 +45,6 @@ const VISIBILITY: &str = "import json, sys\n\
     \x20   sys.exit(3)\n\
     print(json.dumps({'visibility': answers.get(owner, 'public')}))\n";
 
-/// A check passing every write.
 const PASSING: &str =
     "import json, sys\nsys.stdin.read()\nprint(json.dumps({'verdict': 'pass'}))\n";
 
@@ -59,11 +58,8 @@ answer.update(verdict="pass", replaced=0, unfixed=[],
 print(json.dumps(answer))
 "#;
 
-/// The words of a refusal claiming the item is private.
 const SAYS_PRIVATE: &str = "is private, and source site is not declared private";
-/// The words of a narrow write's refusal of an item already naming a private repository.
 const PREDATES: &str = "already named a private repository before this write";
-/// The words the new refusal carries.
 const UNCONFIRMED: &str = "could not be confirmed public";
 
 /// The policy: the visibility double and a passing check, and — `sanitizing` — a sanitisation
@@ -81,14 +77,12 @@ fn policy(sanitizing: bool) -> Value {
     policy
 }
 
-/// The parent's folders under [`policy`], with the public project `p` on `site`.
 fn policed(sanitizing: bool) -> Store {
     let store = Store::with_policy(Some(policy(sanitizing)));
     store.public_project_p();
     store
 }
 
-/// Front matter naming `repositories`.
 fn naming(repositories: &[&str]) -> String {
     format!("repositories: [{}]", repositories.join(", "))
 }
@@ -281,7 +275,6 @@ fn an_item_private_by_its_own_record_or_what_it_inherits_keeps_the_private_refus
     assert!(refusal.said.contains(PREDATES), "{}", refusal.said);
     assert_eq!(refusal.predates(), Some(&json!(true)));
 
-    // A document filed under an explicitly private project.
     store.record(
         "site",
         "projects",
@@ -374,7 +367,6 @@ struct Row {
     stage: fn(&Store, &str) -> Vec<String>,
     /// The kind the row is refused with when the repository answers `private`, as it always was.
     private_kind: &'static str,
-    /// Extra environment the command needs.
     environment: &'static [(&'static str, &'static str)],
 }
 

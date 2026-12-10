@@ -577,6 +577,7 @@ pub enum EngineError {
         declared: crate::config::SourceVisibility,
         /// Whether the item's `repositories` already named the repository before this write,
         /// which changes none of them: a narrow write to a stored task.
+        // llmlint: ignore[invalid_states_unrepresentable] Both values are valid beside every other field: it is the failure document's `predates_write`, which `EngineError::predates_write` returns, as the refusal's agreed shape.
         predates: bool,
     },
 

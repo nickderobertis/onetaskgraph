@@ -3968,6 +3968,7 @@ The refusals name what happened and what to do: `not-private-destination`,
 `boundary-refused`, `boundary-unavailable`, `private-member`, `private-reference`,
 `reference-unclassified` and `project-unclassified` are their `--json` failure kinds.
 
+<!-- llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] `EngineError::RepositoryVisibilityUnconfirmed` and `failure.rs` are this refusal's one source; this paragraph restates it for a user, and the journeys in `crates/onetaskgraph-e2e/tests/e2e/boundary/unconfirmed.rs` hold the binary to every claim it makes — the kind, the words `could not be confirmed public`, the precedence of a `private` answer in either order, and `predates_write` on a narrow write — so a drift fails them. -->
 `repository-visibility-unconfirmed` stands beside `not-private-destination`: the item is not
 private by its own record, by anything it inherits, or by a repository the policy answers
 `private`, but the visibility of a repository in its `repositories` could not be confirmed
@@ -3977,6 +3978,7 @@ visibility command answers for the item's repositories and write again once it a
 `public`, or write the item to a source declared private. One repository answering `private`
 anywhere in the list is `not-private-destination` instead, whatever order they are in; on a
 narrow write to a stored task it carries `"predates_write": true` as that refusal does.
+<!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
 
 While the boundary is active, an item
 filed under a project its source does not hold, or cannot read, is unclassified rather than
