@@ -1940,9 +1940,15 @@ cannot tell a target this change did not select from a result that was lost. So 
 saved telemetry names that record in its command** (last argument, which the libtest filter or script
 ignores): without a result the row then reads unavailable instead of a build starting on the runner or
 the job going red. `enforcement-exclude-labels` still lists `release-tail`, so the CI-time pair and
-`onetaskgraph-cache-headroom` report and enforce nothing here. The headroom command runs in this job but
-**holds no figure yet**: a workflow token's read of `actions/cache/storage-limit` answers 403, so its row
-reads unavailable until the re-copy of create-repo's fix, which falls back to the documented allowance. `onetaskgraph-ci-check-time` carries `report-only` as well, and
+`onetaskgraph-cache-headroom` report and enforce nothing here. The headroom command runs in this job
+and **holds a figure at a fixed cost**: the workflow token's read of `actions/cache/storage-limit`
+answers 403 and falls back to the documented 10 GiB, and the rest is eight reads whatever the cache
+count — GitHub's `actions/cache/usage` total, one page per named Rust family (figure 0 once a family's
+`total_count` passes two), one of the results and one of the 100 largest. It never pages the whole
+listing, which once cost 644 requests and about 210 s at 5,620 caches and refused every pull request.
+The usage total can lag the listing by a few hundred MB (506 MB measured on 2026-12-09 during
+deletions), which a report-only figure accepts. The report journey's double serves no cache endpoint,
+so there the row reads unavailable naming the refused read. `onetaskgraph-ci-check-time` carries `report-only` as well, and
 `report-job:test` proves its figure and adverse flag; removing that label enforces it only where
 `release-tail` is not excluded too.
 
@@ -2164,7 +2170,8 @@ reads unavailable until the re-copy of create-repo's fix, which falls back to th
   executions, excluding local hits, a task whose base moved counted as a miss) and
   `onetaskgraph-cache-headroom` (at least 3.37 GB left under GitHub's 10 GiB line, counting each
   family the cleanup steps name at its newest copy). Cache-use reads saved executions and
-  promotion receipts directly through GitHub and headroom reads the listing; the other figures
+  promotion receipts directly through GitHub and headroom reads GitHub's cache usage total less
+  the named families' older copies, in eight reads whatever the cache count; the other figures
   retain onevcs. Cache-use's design threshold is revisited after real release-tail observations;
   missing evidence never passes. They are
   checked once, after the release, by the last step of `release.yml`'s `publish` —

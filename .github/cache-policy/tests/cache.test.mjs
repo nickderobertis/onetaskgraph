@@ -171,7 +171,8 @@ const eventFile = (file) =>
   );
 
 // Biome excludes exactly these upstream-owned copies; this drift test holds them byte-identical.
-// Full-file digests, including headers: remote cache v12 and figures v15 from dero-skills
+// Full-file digests, including headers: remote cache v13 from dero-skills
+// ec52c4a8f54c6fa4fc0e104da8a4b88310827b20; figures v15 from dero-skills
 // 6ba469d669edbda120afae3eabb764466f13eed9; cache prune v1 from
 // dero-skills afc6829981dc31ad4221fc7cf706916d078ada35; version-free inputs v3 from
 // fe20052d06406bb07869c5236147b6693489d52f (owned Cargo and Python pins); coverage unit v3 and
@@ -181,7 +182,7 @@ const copies = {
     "e2db86a8597cdfb86f98aa375aa9632fca0fe912a3b030783248a767a6be815b",
   "scripts/actions-cache-prune.mjs":
     "4c7bfd986ddb7e59b395a00eb3bb74892b44b76234d0c2a61d63ddf7a49b37a7",
-  "scripts/nx-remote-cache.mjs": "c8f67abb1d97401c44757eb81896c4efc909017b0be508c48980049e79ceb7a9",
+  "scripts/nx-remote-cache.mjs": "b2c041025fab78b56139f35360d20a1313b184ba6551a559f6b884d791ed07fb",
   "scripts/coverage-merge.mjs": "1fbe006859079d27738cefceddef22e1132c7932f1a6ee5cabc2f6eb265091ef",
   "scripts/coverage-unit.sh": "e94bd694c2313f24017ac01375c37a3de7ff8fb83d301cacd9acb6b1f76f1d36",
   "scripts/nx-version-free-inputs.mjs":

@@ -1149,7 +1149,9 @@ function generatedListing({ unrelated, copies }) {
   for (const family of named) {
     const shape = recorded.find((recordedEntry) => recordedEntry.key.startsWith(family));
     for (let copy = 0; copy < (copies[family] ?? 2); copy++)
-      entries.push(entry(shape, `${family}2c443741-${copy.toString(16).padStart(8, "0")}`, "refs/heads/main"));
+      entries.push(
+        entry(shape, `${family}2c443741-${copy.toString(16).padStart(8, "0")}`, "refs/heads/main"),
+      );
   }
   return entries;
 }
@@ -1212,8 +1214,9 @@ test("the registered headroom command takes the named families' older copies off
     assert.equal(run.status, 0, run.output);
     const usage = entries.reduce((total, entry) => total + entry.size_in_bytes, 0) + lag;
     const older = families
-      .map((family) =>
-        inFamily(entries, family).sort((a, b) => (a.created_at < b.created_at ? -1 : 1))[0],
+      .map(
+        (family) =>
+          inFamily(entries, family).sort((a, b) => (a.created_at < b.created_at ? -1 : 1))[0],
       )
       .reduce((total, entry) => total + entry.size_in_bytes, 0);
     assert.ok(older > 0, "each family holds an older copy with bytes");
