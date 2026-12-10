@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.19.0...onetaskgraph-core-v0.19.1) - 2026-12-10
+
+### Fixed
+
+- *(boundary)* [**breaking**] refuse an item whose repository visibility is unconfirmed as unconfirmed rather than private ([#4199](https://github.com/nickderobertis/onetaskgraph/pull/4199))
+
 ## [0.19.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.18.7...onetaskgraph-core-v0.19.0) - 2026-12-10
 
 ### Added
