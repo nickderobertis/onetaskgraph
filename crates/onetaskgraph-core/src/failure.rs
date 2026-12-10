@@ -349,6 +349,18 @@ fn cause(error: &EngineError) -> (String, Option<SourceName>, Option<&SourceErro
         EngineError::NotPrivateDestinationPredates { .. } => {
             ("not-private-destination".to_owned(), None, None)
         }
+        EngineError::RepositoryVisibilityUnconfirmed {
+            destination,
+            predates: false,
+            ..
+        } => (
+            "repository-visibility-unconfirmed".to_owned(),
+            configured(destination),
+            None,
+        ),
+        EngineError::RepositoryVisibilityUnconfirmed { predates: true, .. } => {
+            ("repository-visibility-unconfirmed".to_owned(), None, None)
+        }
         EngineError::BoundaryRefusedPredates { .. } => ("boundary-refused".to_owned(), None, None),
         EngineError::SanitizeDryRun { .. } => ("sanitize-dry-run".to_owned(), None, None),
         EngineError::SanitizeConflict { .. } => ("sanitize-conflict".to_owned(), None, None),

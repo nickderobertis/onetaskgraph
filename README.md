@@ -3964,9 +3964,23 @@ knows of, and an empty scope derives none. The SDKs take it as `term_scope` (a l
 list, or none), and a program linking the engine sets it with `Engine::with_term_scope`.
 
 The refusals name what happened and what to do: `not-private-destination`,
-`destination-not-private`, `visibility-unreadable`, `boundary-refused`,
-`boundary-unavailable`, `private-member`, `private-reference`, `reference-unclassified` and
-`project-unclassified` are their `--json` failure kinds. While the boundary is active, an item
+`repository-visibility-unconfirmed`, `destination-not-private`, `visibility-unreadable`,
+`boundary-refused`, `boundary-unavailable`, `private-member`, `private-reference`,
+`reference-unclassified` and `project-unclassified` are their `--json` failure kinds.
+
+<!-- llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] `EngineError::RepositoryVisibilityUnconfirmed` and `failure.rs` are this refusal's one source; this paragraph restates it for a user, and the journeys in `crates/onetaskgraph-e2e/tests/e2e/boundary/unconfirmed.rs` hold the binary to every claim it makes — the kind, the words `could not be confirmed public`, the precedence of a `private` answer in either order, and `predates_write` on a narrow write — so a drift fails them. -->
+`repository-visibility-unconfirmed` stands beside `not-private-destination`: the item is not
+private by its own record, by anything it inherits, or by a repository the policy answers
+`private`, but the visibility of a repository in its `repositories` could not be confirmed
+public — `write_policy.visibility_command` answered `unknown`, or failed to answer — so the item
+was treated as private and nothing was written to a source not declared private. Check what the
+visibility command answers for the item's repositories and write again once it answers
+`public`, or write the item to a source declared private. One repository answering `private`
+anywhere in the list is `not-private-destination` instead, whatever order they are in; on a
+narrow write to a stored task it carries `"predates_write": true` as that refusal does.
+<!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
+
+While the boundary is active, an item
 filed under a project its source does not hold, or cannot read, is unclassified rather than
 public: it reaches a source declared private as private, and every other write of it — a create,
 a copy, a narrow write, a delivery — is refused as `project-unclassified` before anything is

@@ -16,9 +16,11 @@
 //! rather than restating them. They are engine types, not schema roots — no command line
 //! serialises them — so they leave the schema bundle and both SDKs as they were.
 
-use onetaskgraph_plugin_api::{Classification, CommentBody, SourceName};
+use onetaskgraph_plugin_api::{CommentBody, SourceName};
 
-use super::super::boundary::{DeclaredTerm, Exposure, SanitizeSurface, WriteVerdict, located};
+use super::super::boundary::{
+    Classified, DeclaredTerm, Exposure, SanitizeSurface, WriteVerdict, located,
+};
 use super::{
     CopyItems, CopyRequest, CopyScope, CopyWrites, Engine, EngineError, Level, Planned, Read,
     StatusPolicy, Target, carried_assets, exposure_of, forward_edges, lineage_of, note_private,
@@ -291,7 +293,7 @@ impl Engine {
         source: &ResolvedSource,
         read: Read,
         to: SourceName,
-        classification: Classification,
+        classification: Classified,
     ) -> Result<Planned, EngineError> {
         let Read {
             source: id, item, ..

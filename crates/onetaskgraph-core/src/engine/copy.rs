@@ -86,7 +86,7 @@ use crate::template::TemplateProvenance;
 use crate::{Failure, GlobalId};
 
 use super::assets;
-use super::boundary::{Exposure, Outbound, Rewrite};
+use super::boundary::{Classified, Exposure, Outbound, Rewrite};
 use super::delivery::{Delivered, targets};
 use super::dependents::{self, Dependents};
 use super::fetch::{fits, unrepeated};
@@ -1837,7 +1837,7 @@ struct Running {
     /// Each source project's classification once this command has worked it out — its own,
     /// its repositories', and every task's and document's it holds — so a second item filed
     /// under it does not read the whole project again.
-    project_classes: HashMap<GlobalId, Classification>,
+    project_classes: HashMap<GlobalId, Classified>,
     /// Whether every item this command lands was already held to the public boundary, as a
     /// project copy does for all of them before it writes the first.
     preflighted: bool,
@@ -2233,7 +2233,7 @@ struct Planned {
     assets: Vec<AssetPayload>,
     /// Who may read it: its own declaration tightened by its repositories and its project —
     /// for a project, by every task and document it holds. It lands as this.
-    classification: Classification,
+    classification: Classified,
     /// Whether its source is declared private and where it lands is not, so its provenance —
     /// the origin naming its source, any link naming a private source — is left behind
     /// rather than written where it would name somewhere private.
@@ -3905,7 +3905,8 @@ impl Engine {
                     project = ahead.next().expect("the project was read first");
                     reads = ahead.collect();
                 }
-                let class = self.read_project_class(&project, &reads, running).await?;
+                let classified = self.read_project_class(&project, &reads, running).await?;
+                let class = classified.class();
                 let homing = self
                     .home_placement(request, &project, &reads, class)
                     .await?;
@@ -3919,7 +3920,7 @@ impl Engine {
                         request,
                         project,
                         home.clone(),
-                        class,
+                        classified,
                         None,
                         &mut running.home_members,
                     )
@@ -3929,7 +3930,8 @@ impl Engine {
                     let (placement, classification) = match &read.item {
                         Item::Task(task) if projects => (
                             home.clone(),
-                            self.classify(task.classification, &task.repositories).await,
+                            self.classify_why(task.classification, &task.repositories)
+                                .await,
                         ),
                         // A task naming no repository has no say in where it goes: it follows
                         // its home, wherever that went.
@@ -3942,7 +3944,7 @@ impl Engine {
                                 .await;
                             let placement = self.routes.place_classified(
                                 &request.destination,
-                                own,
+                                own.class(),
                                 &task.repositories,
                             );
                             // A task lands as private as its own record and repositories
@@ -3952,10 +3954,11 @@ impl Engine {
                         }
                         Item::Task(task) => (
                             home.clone(),
-                            self.classify(task.classification, &task.repositories).await,
+                            self.classify_why(task.classification, &task.repositories)
+                                .await,
                         ),
                         Item::Project(_) | Item::Document(_) => {
-                            (self.placed_at(request, &request.destination), class)
+                            (self.placed_at(request, &request.destination), classified)
                         }
                     };
                     tasks.push(
@@ -4024,16 +4027,17 @@ impl Engine {
                 }
                 // The project is as private as anything it holds; each task stays as private as
                 // its own record says, which a private project does not tighten.
-                let mut class = tasks.iter().fold(project.classification, |class, task| {
-                    class.strictest(task.classification)
+                let mut classified = tasks.iter().fold(project.classification, |class, task| {
+                    class.inheriting(task.classification.class())
                 });
                 if self.boundary_active() {
-                    class = class.strictest(
-                        self.source_project_class(id, &mut running.project_classes)
+                    classified = classified.strictest(
+                        self.source_project_classified(id, &mut running.project_classes)
                             .await?,
                     );
                 }
-                project.classification = class;
+                project.classification = classified;
+                let class = classified.class();
                 // A plan its destination no longer routes anywhere public makes no view, and the
                 // map it recorded while it did forgets each one.
                 let projecting = if self.makes_projections(&request.destination, class) {
@@ -4214,9 +4218,13 @@ impl Engine {
                 let classification = self.copied_classification(request, &read, running).await?;
                 // A task naming no repository follows its project, wherever that is held.
                 let placement = match &read.item {
-                    Item::Task(task) if !task.repositories.is_empty() => self
-                        .routes
-                        .place_classified(&request.destination, classification, &task.repositories),
+                    Item::Task(task) if !task.repositories.is_empty() => {
+                        self.routes.place_classified(
+                            &request.destination,
+                            classification.class(),
+                            &task.repositories,
+                        )
+                    }
                     _ => self.placed_at(request, &home.source),
                 };
                 let key = (id.to_string(), placement.destination.clone());
@@ -4333,9 +4341,9 @@ impl Engine {
         project: &Read,
         tasks: &[Read],
         running: &mut Running,
-    ) -> Result<Classification, EngineError> {
+    ) -> Result<Classified, EngineError> {
         let Item::Project(held) = &project.item else {
-            return Ok(Classification::Public);
+            return Ok(Classified::Public);
         };
         let source = self.readable(&project.source.source)?;
         let class = self
@@ -4404,7 +4412,8 @@ impl Engine {
             {
                 let own = self
                     .own_class(class, task.classification, &task.repositories)
-                    .await;
+                    .await
+                    .class();
                 let placement =
                     self.routes
                         .place_classified(&request.destination, own, &task.repositories);
@@ -4414,7 +4423,8 @@ impl Engine {
         if !held.repositories.is_empty() {
             let own = self
                 .own_class(class, held.classification, &held.repositories)
-                .await;
+                .await
+                .class();
             let placement =
                 self.routes
                     .place_classified(&request.destination, own, &held.repositories);
@@ -4513,11 +4523,11 @@ impl Engine {
         class: Classification,
         declared: Classification,
         repositories: &[Repository],
-    ) -> Classification {
+    ) -> Classified {
         if class.is_public() {
-            return Classification::Public;
+            return Classified::Public;
         }
-        self.classify(declared, repositories).await
+        self.classify_why(declared, repositories).await
     }
 
     /// Land one planned project, then the tasks planned beside it.
@@ -4683,7 +4693,7 @@ impl Engine {
                     let filed = || tasks.iter().filter(|task| task.to == to);
                     let files = MemberFiling {
                         classification: filed().fold(Classification::Public, |class, task| {
-                            class.strictest(task.classification)
+                            class.strictest(task.classification.class())
                         }),
                         tasks: filed().map(|task| task.source.clone()).collect(),
                         repositories: Vec::new(),
@@ -6122,7 +6132,8 @@ impl Engine {
             for (item, filed) in planned.iter_mut().zip(&filed) {
                 if let Some(filed) = filed
                     && !item.skipped
-                    && (self.boundary_active() || item.classification == Classification::Private)
+                    && (self.boundary_active()
+                        || item.classification.class() == Classification::Private)
                 {
                     let destination = self.writable(&item.to)?;
                     item.classification = self
@@ -6139,16 +6150,11 @@ impl Engine {
                             super::boundary::Absent::Carried,
                         )
                         .await?;
-                    let declared = self.declared(&item.to);
-                    if item.classification == Classification::Private
-                        && declared != crate::config::SourceVisibility::Private
-                    {
-                        return Err(EngineError::NotPrivateDestination {
-                            item: item.source.to_string(),
-                            destination: item.to.to_string(),
-                            declared,
-                        });
-                    }
+                    self.refuse_private_landing(
+                        &item.to,
+                        &item.source.to_string(),
+                        item.classification,
+                    )?;
                 }
             }
         }
@@ -6266,7 +6272,9 @@ impl Engine {
                 running
                     .counterparts
                     .insert(item.source.to_string(), id.clone());
-                if item.classification == Classification::Private && !running.private.contains(id) {
+                if item.classification.class() == Classification::Private
+                    && !running.private.contains(id)
+                {
                     running.private.push(id.clone());
                 }
                 if !request.dry_run {
@@ -6297,7 +6305,7 @@ impl Engine {
                         _ => Vec::new(),
                     },
                     category: task.status.category,
-                    classification: item.classification,
+                    classification: item.classification.class(),
                 });
             }
             outcomes.push(outcome);
@@ -6701,23 +6709,22 @@ impl Engine {
         request: &CopyRequest,
         read: &Read,
         running: &mut Running,
-    ) -> Result<(Classification, Placement), EngineError> {
+    ) -> Result<(Classified, Placement), EngineError> {
         let classification = self.copied_classification(request, read, running).await?;
+        let class = classification.class();
         let placement = match &read.item {
-            Item::Task(task) => self.routes.place_classified(
-                &request.destination,
-                classification,
-                &task.repositories,
-            ),
+            Item::Task(task) => {
+                self.routes
+                    .place_classified(&request.destination, class, &task.repositories)
+            }
             Item::Document(document) => {
-                self.document_placement(request, &read.source, document, classification, running)
+                self.document_placement(request, &read.source, document, class, running)
                     .await?
             }
-            Item::Project(project) => self.routes.place_classified(
-                &request.destination,
-                classification,
-                &project.repositories,
-            ),
+            Item::Project(project) => {
+                self.routes
+                    .place_classified(&request.destination, class, &project.repositories)
+            }
         };
         Ok((classification, placement))
     }
@@ -6731,7 +6738,7 @@ impl Engine {
         request: &CopyRequest,
         read: &Read,
         running: &mut Running,
-    ) -> Result<Classification, EngineError> {
+    ) -> Result<Classified, EngineError> {
         let (declared, repositories, filed) = match &read.item {
             Item::Task(task) => (task.classification, &task.repositories, None),
             Item::Document(document) => (
@@ -6741,7 +6748,7 @@ impl Engine {
             ),
             Item::Project(project) => (project.classification, &project.repositories, None),
         };
-        let own = self.classify(declared, repositories).await;
+        let own = self.classify_why(declared, repositories).await;
         let filed = match filed {
             Some(filed) if self.boundary_active() => {
                 match self
@@ -6760,12 +6767,12 @@ impl Engine {
                     {
                         Classification::Private
                     }
-                    other => other?,
+                    other => other?.class(),
                 }
             }
             _ => Classification::Public,
         };
-        Ok(own.strictest(filed))
+        Ok(own.inheriting(filed))
     }
 
     /// A source project's classification, worked out once per command: see
@@ -6780,8 +6787,22 @@ impl Engine {
     pub(super) async fn source_project_class(
         &self,
         project: &GlobalId,
-        known: &mut HashMap<GlobalId, Classification>,
+        known: &mut HashMap<GlobalId, Classified>,
     ) -> Result<Classification, EngineError> {
+        Ok(self
+            .source_project_classified(project, known)
+            .await?
+            .class())
+    }
+
+    /// [`source_project_class`](Self::source_project_class), saying whether a private answer
+    /// rests only on the project's own repositories' unconfirmed visibility: anything private
+    /// it holds makes it private outright.
+    pub(super) async fn source_project_classified(
+        &self,
+        project: &GlobalId,
+        known: &mut HashMap<GlobalId, Classified>,
+    ) -> Result<Classified, EngineError> {
         self.source_project_class_noting(project, known, None).await
     }
 
@@ -6790,12 +6811,12 @@ impl Engine {
     async fn source_project_class_noting(
         &self,
         project: &GlobalId,
-        known: &mut HashMap<GlobalId, Classification>,
+        known: &mut HashMap<GlobalId, Classified>,
         members: Option<&mut HashMap<String, Vec<GlobalId>>>,
-    ) -> Result<Classification, EngineError> {
+    ) -> Result<Classified, EngineError> {
         let cached = known.get(project).copied();
         if let Some(class) = cached
-            && (class == Classification::Private || !self.boundary_active())
+            && (class.class() == Classification::Private || !self.boundary_active())
         {
             return Ok(class);
         }
@@ -6844,23 +6865,29 @@ impl Engine {
                     },
                 });
             }
-            return Ok(Classification::Public);
+            return Ok(Classified::Public);
         };
         if let (Some(members), Ok(named)) = (members, members_of(project, &held.metadata)) {
             members.insert(project.to_string(), named);
         }
         if let Some(class) = cached {
             // Read again, its record may have tightened since; nothing loosens it.
-            let class =
-                class.strictest(self.classify(held.classification, &held.repositories).await);
+            let class = class.strictest(
+                self.classify_why(held.classification, &held.repositories)
+                    .await,
+            );
             known.insert(project.clone(), class);
             return Ok(class);
         }
         if let Some(members) = classified {
-            let mut class = self.classify(held.classification, &held.repositories).await;
+            let mut inherited = Classification::Public;
             for (declared, repositories) in &members {
-                class = class.strictest(self.classify(*declared, repositories).await);
+                inherited = inherited.strictest(self.classify(*declared, repositories).await);
             }
+            let class = self
+                .classify_why(held.classification, &held.repositories)
+                .await
+                .inheriting(inherited);
             known.insert(project.clone(), class);
             return Ok(class);
         }
@@ -6885,7 +6912,7 @@ impl Engine {
         &self,
         far: &GlobalId,
         kind: ItemKind,
-        known: &mut HashMap<GlobalId, Classification>,
+        known: &mut HashMap<GlobalId, Classified>,
     ) -> Result<Classification, String> {
         let Ok(source) = self.readable(&far.source) else {
             return Err("no source of that name is configured to read it from".to_owned());
@@ -6922,20 +6949,24 @@ impl Engine {
         project: &GlobalId,
         held: &Project,
         tasks: impl Iterator<Item = &'a Task>,
-    ) -> Result<Classification, EngineError> {
-        let mut class = self.classify(held.classification, &held.repositories).await;
+    ) -> Result<Classified, EngineError> {
+        let mut inherited = Classification::Public;
         for task in tasks {
-            class = class.strictest(self.classify(task.classification, &task.repositories).await);
+            inherited =
+                inherited.strictest(self.classify(task.classification, &task.repositories).await);
         }
         if self.boundary_active() && source.source().capabilities().documents.is_native() {
             for document in self.project_documents(project).await? {
-                class = class.strictest(
+                inherited = inherited.strictest(
                     self.classify(document.item.classification, &document.item.repositories)
                         .await,
                 );
             }
         }
-        Ok(class)
+        Ok(self
+            .classify_why(held.classification, &held.repositories)
+            .await
+            .inheriting(inherited))
     }
 
     /// `edges` as a write to `destination` carries them: one whose far end that write withholds
@@ -7047,7 +7078,7 @@ impl Engine {
             let exposure = exposure_of(item, |far| self.withholds(&item.to, far, &running.private));
             let outbound = Outbound {
                 item: item.source.to_string(),
-                classification: item.classification.strictest(
+                classification: item.classification.inheriting(
                     item.held
                         .as_ref()
                         .map_or(Classification::Public, |held| classification_of(&held.item)),
@@ -7927,7 +7958,7 @@ impl Engine {
         request: &CopyRequest,
         read: Read,
         placement: Placement,
-        classification: Classification,
+        classification: Classified,
         aimed: Option<(Target, Option<Prior>)>,
         home_members: &mut HashMap<String, Vec<GlobalId>>,
     ) -> Result<Planned, EngineError> {
@@ -9486,7 +9517,7 @@ impl Engine {
         journal: &mut Journal,
     ) -> Result<Option<NativeId>, EngineError> {
         let filing = MemberFiling {
-            classification: item.classification,
+            classification: item.classification.class(),
             tasks: vec![item.source.clone()],
             repositories: repositories_of(&item.item).to_vec(),
         };
@@ -9564,14 +9595,14 @@ impl Engine {
             updated_at: None,
             metadata,
             repositories: repositories.clone(),
-            classification: item.classification.strictest(held.classification),
+            classification: item.classification.class().strictest(held.classification),
         };
         let rewrite = self
             .admit(
                 there,
                 &Outbound {
                     item: format!("the counterpart of {project} in {}", item.to),
-                    classification: made.classification,
+                    classification: made.classification.into(),
                     target: WriteTarget::New {
                         repositories: &repositories,
                         project: None,
@@ -10015,7 +10046,7 @@ impl Engine {
                 there,
                 &Outbound {
                     item,
-                    classification: member.classification,
+                    classification: member.classification.into(),
                     target: WriteTarget::New {
                         repositories: &repositories,
                         project: None,
@@ -12309,6 +12340,7 @@ fn outgoing(
     // private after the members that made it so are gone, and so does anything else.
     let classification = item
         .classification
+        .class()
         .strictest(held.map_or(Classification::Public, |held| classification_of(&held.item)));
     let mut outgoing = match &item.item {
         Item::Task(task) => Item::Task(Box::new(Task {
@@ -13698,7 +13730,7 @@ fn spelled_from(landed: &GlobalId, near: &SourceName) -> String {
 /// Record `item` among those `running` carries classified private, when it is: by its source
 /// id, and by its destination id when it already has one.
 fn note_private(running: &mut Running, item: &Planned) {
-    if item.classification != Classification::Private {
+    if item.classification.class() != Classification::Private {
         return;
     }
     let mut ids = vec![item.source.clone()];

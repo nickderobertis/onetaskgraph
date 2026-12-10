@@ -556,6 +556,31 @@ pub enum EngineError {
         declared: crate::config::SourceVisibility,
     },
 
+    /// A write refused only because a repository the item names could not be confirmed public:
+    /// the write policy's `visibility_command` answered `unknown` for it, or failed to answer.
+    /// The item is treated as private, so it is not written to a source not declared private —
+    /// but nothing says it, or any repository it names, is private.
+    #[error(
+        "the visibility of a repository in the `repositories` of {item} could not be confirmed \
+         public by the write policy, so the item is treated as private and nothing was written: \
+         source {destination} is not declared private (it is declared {declared})\n\
+         next: check what the configured `write_policy.visibility_command` answers for the \
+         item's repositories and write again once it answers `public`, or write the item to a \
+         source declared `visibility: private`."
+    )]
+    RepositoryVisibilityUnconfirmed {
+        /// How the write named the item — as screened where the refusal it stands beside is.
+        item: String,
+        /// The configured name of the destination — as screened where `item` is.
+        destination: String,
+        /// What its configuration declares.
+        declared: crate::config::SourceVisibility,
+        /// Whether the item's `repositories` already named the repository before this write,
+        /// which changes none of them: a narrow write to a stored task.
+        // llmlint: ignore[invalid_states_unrepresentable] Both values are valid beside every other field: it is the failure document's `predates_write`, which `EngineError::predates_write` returns, as the refusal's agreed shape.
+        predates: bool,
+    },
+
     /// A source declared private answered, at the write, that it is not.
     #[error(
         "source {destination} is declared private, but its backend reads {reality} for \
@@ -2071,7 +2096,9 @@ impl EngineError {
     pub fn predates_write(&self) -> bool {
         matches!(
             self,
-            Self::NotPrivateDestinationPredates { .. } | Self::BoundaryRefusedPredates { .. }
+            Self::NotPrivateDestinationPredates { .. }
+                | Self::BoundaryRefusedPredates { .. }
+                | Self::RepositoryVisibilityUnconfirmed { predates: true, .. }
         )
     }
 

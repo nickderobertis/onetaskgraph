@@ -1144,7 +1144,7 @@ impl Engine {
             .held
             .as_ref()
             .map_or(Classification::Public, |held| classification_of(&held.item));
-        if task.classification.strictest(recorded) != Classification::Public
+        if task.classification.class().strictest(recorded) != Classification::Public
             || read.repositories.is_empty()
         {
             return None;
@@ -1155,6 +1155,33 @@ impl Engine {
         (&placed.destination != home
             && self.declared(&placed.destination) != SourceVisibility::Private)
             .then_some(placed.destination)
+    }
+
+    /// Hold the neutral project a copy's views are filed under in `destination` to the public
+    /// boundary: classified by its repositories — its views' own — and put to the caller's check,
+    /// which may not rewrite it.
+    async fn preflight_projection_project(
+        &self,
+        destination: &ResolvedSource,
+        project: &Project,
+    ) -> Result<(), EngineError> {
+        let classification = self
+            .classify_why(Classification::Public, &project.repositories)
+            .await;
+        self.preflight(
+            destination,
+            &Outbound {
+                item: "the public projection project".to_owned(),
+                classification,
+                target: WriteTarget::New {
+                    repositories: &project.repositories,
+                    project: None,
+                },
+                exposure: &Exposure::of_project(project),
+            },
+        )
+        .await
+        .and_then(|rewrite| unrewritten(destination, "the public projection project", &rewrite))
     }
 
     /// Hold every view `projecting` would write, and the neutral project each is filed under, to
@@ -1168,25 +1195,8 @@ impl Engine {
         for to in projecting.destinations() {
             let destination = self.writable(&to)?;
             let project = public_project(NativeId(String::new()), &projecting.ordered(&to));
-            let classification = self
-                .classify(Classification::Public, &project.repositories)
-                .await;
-            self.preflight(
-                destination,
-                &Outbound {
-                    item: "the public projection project".to_owned(),
-                    classification,
-                    target: WriteTarget::New {
-                        repositories: &project.repositories,
-                        project: None,
-                    },
-                    exposure: &Exposure::of_project(&project),
-                },
-            )
-            .await
-            .and_then(|rewrite| {
-                unrewritten(destination, "the public projection project", &rewrite)
-            })?;
+            self.preflight_projection_project(destination, &project)
+                .await?;
             destination
                 .source()
                 .check_status_write(ItemKind::Project, project.status.category, None)
@@ -1212,7 +1222,7 @@ impl Engine {
             let destination = self.writable(&task.to)?;
             let view = task.view(NativeId(String::new()), None);
             let classification = self
-                .classify(Classification::Public, &view.repositories)
+                .classify_why(Classification::Public, &view.repositories)
                 .await;
             self.preflight(
                 destination,
@@ -2536,5 +2546,125 @@ mod tests {
                 "{html}"
             );
         }
+    }
+}
+
+/// The public projection project's own preflight, which no copy through the binary can reach
+/// with a repository not confirmed public: the project's repositories are exactly its views'
+/// tasks', and a task has a view only once every one of its repositories answered `public` —
+/// an answer held for the rest of the copy. So it is driven here, on an engine whose policy
+/// answers each repository as a journey's would.
+#[cfg(test)]
+mod projection_project_preflight {
+    use std::sync::Arc;
+
+    use onetaskgraph_plugin_api::{NativeId, Repository, SecretResolver, SourceName, SourcePlugin};
+    use secrecy::SecretString;
+    use serde_json::json;
+
+    use super::public_project;
+    use crate::boundary::{
+        DeclaredTerm, PolicyError, PublicWriteInput, RepositoryVisibility, TermsRequest,
+        WritePolicy, WriteVerdict,
+    };
+    use crate::config::{Routes, SourceVisibility};
+    use crate::{ConfiguredSource, Engine, EngineError, ResolvedSource};
+
+    struct NoSecrets;
+    impl SecretResolver for NoSecrets {
+        fn get(&self, _var: &str) -> Option<SecretString> {
+            None
+        }
+    }
+
+    /// A policy answering every repository `answer` and passing every write.
+    struct Answering(RepositoryVisibility);
+
+    #[async_trait::async_trait]
+    impl WritePolicy for Answering {
+        async fn repository_visibility(
+            &self,
+            _: &Repository,
+        ) -> Result<RepositoryVisibility, PolicyError> {
+            Ok(self.0)
+        }
+        async fn check_public_write(
+            &self,
+            _: &PublicWriteInput,
+        ) -> Result<WriteVerdict, PolicyError> {
+            Ok(WriteVerdict::Pass)
+        }
+        async fn declared_terms(
+            &self,
+            _: &TermsRequest,
+        ) -> Result<Option<Vec<DeclaredTerm>>, PolicyError> {
+            Ok(Some(Vec::new()))
+        }
+    }
+
+    fn refusal(answer: RepositoryVisibility) -> EngineError {
+        let site = SourceName::new("site").expect("a source name");
+        let source = onetaskgraph_in_memory::Plugin
+            .build(&site, &json!({}), &NoSecrets)
+            .expect("the in-memory plugin builds");
+        let engine = Engine::new(
+            vec![ConfiguredSource::Ready(ResolvedSource::adopt(
+                site.clone(),
+                source,
+            ))],
+            vec![site.clone()],
+        )
+        .with_routes(
+            Routes::default().with_visibility([(site.clone(), SourceVisibility::Public)].into()),
+        )
+        .with_write_policy(Arc::new(Answering(answer)));
+        let mut project = public_project(NativeId(String::new()), &[]);
+        project.repositories = vec![
+            Repository::try_from("github.com/openco/openwidget".to_owned()).expect("a repository"),
+        ];
+        let destination = engine.writable(&site).expect("a writable source");
+        tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(engine.preflight_projection_project(destination, &project))
+            .expect_err("a project naming a repository not confirmed public is refused")
+    }
+
+    #[test]
+    fn an_unknown_repository_refuses_the_projection_project_as_unconfirmed() {
+        let refused = refusal(RepositoryVisibility::Unknown);
+        assert!(
+            matches!(
+                &refused,
+                EngineError::RepositoryVisibilityUnconfirmed {
+                    item,
+                    destination,
+                    declared: SourceVisibility::Public,
+                    predates: false,
+                } if item == "the public projection project" && destination == "site"
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            crate::Failure::from(&refused).kind(),
+            "repository-visibility-unconfirmed"
+        );
+        assert!(
+            refused
+                .to_string()
+                .contains("could not be confirmed public")
+        );
+        assert!(!refused.to_string().contains("is private, and source"));
+    }
+
+    #[test]
+    fn a_private_repository_refuses_the_projection_project_as_private() {
+        let refused = refusal(RepositoryVisibility::Private);
+        assert!(
+            matches!(&refused, EngineError::NotPrivateDestination { .. }),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("is private, and source site"));
     }
 }
