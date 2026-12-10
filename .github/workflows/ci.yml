@@ -575,9 +575,90 @@ jobs:
         with:
           cache-shared-key: test-windows
           cache-save-if: false
+      # Windows images differ in whether Git Bash's path holds an `unzip`: 20261207.335.1 has
+      # none, and taiki-e/install-action, which unpacks a `.zip` with it, failed there on
+      # cargo-binstall. So every run provisions as an image without one does: each `unzip` the
+      # provisioning's bash could find is moved aside until the five tools are checked, then put
+      # back, and a provisioning step that comes to need it fails on either image.
+      - name: Move every unzip out of the tool provisioning's reach
+        id: unzip-out-of-reach
+        shell: bash
+        run: |
+          set -euo pipefail
+          : > "$RUNNER_TEMP/unzip-moved-aside"
+          while IFS= read -r found; do
+            if [ -e "$found.exe" ]; then found="$found.exe"; fi
+            [ -e "$found" ] || continue
+            mv -- "$found" "$found.out-of-reach"
+            printf '%s\n' "$found" >> "$RUNNER_TEMP/unzip-moved-aside"
+            echo "moved $found aside until the provisioned tools are checked"
+          done < <(type -aP unzip || true)
+          if found="$(type -P unzip)"; then
+            echo "::error::$found is still on the path the tool provisioning searches; next: move it aside in this step"
+            exit 1
+          fi
+      # Each of these comes as a .tar.gz on Windows. cargo-binstall comes as a .zip, and this
+      # action installs only its latest whatever version it is given, so the next step installs it.
       - uses: taiki-e/install-action@v2
         with:
-          tool: cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }},cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-machete@${{ steps.pins.outputs.cargo-machete }},cargo-deny@${{ steps.pins.outputs.cargo-deny }},cargo-binstall@${{ steps.pins.outputs.cargo-binstall }}
+          tool: cargo-llvm-cov@${{ steps.pins.outputs.cargo-llvm-cov }},cargo-nextest@${{ steps.pins.outputs.cargo-nextest }},cargo-machete@${{ steps.pins.outputs.cargo-machete }},cargo-deny@${{ steps.pins.outputs.cargo-deny }}
+      - name: Install cargo-binstall at its pinned version
+        id: cargo-binstall
+        shell: pwsh
+        env:
+          CARGO_BINSTALL_VERSION: ${{ steps.pins.outputs.cargo-binstall }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          $archive = Join-Path $env:RUNNER_TEMP 'cargo-binstall.zip'
+          Invoke-WebRequest -Uri "https://github.com/cargo-bins/cargo-binstall/releases/download/v$env:CARGO_BINSTALL_VERSION/cargo-binstall-x86_64-pc-windows-msvc.zip" -OutFile $archive
+          Expand-Archive -Path $archive -DestinationPath (Join-Path $env:USERPROFILE '.cargo\bin') -Force
+      - name: Check each provisioned tool runs at its pinned version, with no unzip in reach
+        id: provisioned-tools
+        shell: bash
+        env:
+          CARGO_LLVM_COV_VERSION: ${{ steps.pins.outputs.cargo-llvm-cov }}
+          CARGO_NEXTEST_VERSION: ${{ steps.pins.outputs.cargo-nextest }}
+          CARGO_MACHETE_VERSION: ${{ steps.pins.outputs.cargo-machete }}
+          CARGO_DENY_VERSION: ${{ steps.pins.outputs.cargo-deny }}
+          CARGO_BINSTALL_VERSION: ${{ steps.pins.outputs.cargo-binstall }}
+        run: |
+          set -euo pipefail
+          failed=0
+          if found="$(type -P unzip)"; then
+            echo "::error::$found was on the path while the tools were provisioned; next: move it aside before provisioning"
+            failed=1
+          fi
+          check() {
+            local tool="$1" pinned="$2" output version
+            shift 2
+            if ! output="$("$@" 2>&1)"; then
+              echo "::error::$tool did not run: $output"
+              failed=1
+              return
+            fi
+            version="$(printf '%s\n' "$output" | grep -Eo '[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]*' | head -n 1 || true)"
+            if [ -z "$pinned" ] || [ "$version" != "$pinned" ]; then
+              echo "::error::$tool reports '$version', not its pin '$pinned' from scripts/ci-tool-pins.sh; next: install it at that pin"
+              failed=1
+              return
+            fi
+            echo "$tool $version"
+          }
+          check cargo-llvm-cov "$CARGO_LLVM_COV_VERSION" cargo llvm-cov --version
+          check cargo-nextest "$CARGO_NEXTEST_VERSION" cargo nextest --version
+          check cargo-machete "$CARGO_MACHETE_VERSION" cargo machete --version
+          check cargo-deny "$CARGO_DENY_VERSION" cargo deny --version
+          check cargo-binstall "$CARGO_BINSTALL_VERSION" cargo binstall -V
+          exit "$failed"
+      - name: Put back each unzip moved aside
+        id: unzip-back
+        shell: bash
+        run: |
+          set -euo pipefail
+          while IFS= read -r found; do
+            mv -- "$found.out-of-reach" "$found"
+          done < "$RUNNER_TEMP/unzip-moved-aside"
       # The caches, keyed as lint's are and for the same reasons.
       - uses: actions/cache/restore@v6
         id: release-plz-cache
