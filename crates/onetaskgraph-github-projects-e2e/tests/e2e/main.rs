@@ -74,6 +74,7 @@ mod project_status;
 mod projected_listing;
 mod public_copy_screen;
 mod quota;
+mod refused_link;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The github-points-per-relation-batch workload must run in this crate's `test` target, whose saved telemetry its reporter reads and whose `budgets` target judges it, as every budget of this crate does (`follow_up_cycle`, `store_cost`); it is loopback-only and under a second long.
 mod relation_batch;
 mod relations;

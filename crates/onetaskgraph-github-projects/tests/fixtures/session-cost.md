@@ -395,3 +395,14 @@ it selects no connection, so it costs no node — and the record moved by that o
 call, to 244 requests and the same node count. The comment listing a document's approval reads is
 the task comment read, now described as reading a task's or a document's comments; the journey
 writes no approval, so no other request moved.
+
+## The links this command wrote, 2026-12-09
+
+An issue this command created is blocked by exactly the links this process has sent onto it
+since — none when it was created, then each one a held-back batch or a later write sent — so a
+later write of it in the same command reconciles its links against that record rather than
+reading them again. Three of the journey's writes are of issues it created earlier in the
+session, so the three `graphql::ISSUE_DEPENDENCIES` reads those writes sent are no longer sent,
+and the record moved by them, to 241 requests and a node count 600 lower. What moved this is the plan-copy fix
+that keeps a write from sending a link the issue already holds, which GitHub refuses as "Target
+issue has already been taken".

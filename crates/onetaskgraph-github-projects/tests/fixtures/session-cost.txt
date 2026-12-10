@@ -1,5 +1,5 @@
-requests 244
-node count 336657
+requests 241
+node count 336057
 
 requests per call
     1       0  DELETE /repos/{owner}/{repo}/labels/{name}
@@ -71,7 +71,6 @@ requests per call
     2   14544  reading a batch of issues with their comments
     2   12190  reading a project's tasks
     1     100  reading a task's or a document's comments
-    3     600  reading an issue's dependencies
     4   21404  reading one document with its project and the project's members
    36   16416  reading one issue
     3   20451  reading the board

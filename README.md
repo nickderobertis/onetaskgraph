@@ -1035,7 +1035,10 @@ or not at all, representability included.
 cannot finish — a write the destination refuses after accepting the task at the check, a
 credential that expires, a rate limiter — undoes what it has already written and takes back
 the items it created in that run, exiting `1`, so the retry starts from the destination you
-started from. That is what stops a half-written
+started from. Its refusal names what it attempted: each item of the copy the destination's
+refusal names — both tasks of a dependency link a GitHub board refused, say — by the id it was
+copied from and the id the destination had given it, and every item it created and took back.
+That is what stops a half-written
 project having to be re-run, and the re-run is the burst of writes that trips a hosted
 destination's rate limiter. When the destination will not take one of them back, the
 refusal says so and names what is still there rather than leaving you to find it. A
