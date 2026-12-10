@@ -335,7 +335,14 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 77);
+    assert_eq!(bundle["version"], 78);
+    // Version 78: an asset's content type admits `image/svg+xml`, for a `.svg` name.
+    let svg_admitted = bundle["roots"]["Asset"]["$defs"]["AssetContentType"]["oneOf"]
+        .as_array()
+        .expect("AssetContentType is a oneOf")
+        .iter()
+        .any(|variant| variant["const"] == "image/svg+xml");
+    assert!(svg_admitted, "{:#}", bundle["roots"]["Asset"]);
     // Version 77: a Linear source states what a write needing a new project does.
     let linear = &bundle["roots"]["LinearConfig"];
     assert_eq!(
