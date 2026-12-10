@@ -609,6 +609,17 @@ export function windowsProvisioningProblems(all) {
     found.push(
       "test-windows does not move every unzip its bash could find aside before provisioning",
     );
+  // A step that can be skipped, or whose failure is ignored, guards nothing on the run that skips
+  // it: each of these has to run, and fail the job, on every run.
+  const unconditional = (step, what) => {
+    if (step === undefined) return;
+    if (step.if !== undefined)
+      found.push(`test-windows ${what} only when '${step.if}' holds, not on every run`);
+    if (step["continue-on-error"] !== undefined && step["continue-on-error"] !== false)
+      found.push(`test-windows ${what} with its failure ignored`);
+  };
+  unconditional(list[hide], "moves unzip out of the provisioning's reach");
+  unconditional(list[check], "checks the provisioned tools");
   const installed = new Map();
   for (const [index, step] of list.entries()) {
     if (index === check) continue;
@@ -638,6 +649,7 @@ export function windowsProvisioningProblems(all) {
         )
           found.push(`test-windows installs ${tool} at something other than its pin output`);
       }
+    if (installs.length > 0) unconditional(step, `installs ${installs.join(", ")}`);
     for (const tool of installs) {
       installed.set(tool, (installed.get(tool) ?? 0) + 1);
       if (hide < 0 || index < hide || (check >= 0 && index > check) || (back >= 0 && index > back))
@@ -752,4 +764,40 @@ test("test-windows provisioning that could find unzip, floats or hard-codes a ve
     },
   };
   for (const [name, change] of Object.entries(cases)) assert.ok(mutate(change).length > 0, name);
+});
+
+test("test-windows skipping, or ignoring, its unzip removal, an installer or its tool check is refused", () => {
+  const mutate = (id, change) => {
+    const all = structuredClone(definitions());
+    const list = steps(all["ci.yml"].jobs["test-windows"]);
+    change(
+      id === "install-action"
+        ? list.find((step) => uses(step).startsWith("taiki-e/install-action@"))
+        : list.find((step) => step.id === id),
+    );
+    return windowsProvisioningProblems(all);
+  };
+  const what = {
+    "unzip-out-of-reach": "moves unzip out of the provisioning's reach",
+    "provisioned-tools": "checks the provisioned tools",
+    "install-action": "installs cargo-llvm-cov, cargo-nextest, cargo-machete, cargo-deny",
+    "cargo-binstall": "installs cargo-binstall",
+  };
+  for (const [id, does] of Object.entries(what)) {
+    for (const condition of ["false", `\${{ github.event.pull_request.draft }}`, "always()"])
+      assert.deepEqual(
+        mutate(id, (step) => {
+          step.if = condition;
+        }),
+        [`test-windows ${does} only when '${condition}' holds, not on every run`],
+        `${id} if: ${condition}`,
+      );
+    assert.deepEqual(
+      mutate(id, (step) => {
+        step["continue-on-error"] = true;
+      }),
+      [`test-windows ${does} with its failure ignored`],
+      `${id} continue-on-error`,
+    );
+  }
 });
