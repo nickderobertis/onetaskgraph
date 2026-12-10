@@ -38,6 +38,10 @@ mod screening;
 // Replacement on every screened write, through the released onevcs's sanitise command.
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The same edge `mod boundary` sits behind in `main.rs`, for its reason: no credential and no network, folders of Markdown and the pinned onevcs release, in seconds; what they prove — the store's replacement of declared terms on every write — is the engine's, which AGENTS.md forbids any plugin crate to depend on, so no plugin's edge is narrower.
 mod sanitize;
+// An item's repositories whose visibility the policy could not confirm public, told apart from
+// a private one at every refusal they raise.
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The same edge `mod boundary` sits behind in `main.rs`, for its reason: no credential and no network, folders of Markdown, Python policy doubles and the loopback board, in seconds; what they prove — which refusal an unconfirmed repository visibility raises — is the engine's, which AGENTS.md forbids any plugin crate to depend on, so no plugin's edge is narrower.
+mod unconfirmed;
 
 /// A private repository, its owner and name as a term check matches them.
 const A: &str = "github.com/hiddenco/quietharbor";
@@ -430,9 +434,13 @@ fn a_task_of_a_private_or_unknown_repository_is_refused_onto_a_public_source() {
         PLAIN,
     );
     let before = store.tree();
-    for task in ["plan:private-repo", "plan:unknown-repo"] {
+    for (task, refusal) in [
+        ("plan:private-repo", "not-private-destination"),
+        // An unregistered repository's visibility is unknown: refused as unconfirmed.
+        ("plan:unknown-repo", "repository-visibility-unconfirmed"),
+    ] {
         let (kind, said) = store.refused(&["task", "copy", task, "--to", "site"]);
-        assert_eq!(kind, "not-private-destination", "{said}");
+        assert_eq!(kind, refusal, "{said}");
     }
     let body = store.body(PLAIN);
     let (kind, _) = store.refused(&[
@@ -645,7 +653,10 @@ fn a_visibility_command_that_fails_or_answers_out_of_schema_leaves_a_repository_
             PLAIN,
         );
         let (kind, said) = store.refused(&["task", "copy", "plan:open", "--to", "site"]);
-        assert_eq!(kind, "not-private-destination", "{command}: {said}");
+        assert_eq!(
+            kind, "repository-visibility-unconfirmed",
+            "{command}: {said}"
+        );
         assert!(files_under(&store, "site").is_empty(), "{command}");
     }
 }
@@ -2370,12 +2381,12 @@ async fn a_linking_caller_s_missing_or_unreachable_policy_never_approves_a_publi
             .await
             .expect_err("never approved");
         assert_eq!(kind_of(&refused), "boundary-unavailable");
-        // An unanswered repository is private.
+        // An unanswered repository is treated as private, and refused saying it is unconfirmed.
         let refused = engine
             .create_task(&task_on_site(PLAIN, &[OPEN]))
             .await
             .expect_err("unknown is private");
-        assert_eq!(kind_of(&refused), "private-member");
+        assert_eq!(kind_of(&refused), "repository-visibility-unconfirmed");
     }
     assert_site_holds_only_p(&store);
 }

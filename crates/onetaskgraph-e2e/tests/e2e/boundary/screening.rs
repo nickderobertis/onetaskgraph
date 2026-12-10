@@ -624,7 +624,10 @@ async fn a_repository_the_policy_could_not_answer_is_asked_again_in_the_same_com
         .create_task(&super::task_on_site(PLAIN, &[super::OPEN]))
         .await
         .expect_err("a repository nobody vouched for");
-    assert_eq!(super::kind_of(&refused), "private-member");
+    assert_eq!(
+        super::kind_of(&refused),
+        "repository-visibility-unconfirmed"
+    );
     engine
         .create_task(&super::task_on_site(PLAIN, &[super::OPEN]))
         .await
