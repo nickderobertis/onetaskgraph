@@ -631,19 +631,20 @@ impl Engine {
         if request.assignee.is_some() {
             super::assignees::holds_assignees(named, &record)?;
         }
-        let classification = self
-            .classify(request.classification, &request.repositories)
+        let classified = self
+            .classify_why(request.classification, &request.repositories)
             .await;
-        let classification = self
+        let classified = self
             .filed_under(
                 named,
                 &request.project,
                 "the new task",
-                classification,
+                classified,
                 super::boundary::Held::Task,
                 super::boundary::Absent::Unclassifies,
             )
             .await?;
+        let classification = classified.class();
         // A task goes where its classification and its repositories route it from the source
         // named. Routed away, it is filed under the named project's member project in the
         // source it lands in.
@@ -728,7 +729,7 @@ impl Engine {
                 source,
                 &Outbound {
                     item: "the new task".to_owned(),
-                    classification,
+                    classification: classified,
                     target: WriteTarget::New {
                         repositories: &request.repositories,
                         project: (near == &request.source).then_some(&request.project),
@@ -944,17 +945,18 @@ impl Engine {
             held.as_ref()
                 .map_or(Classification::Public, |held| held.classification),
         );
-        let classification = self.classify(declared, &request.repositories).await;
-        let classification = self
+        let classified = self.classify_why(declared, &request.repositories).await;
+        let classified = self
             .filed_under(
                 source,
                 &request.project,
                 "the document",
-                classification,
+                classified,
                 super::boundary::Held::Document,
                 super::boundary::Absent::Unclassifies,
             )
             .await?;
+        let classification = classified.class();
         let write = ItemWrite {
             target,
             item: Document {
@@ -985,7 +987,7 @@ impl Engine {
                         || "the new document".to_owned(),
                         |id| format!("{}:{id}", request.source),
                     ),
-                    classification,
+                    classification: classified,
                     target: match &write.target {
                         Some(id) => WriteTarget::Existing(id),
                         None => WriteTarget::New {
@@ -1174,8 +1176,8 @@ impl Engine {
             name: category_word(category),
         });
         let repositories = request.repositories.clone().unwrap_or(repositories);
-        let classification = self
-            .classify(
+        let classified = self
+            .classify_why(
                 request
                     .classification
                     .unwrap_or_default()
@@ -1183,6 +1185,7 @@ impl Engine {
                 &repositories,
             )
             .await;
+        let classification = classified.class();
         let write = ItemWrite {
             target,
             item: Project {
@@ -1207,7 +1210,7 @@ impl Engine {
                 source,
                 &Outbound {
                     item: format!("{}:{}", request.source, request.id),
-                    classification,
+                    classification: classified,
                     target: match &write.target {
                         Some(id) => WriteTarget::Existing(id),
                         None => WriteTarget::New {

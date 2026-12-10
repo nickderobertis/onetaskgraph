@@ -259,7 +259,7 @@ impl Engine {
             }
         };
         // As a copy's preflight holds every write: what it updates is as private as it is.
-        let landing = classification.strictest(
+        let landing = classification.inheriting(
             held.as_ref()
                 .map_or(Classification::Public, |held| classification_of(&held.item)),
         );
@@ -359,7 +359,7 @@ impl Engine {
         };
         Ok(Located {
             source: id.clone(),
-            classification,
+            classification: classification.class(),
             placement,
             counterpart,
             carriers,

@@ -1144,7 +1144,7 @@ impl Engine {
             .held
             .as_ref()
             .map_or(Classification::Public, |held| classification_of(&held.item));
-        if task.classification.strictest(recorded) != Classification::Public
+        if task.classification.class().strictest(recorded) != Classification::Public
             || read.repositories.is_empty()
         {
             return None;
@@ -1169,7 +1169,7 @@ impl Engine {
             let destination = self.writable(&to)?;
             let project = public_project(NativeId(String::new()), &projecting.ordered(&to));
             let classification = self
-                .classify(Classification::Public, &project.repositories)
+                .classify_why(Classification::Public, &project.repositories)
                 .await;
             self.preflight(
                 destination,
@@ -1212,7 +1212,7 @@ impl Engine {
             let destination = self.writable(&task.to)?;
             let view = task.view(NativeId(String::new()), None);
             let classification = self
-                .classify(Classification::Public, &view.repositories)
+                .classify_why(Classification::Public, &view.repositories)
                 .await;
             self.preflight(
                 destination,

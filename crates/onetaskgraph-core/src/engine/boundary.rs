@@ -1904,13 +1904,73 @@ impl Rewrite {
     }
 }
 
+/// Who may read an item, and — when it is private — whether that rests only on its own
+/// repositories' visibility being unconfirmed.
+///
+/// [`Classification`] is the contract's and says only who may read the item; this is the
+/// engine's, so a refusal of a private item can say truthfully why it is private. Anything
+/// private for any other reason — its own record, a repository the policy answers `private`,
+/// or what it inherits — is [`Private`](Self::Private).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Classified {
+    /// Anybody who may read the destination may read it.
+    Public,
+    /// Private by its own record, a repository answered `private`, or what it inherits.
+    Private,
+    /// Private only because a repository of its own could not be confirmed public: the policy
+    /// answered `unknown` for it, or failed to answer.
+    Unconfirmed,
+}
+
+impl Classified {
+    /// Who may read it, as the contract spells it: an unconfirmed item is private.
+    pub(crate) const fn class(self) -> Classification {
+        match self {
+            Self::Public => Classification::Public,
+            Self::Private | Self::Unconfirmed => Classification::Private,
+        }
+    }
+
+    /// Tightened by what it inherits — a document's project, a project's members, a
+    /// counterpart already held private — which is never its own repositories, so anything
+    /// private there makes it [`Private`](Self::Private).
+    #[must_use]
+    pub(crate) fn inheriting(self, inherited: Classification) -> Self {
+        if inherited == Classification::Private {
+            Self::Private
+        } else {
+            self
+        }
+    }
+
+    /// The stricter of two classifications of the item's own record: a confirmed private
+    /// answer outranks an unconfirmed one.
+    #[must_use]
+    pub(crate) fn strictest(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Private, _) | (_, Self::Private) => Self::Private,
+            (Self::Unconfirmed, _) | (_, Self::Unconfirmed) => Self::Unconfirmed,
+            (Self::Public, Self::Public) => Self::Public,
+        }
+    }
+}
+
+impl From<Classification> for Classified {
+    fn from(class: Classification) -> Self {
+        match class {
+            Classification::Public => Self::Public,
+            Classification::Private => Self::Private,
+        }
+    }
+}
+
 /// One write, as the boundary is asked about it.
 pub(crate) struct Outbound<'a> {
     /// How the write names the item, for a refusal: a qualified id, or "the new task".
     pub(crate) item: String,
     /// The item's classification, already tightened by its repositories — and, for a document
     /// or a project, by what it inherits. A task's is its own.
-    pub(crate) classification: Classification,
+    pub(crate) classification: Classified,
     /// Where in the destination it lands.
     pub(crate) target: WriteTarget<'a>,
     /// What it puts there.
@@ -2323,9 +2383,21 @@ impl Engine {
         declared: Classification,
         repositories: &[Repository],
     ) -> Classification {
+        self.classify_why(declared, repositories).await.class()
+    }
+
+    /// [`classify`](Self::classify), saying whether a private answer rests only on a repository
+    /// whose visibility the policy could not confirm public: every repository is asked, so one
+    /// answering `private` anywhere in the list decides it, whatever order they are in.
+    pub(crate) async fn classify_why(
+        &self,
+        declared: Classification,
+        repositories: &[Repository],
+    ) -> Classified {
         if !self.boundary.active || declared == Classification::Private {
-            return declared;
+            return declared.into();
         }
+        let mut classified = Classified::Public;
         for repository in repositories {
             let known = self
                 .boundary
@@ -2346,11 +2418,13 @@ impl Engine {
                     Err(_) => RepositoryVisibility::Unknown,
                 },
             };
-            if !visibility.is_public() {
-                return Classification::Private;
+            match visibility {
+                RepositoryVisibility::Public => {}
+                RepositoryVisibility::Private => return Classified::Private,
+                RepositoryVisibility::Unknown => classified = Classified::Unconfirmed,
             }
         }
-        declared
+        classified
     }
 
     /// Admit one write to `destination`, or refuse it before anything is mutated:
@@ -2401,21 +2475,33 @@ impl Engine {
     /// Refuse an item of `classification`, named `item`, landing in `destination` when it is
     /// private and `destination` is not declared private — the half of
     /// [`placed`](Self::placed) that a write and `task locate` both make, asking nothing.
+    ///
+    /// One private only because its own repositories' visibility is unconfirmed is refused as
+    /// [`EngineError::RepositoryVisibilityUnconfirmed`], saying so rather than that it is private.
     pub(crate) fn refuse_private_landing(
         &self,
         destination: &onetaskgraph_plugin_api::SourceName,
         item: &str,
-        classification: Classification,
+        classification: Classified,
     ) -> Result<(), EngineError> {
         let declared = self.declared(destination);
-        if classification == Classification::Private && declared != SourceVisibility::Private {
-            return Err(EngineError::NotPrivateDestination {
+        if declared == SourceVisibility::Private {
+            return Ok(());
+        }
+        match classification {
+            Classified::Public => Ok(()),
+            Classified::Private => Err(EngineError::NotPrivateDestination {
                 item: item.to_owned(),
                 destination: destination.to_string(),
                 declared,
-            });
+            }),
+            Classified::Unconfirmed => Err(EngineError::RepositoryVisibilityUnconfirmed {
+                item: item.to_owned(),
+                destination: destination.to_string(),
+                declared,
+                predates: false,
+            }),
         }
-        Ok(())
     }
 
     /// Put every write of `writes` — each its destination, how it names its item, and what it
@@ -2678,18 +2764,18 @@ impl Engine {
         source: &ResolvedSource,
         project: &NativeId,
         item: &str,
-        classification: Classification,
+        classification: Classified,
         held: Held,
         absent: Absent,
-    ) -> Result<Classification, EngineError> {
-        if !self.boundary.active && classification.is_public() {
+    ) -> Result<Classified, EngineError> {
+        if !self.boundary.active && classification == Classified::Public {
             return Ok(classification);
         }
         let inherited = |filed: Classification| {
             if held == Held::Task {
                 classification
             } else {
-                classification.strictest(filed)
+                classification.inheriting(filed)
             }
         };
         if self.boundary.active && self.declared(source.name()) != SourceVisibility::Private {
@@ -2705,7 +2791,18 @@ impl Engine {
                 }
                 other => other?,
             };
-            if classification == Classification::Private && filed.is_public() {
+            // An item private only because its own repositories' visibility is unconfirmed is
+            // refused for landing here at all, rather than said to be a private member: nothing
+            // says it is private.
+            if classification == Classified::Unconfirmed && filed.is_public() {
+                return Err(EngineError::RepositoryVisibilityUnconfirmed {
+                    item: item.to_owned(),
+                    destination: source.name().to_string(),
+                    declared: self.declared(source.name()),
+                    predates: false,
+                });
+            }
+            if classification == Classified::Private && filed.is_public() {
                 return Err(EngineError::PrivateMemberOfPublicProject {
                     item: item.to_owned(),
                     project: format!("{}:{}", source.name(), project),
@@ -2727,7 +2824,7 @@ impl Engine {
         let filed = self
             .classify(record.classification, &record.repositories)
             .await;
-        if classification == Classification::Private && filed.is_public() {
+        if classification.class() == Classification::Private && filed.is_public() {
             return Err(EngineError::PrivateMemberOfPublicProject {
                 item: item.to_owned(),
                 project: format!("{}:{}", source.name(), project),
@@ -2850,36 +2947,30 @@ impl Engine {
         let Some((declared, repositories, filed)) = stored else {
             return Ok(Rewrite::default());
         };
+        let own = self.classify_why(declared, &repositories).await;
         // What it inherits tightens it too: a document's project, and a project's own tasks
         // and documents. A task inherits nothing: it is as private as its own record says.
         let mut known = std::collections::HashMap::new();
-        let inherited = match (held, filed) {
-            (Held::Task, _) => Classification::Public,
-            (Held::Project, _) => {
-                self.source_project_class(
+        let classification = match (held, filed) {
+            (Held::Task, _) => own,
+            (Held::Project, _) => own.strictest(
+                self.source_project_classified(
                     &crate::GlobalId::new(destination.name().clone(), id.clone()),
                     &mut known,
                 )
-                .await?
-            }
-            (_, Some(filed)) => {
+                .await?,
+            ),
+            (_, Some(filed)) => own.inheriting(
                 self.source_project_class(
                     &crate::GlobalId::new(destination.name().clone(), filed),
                     &mut known,
                 )
-                .await?
-            }
-            (_, None) => Classification::Public,
+                .await?,
+            ),
+            (_, None) => own,
         };
-        self.admit_known(
-            destination,
-            item,
-            id,
-            declared.strictest(inherited),
-            &repositories,
-            exposure,
-        )
-        .await
+        self.admit_classified(destination, item, id, classification, exposure)
+            .await
     }
 
     /// Admit one write to an item `destination` holds, whose classification and repositories
@@ -2894,7 +2985,20 @@ impl Engine {
         repositories: &[Repository],
         exposure: &Exposure,
     ) -> Result<Rewrite, EngineError> {
-        let classification = self.classify(declared, repositories).await;
+        let classification = self.classify_why(declared, repositories).await;
+        self.admit_classified(destination, item, id, classification, exposure)
+            .await
+    }
+
+    /// [`admit_known`](Self::admit_known), for an item already classified.
+    async fn admit_classified(
+        &self,
+        destination: &ResolvedSource,
+        item: &str,
+        id: &NativeId,
+        classification: Classified,
+        exposure: &Exposure,
+    ) -> Result<Rewrite, EngineError> {
         self.admit(
             destination,
             &Outbound {
@@ -3410,9 +3514,11 @@ impl Engine {
         task: &Task,
     ) -> Result<(), EngineError> {
         let repository_classification = self
-            .classify(Classification::Public, &task.repositories)
+            .classify_why(Classification::Public, &task.repositories)
             .await;
-        if task.classification.strictest(repository_classification) != Classification::Private {
+        if task.classification.strictest(repository_classification.class())
+            != Classification::Private
+        {
             return Ok(());
         }
         let locators = located(destination, item, Exposure::default());
@@ -3423,18 +3529,29 @@ impl Engine {
         let item = shown(LocatorKind::Item, item);
         let shown_destination = shown(LocatorKind::Source, destination.name().as_str());
         let declared = self.declared(destination.name());
-        Err(if repository_classification == Classification::Private {
-            EngineError::NotPrivateDestinationPredates {
+        // An item private by its own record keeps the refusal it always had, whatever its
+        // repositories answered: only its repositories' unconfirmed visibility is told apart.
+        Err(match (task.classification, repository_classification) {
+            (Classification::Public, Classified::Unconfirmed) => {
+                EngineError::RepositoryVisibilityUnconfirmed {
+                    item,
+                    destination: shown_destination,
+                    declared,
+                    predates: true,
+                }
+            }
+            (_, Classified::Private | Classified::Unconfirmed) => {
+                EngineError::NotPrivateDestinationPredates {
+                    item,
+                    destination: shown_destination,
+                    declared,
+                }
+            }
+            (_, Classified::Public) => EngineError::NotPrivateDestination {
                 item,
                 destination: shown_destination,
                 declared,
-            }
-        } else {
-            EngineError::NotPrivateDestination {
-                item,
-                destination: shown_destination,
-                declared,
-            }
+            },
         })
     }
 

@@ -70,9 +70,10 @@ impl Engine {
         }
         // Who may read it is its repositories' answer while the boundary is active; it is
         // routed by that and by its repositories through the human-task entries alone.
-        let classification = self
-            .classify(Classification::Public, &request.repositories)
+        let classified = self
+            .classify_why(Classification::Public, &request.repositories)
             .await;
+        let classification = classified.class();
         let destination = self
             .routes
             .place_for(
@@ -85,7 +86,7 @@ impl Engine {
         let item = format!("human task {:?}", request.item_id.as_str());
         // A private item with no private route stays where it was sent, and is refused there:
         // nothing is ever written publicly in its place.
-        self.refuse_private_landing(&destination, &item, classification)?;
+        self.refuse_private_landing(&destination, &item, classified)?;
         let settings = match self.projections.get(&destination) {
             Some(Ok(settings)) => settings,
             Some(Err(why)) => return Err(refused(why.clone(), "project into a tracker source.")),
@@ -149,7 +150,7 @@ impl Engine {
                 source,
                 &Outbound {
                     item: item.clone(),
-                    classification,
+                    classification: classified,
                     target: WriteTarget::New {
                         repositories: &request.repositories,
                         project: Some(&native_project),
@@ -389,7 +390,7 @@ impl Engine {
             source,
             &Outbound {
                 item: item.to_owned(),
-                classification: Classification::Public,
+                classification: Classification::Public.into(),
                 target: WriteTarget::Existing(id),
                 exposure: &exposure,
             },
