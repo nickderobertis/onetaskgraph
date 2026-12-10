@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.18.7](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.18.6...onetaskgraph-github-projects-v0.18.7) - 2026-12-10
+
+### Fixed
+
+- *(copy)* write each dependency link of a board copy once, and name what a refused copy attempted ([#4188](https://github.com/nickderobertis/onetaskgraph/pull/4188))
+
 ## [0.18.6](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.18.5...onetaskgraph-github-projects-v0.18.6) - 2026-12-09
 
 ### Added
