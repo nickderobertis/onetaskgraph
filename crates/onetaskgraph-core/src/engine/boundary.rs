@@ -3516,7 +3516,9 @@ impl Engine {
         let repository_classification = self
             .classify_why(Classification::Public, &task.repositories)
             .await;
-        if task.classification.strictest(repository_classification.class())
+        if task
+            .classification
+            .strictest(repository_classification.class())
             != Classification::Private
         {
             return Ok(());

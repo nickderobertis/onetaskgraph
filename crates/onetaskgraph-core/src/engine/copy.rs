@@ -4218,11 +4218,13 @@ impl Engine {
                 let classification = self.copied_classification(request, &read, running).await?;
                 // A task naming no repository follows its project, wherever that is held.
                 let placement = match &read.item {
-                    Item::Task(task) if !task.repositories.is_empty() => self.routes.place_classified(
-                        &request.destination,
-                        classification.class(),
-                        &task.repositories,
-                    ),
+                    Item::Task(task) if !task.repositories.is_empty() => {
+                        self.routes.place_classified(
+                            &request.destination,
+                            classification.class(),
+                            &task.repositories,
+                        )
+                    }
                     _ => self.placed_at(request, &home.source),
                 };
                 let key = (id.to_string(), placement.destination.clone());
@@ -6787,7 +6789,10 @@ impl Engine {
         project: &GlobalId,
         known: &mut HashMap<GlobalId, Classified>,
     ) -> Result<Classification, EngineError> {
-        Ok(self.source_project_classified(project, known).await?.class())
+        Ok(self
+            .source_project_classified(project, known)
+            .await?
+            .class())
     }
 
     /// [`source_project_class`](Self::source_project_class), saying whether a private answer
@@ -6947,8 +6952,8 @@ impl Engine {
     ) -> Result<Classified, EngineError> {
         let mut inherited = Classification::Public;
         for task in tasks {
-            inherited = inherited
-                .strictest(self.classify(task.classification, &task.repositories).await);
+            inherited =
+                inherited.strictest(self.classify(task.classification, &task.repositories).await);
         }
         if self.boundary_active() && source.source().capabilities().documents.is_native() {
             for document in self.project_documents(project).await? {
