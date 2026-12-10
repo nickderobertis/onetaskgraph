@@ -684,6 +684,16 @@ fn task_status_complete_refuses_an_issue_whose_repository_is_unconfirmed() {
                 stderr(&output)
             )
         });
+        // `task status complete` is a batch verb: a refused item is answered in its completion
+        // report and the command exits 4, exactly as the private refusal already does on this
+        // path; exit 1 is kept for a command refused whole.
+        assert_eq!(
+            output.status.code(),
+            Some(4),
+            "{owner}: {}{}",
+            stdout(&output),
+            stderr(&output)
+        );
         assert_eq!(mutations(), before, "{owner}: the board was sent no write");
         let text = answer.to_string();
         assert!(text.contains(kind), "{owner}: {answer:#}");
