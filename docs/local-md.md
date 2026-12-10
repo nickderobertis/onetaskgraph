@@ -486,7 +486,7 @@ tasks/alpha/fix-login.assets/before.png
   directory. A removal whose assets will not go removes the file, fails naming the asset that
   stayed, and removing the record again clears what it left.
 - **Nothing in it is a record.** This source reads only `.md` files, and an asset's name ends
-  in `.png`, `.jpg`, `.jpeg`, `.gif` or `.webp`, so walking `tasks/`, `projects/` and
+  in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg`, so walking `tasks/`, `projects/` and
   `documents/` passes over every asset directory.
 - **Nothing is read or written through a link out of the folder.** The asset directory, and
   any asset in it, may be a link, as a record may; one that leads outside the configured root

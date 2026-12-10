@@ -64,7 +64,7 @@ KINDS = {"task": "tasks", "project": "projects", "document": "documents"}
 ASSETS_KEY = "onetaskgraph.assets"
 # An asset name (§4.9a): a bare file name with an accepted image extension, in any case.
 ASSET_NAME = re.compile(
-    r"(?!.*\.\.)[^/\\\s()<>\x00-\x1f\x7f-\x9f]+\.(?i:png|jpe?g|gif|webp)"
+    r"(?!.*\.\.)[^/\\\s()<>\x00-\x1f\x7f-\x9f]+\.(?i:png|jpe?g|gif|webp|svg)"
 )
 # A SHA-256 as the contract spells one: 64 lowercase hex digits.
 SHA256 = re.compile(r"[0-9a-f]{64}")
@@ -74,6 +74,7 @@ CONTENT_TYPES = {
     "jpeg": "image/jpeg",
     "gif": "image/gif",
     "webp": "image/webp",
+    "svg": "image/svg+xml",
 }
 TEMPLATE_KEY = "onetaskgraph.template"
 
@@ -470,8 +471,8 @@ def store_assets(item, payloads, recorded):
         name = payload["name"]
         if not ASSET_NAME.fullmatch(name):
             raise malformed(
-                "%r is not an asset name: a bare file name ending in .png, .jpg, .jpeg, .gif or "
-                ".webp" % name
+                "%r is not an asset name: a bare file name ending in .png, .jpg, .jpeg, .gif, "
+                ".webp or .svg" % name
             )
         if payload["content_type"] != CONTENT_TYPES[name.rsplit(".", 1)[1].lower()]:
             raise malformed(

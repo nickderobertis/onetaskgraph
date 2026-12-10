@@ -957,8 +957,8 @@ pub struct TaskCreateArgs {
 #[derive(Debug, Args)]
 pub struct AssetArgs {
     /// Store this image with it, under the file's base name, which its content references as
-    /// `![alt](./<name>)`. Repeat for several; each must end in .png, .jpg, .jpeg, .gif or
-    /// .webp, and be referenced.
+    /// `![alt](./<name>)`. Repeat for several; each must end in .png, .jpg, .jpeg, .gif,
+    /// .webp or .svg, and be referenced.
     #[arg(long = "asset", value_name = "PATH")]
     pub asset: Vec<std::path::PathBuf>,
 }

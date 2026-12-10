@@ -6,8 +6,8 @@
 //! In a task's or a document's content, an asset is referenced by a Markdown image whose
 //! target is `./<name>` — `![<alt>](./<name>)` — where `<name>` is an [`AssetName`]: a bare
 //! file name with no `/`, no `\` and no `..`, ending, case-insensitively, in `.png`, `.jpg`,
-//! `.jpeg`, `.gif` or `.webp`. Nothing else is an asset reference: every other link, absolute
-//! or relative, an image whose target has a directory or no `./`, and a plain link to
+//! `.jpeg`, `.gif`, `.webp` or `.svg`. Nothing else is an asset reference: every other link,
+//! absolute or relative, an image whose target has a directory or no `./`, and a plain link to
 //! `./<name>.png`, is left exactly as written. Only an image outside code is a reference: one
 //! whose `!` is escaped with a backslash, and image syntax inside an inline code span or a
 //! fenced or indented code block — as CommonMark decides what is code — is text like any
@@ -38,12 +38,13 @@ use crate::{MetadataKey, NativeId, SourceError};
 
 /// The extensions an asset may end in, lower-cased, each with the content type it is stored
 /// and served as.
-const EXTENSIONS: [(&str, AssetContentType); 5] = [
+const EXTENSIONS: [(&str, AssetContentType); 6] = [
     ("png", AssetContentType::Png),
     ("jpg", AssetContentType::Jpeg),
     ("jpeg", AssetContentType::Jpeg),
     ("gif", AssetContentType::Gif),
     ("webp", AssetContentType::Webp),
+    ("svg", AssetContentType::Svg),
 ];
 
 /// The prefix an asset reference's target carries before the name.
@@ -53,9 +54,10 @@ const REFERENCE_PREFIX: &str = "./";
 ///
 /// Validated wherever one is built, deserialized included: non-empty, no `/`, no `\`, no
 /// `..`, no whitespace, control character or parenthesis — none of which a bare Markdown link
-/// target can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif` or
-/// `.webp` after a non-empty stem. The name is kept exactly as written, case included: it is
-/// the text a reference names and the file name a source stores the bytes under.
+/// target can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,
+/// `.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case
+/// included: it is the text a reference names and the file name a source stores the bytes
+/// under.
 #[derive(
     Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]
@@ -73,7 +75,7 @@ impl AssetName {
         let refuse = |why: &str| {
             Err(format!(
                 "the asset name {name:?} {why}; an asset is a bare file name ending in .png, \
-                 .jpg, .jpeg, .gif or .webp"
+                 .jpg, .jpeg, .gif, .webp or .svg"
             ))
         };
         if name.is_empty() {
@@ -161,6 +163,10 @@ pub enum AssetContentType {
     /// `.webp`.
     #[serde(rename = "image/webp")]
     Webp,
+    /// `.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,
+    /// sniffed or rewritten, as for every other type.
+    #[serde(rename = "image/svg+xml")]
+    Svg,
 }
 
 impl AssetContentType {
@@ -172,6 +178,7 @@ impl AssetContentType {
             Self::Jpeg => "image/jpeg",
             Self::Gif => "image/gif",
             Self::Webp => "image/webp",
+            Self::Svg => "image/svg+xml",
         }
     }
 }
@@ -759,6 +766,43 @@ mod tests {
         assert_eq!(name("x.jpg").content_type(), AssetContentType::Jpeg);
         assert_eq!(name("x.gif").content_type(), AssetContentType::Gif);
         assert_eq!(name("x.webp").content_type(), AssetContentType::Webp);
+    }
+
+    #[test]
+    fn an_svg_name_is_accepted_in_any_case_and_served_as_svg_xml() {
+        for accepted in ["diagram.svg", "Diagram.SVG", "d.SvG"] {
+            assert_eq!(name(accepted).content_type(), AssetContentType::Svg);
+            assert_eq!(name(accepted).as_str(), accepted);
+        }
+        assert_eq!(AssetContentType::Svg.as_str(), "image/svg+xml");
+        assert_eq!(
+            serde_json::to_value(AssetContentType::Svg).expect("serializes"),
+            "image/svg+xml"
+        );
+        assert_eq!(
+            serde_json::from_value::<AssetContentType>(serde_json::json!("image/svg+xml"))
+                .expect("deserializes"),
+            AssetContentType::Svg
+        );
+        for bad in [
+            ".svg", ".SVG", "a/b.svg", "a\\b.svg", "..svg", "a..b.svg", "x.svgz",
+        ] {
+            let refusal = AssetName::new(bad).expect_err(bad);
+            assert!(
+                refusal.contains(".png, .jpg, .jpeg, .gif, .webp or .svg"),
+                "{refusal}"
+            );
+        }
+        // Every type accepted before keeps its content type.
+        for (accepted, media) in [
+            ("a.png", "image/png"),
+            ("a.jpg", "image/jpeg"),
+            ("a.jpeg", "image/jpeg"),
+            ("a.gif", "image/gif"),
+            ("a.webp", "image/webp"),
+        ] {
+            assert_eq!(name(accepted).content_type().as_str(), media);
+        }
     }
 
     #[test]

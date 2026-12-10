@@ -2301,7 +2301,7 @@ Markdown image whose target is `./<name>`:
 ```
 
 `<name>` is a bare file name — no `/`, no `\`, no `..` — ending, in any case, in `.png`,
-`.jpg`, `.jpeg`, `.gif` or `.webp`. That is the only shape that is an asset reference: an
+`.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg`. That is the only shape that is an asset reference: an
 image at an absolute URL, one whose target has a directory (`./img/before.png`) or starts
 `../`, one with no `./` (`before.png`), and a plain link to `./before.png` are content like
 any other, stored, shown and copied exactly as written. So is an image outside the
@@ -2319,7 +2319,7 @@ onetaskgraph document create notes --project launch --title "Settings redesign" 
 ```
 
 Each is refused by name before anything is written: a file whose extension is not one of the
-five, two `--asset` with one base name, a reference in the content naming an asset the record
+six, two `--asset` with one base name, a reference in the content naming an asset the record
 would not hold, and an `--asset` the content does not reference. A `render` keeps every asset
 the record holds that the regenerated content still references, an `--asset` replaces a stored
 one of the same name, and an asset the new content no longer references is dropped; `document
@@ -2337,8 +2337,9 @@ first references them — `[]` for a record that holds none:
 
 `path` is where the bytes are on this machine — a `local-md` folder keeps a record's assets in
 a directory beside its file ([`docs/local-md.md`](./docs/local-md.md)) — and `null` for a
-hosted source. `content_type` is `image/png`, `image/jpeg`, `image/gif` or `image/webp`,
-decided by the extension.
+hosted source. `content_type` is `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/svg+xml`,
+decided by the extension. An SVG's bytes are stored, uploaded and copied exactly as given,
+with nothing sanitized or rewritten, as every other type's are.
 
 `task assets <SOURCE:ID> --output-dir DIR` writes every asset the task holds to `DIR/<name>`,
 under the name its content references it by, creating `DIR` when it is not there; `--json`
