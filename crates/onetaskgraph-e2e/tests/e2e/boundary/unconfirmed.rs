@@ -394,6 +394,17 @@ fn project_naming(store: &Store, repository: &str) {
     );
 }
 
+/// The explicitly private project `secret` on `site`.
+fn private_project(store: &Store) {
+    store.record(
+        "site",
+        "projects",
+        "secret",
+        "title: Secret\nstatus: todo\nclassification: private",
+        PLAIN,
+    );
+}
+
 fn template(store: &Store) -> String {
     let path = store.sandbox.config_home().join("plain-template.md");
     std::fs::write(
@@ -487,14 +498,18 @@ const ROWS: &[Row] = &[
     },
     Row {
         name: "task create --repository",
+        // Under an explicitly private project, so the task reaches the landing refusal: under a
+        // public one it is the relation refusal `private-member`, which
+        // `an_unconfirmed_item_under_a_public_project_is_still_a_private_member` holds.
         stage: |store, repository| {
+            private_project(store);
             let body = store.body(PLAIN);
             args(&[
                 "task",
                 "create",
                 "site",
                 "--project",
-                "p",
+                "secret",
                 "--title",
                 "T",
                 "--body-file",
@@ -503,29 +518,7 @@ const ROWS: &[Row] = &[
                 repository,
             ])
         },
-        // Private under the public project `p`: a public project never holds a private member.
-        private_kind: "private-member",
-        environment: &[],
-    },
-    Row {
-        name: "document create",
-        stage: |store, repository| {
-            let body = store.body(PLAIN);
-            args(&[
-                "document",
-                "create",
-                "site",
-                "--project",
-                "p",
-                "--title",
-                "D",
-                "--body-file",
-                &body,
-                "--repository",
-                repository,
-            ])
-        },
-        private_kind: "private-member",
+        private_kind: "not-private-destination",
         environment: &[],
     },
     Row {
@@ -797,4 +790,45 @@ fn a_screen_reports_a_task_whose_repository_is_unconfirmed_unplaceable_saying_so
     };
     assert!(reason.contains(UNCONFIRMED), "{reason}");
     assert!(!reason.contains("is private, and source"), "{reason}");
+}
+
+/// `document create` has no row in the landing table, because it cannot reach the landing
+/// refusal: a document is always filed under a project, and that filing is held first. Under a
+/// public project an item private by anything — an unconfirmed repository included — is refused
+/// as a private member, which is a refusal of the relation and keeps its kind; under a private
+/// project a document inherits that privacy and keeps `not-private-destination`. This holds the
+/// first: an unconfirmed task or document under the public project `p` is still `private-member`.
+#[test]
+fn an_unconfirmed_item_under_a_public_project_is_still_a_private_member() {
+    for (noun, repository) in [
+        ("task", UNKNOWN),
+        ("task", FAILING),
+        ("document", UNKNOWN),
+        ("document", FAILING),
+    ] {
+        let store = policed(false);
+        let body = store.body(PLAIN);
+        let refusal = refused(
+            &store,
+            &[
+                noun,
+                "create",
+                "site",
+                "--project",
+                "p",
+                "--title",
+                "T",
+                "--body-file",
+                &body,
+                "--repository",
+                repository,
+            ],
+        );
+        assert_eq!(
+            refusal.kind(),
+            "private-member",
+            "{noun} {repository}: {}",
+            refusal.said
+        );
+    }
 }

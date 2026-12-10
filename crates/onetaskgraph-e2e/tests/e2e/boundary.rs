@@ -2381,12 +2381,12 @@ async fn a_linking_caller_s_missing_or_unreachable_policy_never_approves_a_publi
             .await
             .expect_err("never approved");
         assert_eq!(kind_of(&refused), "boundary-unavailable");
-        // An unanswered repository is treated as private, and refused saying it is unconfirmed.
+        // An unanswered repository is private.
         let refused = engine
             .create_task(&task_on_site(PLAIN, &[OPEN]))
             .await
             .expect_err("unknown is private");
-        assert_eq!(kind_of(&refused), "repository-visibility-unconfirmed");
+        assert_eq!(kind_of(&refused), "private-member");
     }
     assert_site_holds_only_p(&store);
 }

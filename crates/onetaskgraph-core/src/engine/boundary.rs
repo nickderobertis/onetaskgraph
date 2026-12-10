@@ -2791,18 +2791,7 @@ impl Engine {
                 }
                 other => other?,
             };
-            // An item private only because its own repositories' visibility is unconfirmed is
-            // refused for landing here at all, rather than said to be a private member: nothing
-            // says it is private.
-            if classification == Classified::Unconfirmed && filed.is_public() {
-                return Err(EngineError::RepositoryVisibilityUnconfirmed {
-                    item: item.to_owned(),
-                    destination: source.name().to_string(),
-                    declared: self.declared(source.name()),
-                    predates: false,
-                });
-            }
-            if classification == Classified::Private && filed.is_public() {
+            if classification.class() == Classification::Private && filed.is_public() {
                 return Err(EngineError::PrivateMemberOfPublicProject {
                     item: item.to_owned(),
                     project: format!("{}:{}", source.name(), project),
