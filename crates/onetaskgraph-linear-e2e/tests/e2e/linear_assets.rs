@@ -35,6 +35,8 @@ use onetaskgraph_linear::live_artifact::{LeaseLane, Scope, Slot};
 #[derive(Default)]
 struct Upload {
     name: String,
+    /// The `contentType` its `fileUpload` asked for, which its `PUT` must be sent as.
+    content_type: String,
     size: usize,
     bytes: Vec<u8>,
     verified: usize,
@@ -553,19 +555,39 @@ fn serve(
                     id,
                     Upload {
                         name: gql["variables"]["filename"].as_str().unwrap().to_owned(),
+                        content_type: gql["variables"]["contentType"].as_str().unwrap().to_owned(),
                         size: gql["variables"]["size"].as_u64().unwrap() as usize,
                         ..Upload::default()
                     },
                 );
-                assert_eq!(gql["variables"]["contentType"], "image/png");
+                // The content type an upload asks for is the one its name's extension gives it.
+                let name = gql["variables"]["filename"].as_str().unwrap();
+                let expected = match name
+                    .rsplit_once('.')
+                    .map(|(_, extension)| extension.to_ascii_lowercase())
+                    .as_deref()
+                {
+                    Some("png") => "image/png",
+                    Some("jpg" | "jpeg") => "image/jpeg",
+                    Some("gif") => "image/gif",
+                    Some("webp") => "image/webp",
+                    Some("svg") => "image/svg+xml",
+                    other => panic!("an upload of {name} has no accepted extension: {other:?}"),
+                };
+                assert_eq!(gql["variables"]["contentType"], expected, "{name}");
                 json!({"data":{"fileUpload":{"success":true,"uploadFile":{"uploadUrl":format!("{address}/{client}/upload/{id}"),"assetUrl":format!("{address}/{client}/asset/{id}"),"headers":[{"key":"x-upload-signature","value":"signed"}]}}}}).to_string().into_bytes()
             }
             "PUT" => {
                 assert!(head.contains("x-upload-signature: signed"));
-                assert!(head.contains("content-type: image/png"));
                 assert!(head.contains("cache-control: public, max-age=31536000"));
                 assert!(!head.to_ascii_lowercase().contains("authorization:"));
                 let upload = state.uploads.get_mut(&parts[2].parse().unwrap()).unwrap();
+                assert!(
+                    head.contains(&format!("content-type: {}", upload.content_type)),
+                    "the PUT of {} is sent as {}: {head}",
+                    upload.name,
+                    upload.content_type
+                );
                 assert_eq!(bytes.len() - split, upload.size);
                 upload.bytes = bytes[split..].to_vec();
                 Vec::new()
@@ -825,6 +847,95 @@ fn issue_and_document_assets_upload_verify_rewrite_and_reuse() {
         &sizes,
         3,
     );
+}
+
+#[test]
+fn an_svg_asset_is_uploaded_as_svg_xml_and_the_record_references_its_url() {
+    let journey = Journey::new();
+    let inputs = journey.sandbox.subdirectory("svg-inputs");
+    let svg = images::svg(80);
+    let png = images::png(81, 50_000);
+    let svg_path = inputs.join("Diagram.SVG");
+    let png_path = inputs.join("shot.png");
+    std::fs::write(&svg_path, &svg).unwrap();
+    std::fs::write(&png_path, &png).unwrap();
+    let body_path = inputs.join("body.md");
+    std::fs::write(
+        &body_path,
+        "![The flow](./Diagram.SVG)\n![The screen](./shot.png)\n",
+    )
+    .unwrap();
+    for kind in ["task", "document"] {
+        let output = journey
+            .sandbox
+            .command()
+            .args([
+                kind,
+                "create",
+                "notes",
+                "--project",
+                "launch",
+                "--title",
+                &format!("Drawn {kind}"),
+                "--body-file",
+                body_path.to_str().unwrap(),
+                "--asset",
+                svg_path.to_str().unwrap(),
+                "--asset",
+                png_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        let id = stdout(&output).trim().to_owned();
+        let prior = journey.workspace.counts();
+        let report = journey.copy(kind, &id, true);
+        let dest = report["items"][0]["destination"]
+            .as_str()
+            .unwrap()
+            .split_once(':')
+            .unwrap()
+            .1;
+        let raw = journey
+            .workspace
+            .held
+            .long_form(if kind == "task" { "tasks" } else { "documents" }, dest)
+            .unwrap();
+        let state = journey.workspace.state.lock().unwrap();
+        let (number, upload) = state
+            .uploads
+            .iter()
+            .skip(prior.0)
+            .find(|(_, upload)| upload.name == "Diagram.SVG")
+            .unwrap_or_else(|| panic!("{kind}: the SVG's fileUpload was requested"));
+        assert_eq!(upload.content_type, "image/svg+xml", "{kind}");
+        assert_eq!(
+            upload.bytes, svg,
+            "{kind}: the SVG's bytes are put unchanged"
+        );
+        let beside = state
+            .uploads
+            .values()
+            .skip(prior.0)
+            .find(|upload| upload.name == "shot.png")
+            .unwrap();
+        assert_eq!(beside.content_type, "image/png", "{kind}");
+        // The record references the URL the upload returned, in place of `./Diagram.SVG`.
+        assert!(
+            raw.contains(&format!(
+                "![The flow]({}/0/asset/{number})",
+                journey.workspace.endpoint
+            )),
+            "{kind}: {raw}"
+        );
+        assert!(!raw.contains("](./"), "{kind}: {raw}");
+        assert!(raw.contains(&asset_sha256(&svg)), "{kind}: {raw}");
+        drop(state);
+        // A repeat copy of unchanged bytes uploads nothing.
+        let before = journey.workspace.counts();
+        journey.copy(kind, &id, true);
+        assert_eq!(journey.workspace.counts(), before, "{kind}");
+    }
 }
 
 #[test]

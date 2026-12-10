@@ -481,10 +481,14 @@ impl Board {
                             .to_ascii_lowercase()
                             .contains("authorization: bearer test-token")
                     );
+                    // GitHub takes the attachment's media type from both the header and the
+                    // query, and each must be the one its name's extension gives it.
+                    let expected = upload_content_type(&path);
                     assert!(
                         headers
                             .to_ascii_lowercase()
-                            .contains("content-type: image/png")
+                            .contains(&format!("content-type: {expected}")),
+                        "an upload of {path} must be sent as {expected}: {headers}"
                     );
                     let id = state.assets.len() + 1;
                     let key = format!("/user-attachments/assets/{id}");
@@ -737,4 +741,59 @@ impl Drop for Board {
             .unwrap();
         let _ = TcpStream::connect(address);
     }
+}
+
+/// The media type an upload at `path` (`/user-attachments/assets?name=…&content_type=…`) must
+/// be sent as: the one its name's extension gives it, which its `content_type` query parameter
+/// must also name.
+pub(super) fn upload_content_type(path: &str) -> &'static str {
+    let query = path.split_once('?').map_or("", |(_, query)| query);
+    let parameter = |wanted: &str| {
+        query
+            .split('&')
+            .filter_map(|pair| pair.split_once('='))
+            .find(|(name, _)| *name == wanted)
+            .map(|(_, value)| percent_decoded(value))
+            .unwrap_or_else(|| panic!("an upload names its {wanted}: {path}"))
+    };
+    let name = parameter("name");
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    let expected = match extension.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        other => panic!("an upload of {name} has no accepted extension: {other}"),
+    };
+    assert_eq!(parameter("content_type"), expected, "{path}");
+    expected
+}
+
+/// `value` with each `%XX` escape and each `+` of a query string decoded.
+fn percent_decoded(value: &str) -> String {
+    let bytes = value.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'%' if at + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[at + 1..at + 3]).expect("an escape");
+                out.push(u8::from_str_radix(hex, 16).expect("a hex escape"));
+                at += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                at += 1;
+            }
+            byte => {
+                out.push(byte);
+                at += 1;
+            }
+        }
+    }
+    String::from_utf8(out).expect("a UTF-8 parameter")
 }
