@@ -757,18 +757,11 @@ pub(super) fn upload_content_type(path: &str) -> &'static str {
             .unwrap_or_else(|| panic!("an upload names its {wanted}: {path}"))
     };
     let name = parameter("name");
-    let extension = name
-        .rsplit_once('.')
-        .map(|(_, extension)| extension.to_ascii_lowercase())
-        .unwrap_or_default();
-    let expected = match extension.as_str() {
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "gif" => "image/gif",
-        "webp" => "image/webp",
-        "svg" => "image/svg+xml",
-        other => panic!("an upload of {name} has no accepted extension: {other}"),
-    };
+    // The contract's one declaration of which extension gives which type.
+    let expected = onetaskgraph_plugin_api::AssetName::new(name.clone())
+        .unwrap_or_else(|refusal| panic!("an upload names no asset: {refusal}"))
+        .content_type()
+        .as_str();
     assert_eq!(parameter("content_type"), expected, "{path}");
     expected
 }

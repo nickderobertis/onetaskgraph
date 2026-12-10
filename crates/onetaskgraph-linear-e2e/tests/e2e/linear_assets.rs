@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use onetaskgraph_e2e_support::loopback::{self, After};
 use onetaskgraph_e2e_support::{clock::SimulatedClock, images};
-use onetaskgraph_plugin_api::asset_sha256;
+use onetaskgraph_plugin_api::{AssetName, asset_sha256};
 use serde_json::{Value, json};
 
 use crate::common::{Sandbox, stderr, stdout};
@@ -560,20 +560,13 @@ fn serve(
                         ..Upload::default()
                     },
                 );
-                // The content type an upload asks for is the one its name's extension gives it.
+                // The content type an upload asks for is the one its name's extension gives it,
+                // as the contract's one declaration of that says.
                 let name = gql["variables"]["filename"].as_str().unwrap();
-                let expected = match name
-                    .rsplit_once('.')
-                    .map(|(_, extension)| extension.to_ascii_lowercase())
-                    .as_deref()
-                {
-                    Some("png") => "image/png",
-                    Some("jpg" | "jpeg") => "image/jpeg",
-                    Some("gif") => "image/gif",
-                    Some("webp") => "image/webp",
-                    Some("svg") => "image/svg+xml",
-                    other => panic!("an upload of {name} has no accepted extension: {other:?}"),
-                };
+                let expected = AssetName::new(name)
+                    .unwrap_or_else(|refusal| panic!("an upload names no asset: {refusal}"))
+                    .content_type()
+                    .as_str();
                 assert_eq!(gql["variables"]["contentType"], expected, "{name}");
                 json!({"data":{"fileUpload":{"success":true,"uploadFile":{"uploadUrl":format!("{address}/{client}/upload/{id}"),"assetUrl":format!("{address}/{client}/asset/{id}"),"headers":[{"key":"x-upload-signature","value":"signed"}]}}}}).to_string().into_bytes()
             }

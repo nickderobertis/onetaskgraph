@@ -2459,6 +2459,10 @@ fn the_python_peer_reads_the_asset_convention_exactly_as_the_contract_does() {
         "y.gif",
         "z.webp",
         "W.PNG",
+        "d.svg",
+        "D.SVG",
+        ".svg",
+        "a.svgz",
         ".x.png",
         "a/b.png",
         "a\\b.png",
@@ -2480,6 +2484,7 @@ fn the_python_peer_reads_the_asset_convention_exactly_as_the_contract_does() {
         "![newline](./a.png\n)",
         // Only a title may sit between the target and `)`.
         "![t](./a.png \"t\") ![u](./x.jpg 'u' ) ![v](./y.gif (v)) ![e](./z.webp \"a \\\" b\")",
+        "![drawn](./d.svg) ![upper](./D.SVG \"t\") ![none](./.svg) ![zipped](./a.svgz)",
         "![junk](./a.png arbitrary text) ![open](./x.jpg \"unterminated)\n![more](./y.gif \"t\" more)",
         "![nested](./a.png (a(b))) ![tab](./x.jpg\t'open)\n![spaced](./y.gif   )",
         // Only an image outside code is a reference: each of these is text.
