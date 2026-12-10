@@ -610,8 +610,10 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $ProgressPreference = 'SilentlyContinue'
+          # The release asset for the pinned toolchain's own host triple.
+          $hostTriple = ((rustc -vV | Select-String '^host: ').Line -replace '^host: ', '').Trim()
           $archive = Join-Path $env:RUNNER_TEMP 'cargo-binstall.zip'
-          Invoke-WebRequest -Uri "https://github.com/cargo-bins/cargo-binstall/releases/download/v$env:CARGO_BINSTALL_VERSION/cargo-binstall-x86_64-pc-windows-msvc.zip" -OutFile $archive
+          Invoke-WebRequest -Uri "https://github.com/cargo-bins/cargo-binstall/releases/download/v$env:CARGO_BINSTALL_VERSION/cargo-binstall-$hostTriple.zip" -OutFile $archive
           Expand-Archive -Path $archive -DestinationPath (Join-Path $env:USERPROFILE '.cargo\bin') -Force
       - name: Check each provisioned tool runs at its pinned version, with no unzip in reach
         id: provisioned-tools
