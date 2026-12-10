@@ -388,9 +388,9 @@ const FAMILIES = {
   "test-windows": ["v0-rust-test-windows-Windows_NT-x64-"],
   "test-macos": ["v0-rust-test-macos-Darwin-arm64-"],
 };
-// The prune as create-repo's commit afc6829981dc31ad4221fc7cf706916d078ada35 holds it, and the
-// remote cache v12 and figures v15 as commit 6ba469d669edbda120afae3eabb764466f13eed9 first holds
-// them, skipping cancelled attempts and runs on a superseded pull request head.
+// The prune as create-repo's commit afc6829981dc31ad4221fc7cf706916d078ada35 holds it, the figures
+// v15 as commit 6ba469d669edbda120afae3eabb764466f13eed9 first holds them, and the remote cache v13
+// as commit ec52c4a8f54c6fa4fc0e104da8a4b88310827b20 holds it, reading the headroom at a constant cost.
 const COPIES = {
   "scripts/actions-cache-prune.mjs": {
     source: "assets/ci/actions-cache-prune.mjs",
@@ -404,8 +404,8 @@ const COPIES = {
   },
   "scripts/nx-remote-cache.mjs": {
     source: "assets/ci/nx-remote-cache.mjs",
-    version: 12,
-    sha256: "f28fbbbe9980cae5213dfd4166562dfc254c46d358e5cb27b4728049c44581c2",
+    version: 13,
+    sha256: "582a7cc5bdb712cb1606e9339817a31f87bbdd3fceb074b667c3c66c100be8b8",
   },
 };
 const versionsOf = (file) => file.replace(/\.[^.]+$/, ".versions");
@@ -671,11 +671,11 @@ test("each way of losing the copies, the cleanup, the saves or the guards is ref
       },
     ],
     "another version of a copy": [
-      /nx-remote-cache\.mjs is not version 12/,
+      /nx-remote-cache\.mjs is not version 13/,
       (all) => {
         all.copies["scripts/nx-remote-cache.mjs"] = all.copies[
           "scripts/nx-remote-cache.mjs"
-        ].replace("// version: 12", "// version: 7");
+        ].replace("// version: 13", "// version: 7");
       },
     ],
     "a versions file behind": [
@@ -834,9 +834,10 @@ test("each way of losing the copies, the cleanup, the saves or the guards is ref
 });
 
 // GitHub's cache REST boundary over one mutable listing: prefix match on `key`, sorted and paged
-// as the real listing is, and DELETE by id. Everything else is refused, so a request this repository
-// does not expect fails the journey.
-async function cacheServer(entries) {
+// as the real listing is, DELETE by id, and `actions/cache/usage` as the listing's own sum unless a
+// lag is given — GitHub's usage figure trails the listing, so `usage.lag` bytes are added to it.
+// Everything else is refused, so a request this repository does not expect fails the journey.
+async function cacheServer(entries, usage = { lag: 0 }) {
   const seen = { deletes: [], tokens: new Set(), requests: 0 };
   const server = createServer((request, response) => {
     seen.requests++;
@@ -860,6 +861,13 @@ async function cacheServer(entries) {
     if (request.method !== "GET") return send(405, {});
     if (url.pathname.endsWith("/actions/cache/storage-limit"))
       return send(200, { max_cache_size_gb: 10 });
+    if (url.pathname.endsWith("/actions/cache/usage"))
+      return send(200, {
+        full_name: "nickderobertis/onetaskgraph",
+        active_caches_size_in_bytes:
+          entries.reduce((total, entry) => total + entry.size_in_bytes, 0) + usage.lag,
+        active_caches_count: entries.length,
+      });
     if (!url.pathname.endsWith("/actions/caches")) return send(404, { message: "Not Found" });
     const prefix = url.searchParams.get("key") ?? "";
     const field = url.searchParams.get("sort") === "size_in_bytes" ? "size_in_bytes" : "created_at";
@@ -1033,9 +1041,9 @@ test("the registered headroom command reads the recorded listing as budgets.yaml
   }
 });
 
-// What a pull request's `budgets` job meets: its token may read the listing but not the storage
-// limit, and GitHub reorders entries of one size between pages of a listing sorted by size. So
-// this double orders ties afresh on every page of that sort, and keeps created_at stable.
+// What a pull request's `budgets` job meets: its token may read the listing and the usage but not
+// the storage limit, and GitHub reorders entries of one size between pages of a listing sorted by
+// size. So this double orders ties afresh on every page of that sort, and keeps created_at stable.
 async function readOnlyTokenTiedListing(count, size) {
   const entries = Array.from({ length: count }, (_, at) => ({
     id: at + 1,
@@ -1054,19 +1062,28 @@ async function readOnlyTokenTiedListing(count, size) {
     };
     if (url.pathname.endsWith("/actions/cache/storage-limit"))
       return send(403, { message: "Resource not accessible by integration" });
+    if (url.pathname.endsWith("/actions/cache/usage"))
+      return send(200, {
+        active_caches_size_in_bytes: count * size,
+        active_caches_count: count,
+      });
     if (!url.pathname.endsWith("/actions/caches")) return send(404, { message: "Not Found" });
     listingReads.push(url.search);
     const perPage = Number(url.searchParams.get("per_page"));
     const page = Number(url.searchParams.get("page") ?? 1);
     if (![perPage, page].every((value) => Number.isSafeInteger(value) && value > 0))
       return send(422, { message: `malformed paging: ${url.search}` });
+    const matching = entries.filter((entry) =>
+      entry.key.startsWith(url.searchParams.get("key") ?? ""),
+    );
+    const sign = url.searchParams.get("direction") === "asc" ? -1 : 1;
     const ordered =
       url.searchParams.get("sort") === "size_in_bytes"
-        ? [...entries].sort((a, b) => (scatter(a.id, page) < scatter(b.id, page) ? -1 : 1))
-        : [...entries].sort((a, b) => (a.created_at < b.created_at ? 1 : -1));
+        ? [...matching].sort((a, b) => (scatter(a.id, page) < scatter(b.id, page) ? -1 : 1))
+        : [...matching].sort((a, b) => sign * (a.created_at < b.created_at ? 1 : -1));
     const answer = ordered.slice((page - 1) * perPage, page * perPage);
     for (const entry of answer) served.set(entry.id, (served.get(entry.id) ?? 0) + 1);
-    return send(200, { total_count: entries.length, actions_caches: answer });
+    return send(200, { total_count: matching.length, actions_caches: answer });
   });
   await new Promise((done) => server.listen(0, "127.0.0.1", done));
   return {
@@ -1101,14 +1118,109 @@ test("the registered headroom command writes a figure when the limit read is ref
       /allowance: 10737418240 bytes \(GitHub's stated 10 GiB allowance; actions\/cache\/storage-limit answered HTTP 403\)/,
     );
     assert.match(run.output, new RegExp(`counted ${count * size} bytes`));
-    assert.match(run.output, new RegExp(`results: ${count} entries, ${count * size} bytes`));
-    assert.equal(server.served.size, count, "every entry was read");
+    assert.match(run.output, new RegExp(`results: ${count} entries; oldest result age: \\d+s`));
+    // One page of each named family, one of the results and one of the largest: never the whole.
+    const families = budget.command.filter((_, at) => budget.command[at - 1] === "--family");
+    assert.equal(server.listingReads.length, families.length + 2, server.listingReads.join("\n"));
+    assert.ok(server.served.size < count, "the listing was not read whole");
+  } finally {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// Entries shaped as the recorded listing's are — its keys, refs and sizes — renumbered so that
+// any count can be made: no recording holds a listing of thousands.
+function generatedListing({ unrelated, copies }) {
+  const recorded = recordedListing();
+  const named = Object.values(FAMILIES).flat();
+  const others = recorded.filter((entry) => !named.some((family) => entry.key.startsWith(family)));
+  const start = Date.parse("2026-11-01T00:00:00Z");
+  let id = 20_000_000_000;
+  const entry = (shape, key, ref) => {
+    id++;
+    const at = new Date(start + (id - 20_000_000_000) * 1000).toISOString();
+    return { ...shape, id, key, ref, created_at: at, last_accessed_at: at };
+  };
+  const entries = Array.from({ length: unrelated }, (_, at) => {
+    const shape = others[at % others.length];
+    return entry(shape, `${shape.key}-${at.toString(16).padStart(8, "0")}`, shape.ref);
+  });
+  for (const family of named) {
+    const shape = recorded.find((recordedEntry) => recordedEntry.key.startsWith(family));
+    for (let copy = 0; copy < (copies[family] ?? 2); copy++)
+      entries.push(entry(shape, `${family}2c443741-${copy.toString(16).padStart(8, "0")}`, "refs/heads/main"));
+  }
+  return entries;
+}
+
+test("the registered headroom command makes the same reads over 250 entries, over 6,000, and over a family of 500", async () => {
+  const budget = parse(read("budgets.yaml")).budgets.find(
+    (entry) => entry.id === "onetaskgraph-cache-headroom",
+  );
+  const families = budget.command.filter((_, at) => budget.command[at - 1] === "--family");
+  assert.deepEqual(families.toSorted(), Object.values(FAMILIES).flat().toSorted());
+  const named = families.length * 2;
+  const listings = [
+    ["250 entries", generatedListing({ unrelated: 250 - named, copies: {} })],
+    ["6,000 unrelated entries", generatedListing({ unrelated: 6_000, copies: {} })],
+    [
+      "6,000 unrelated entries and a family of 500",
+      generatedListing({ unrelated: 6_000, copies: { [families[0]]: 500 } }),
+    ],
+  ];
+  assert.equal(listings[0][1].length, 250);
+  const dir = mkdtempSync(join(tmpdir(), "cache-headroom-"));
+  const result = join(dir, "result.json");
+  const reads = [];
+  try {
+    for (const [name, entries] of listings) {
+      const server = await cacheServer(entries);
+      try {
+        const run = await runCommand(budget.command, server.url, { ONEBUDGETSPEC_RESULT: result });
+        assert.equal(run.status, 0, `${name}: ${run.output}`);
+        reads.push([name, server.seen.requests]);
+      } finally {
+        server.close();
+      }
+    }
+    assert.equal(JSON.parse(readFileSync(result, "utf8")).value, 0, "a family of 500 reads 0");
+    // The limit, the usage, one page per named family, the results and the largest.
     assert.deepEqual(
-      [...server.served].filter(([, reads]) => reads !== 1),
-      [],
-      "no entry was read more than once",
+      reads.map(([, count]) => count),
+      [4 + families.length, 4 + families.length, 4 + families.length],
+      JSON.stringify(reads),
     );
-    assert.equal(server.listingReads.length, 3, server.listingReads.join("\n"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the registered headroom command takes the named families' older copies off GitHub's usage figure", async () => {
+  const budget = parse(read("budgets.yaml")).budgets.find(
+    (entry) => entry.id === "onetaskgraph-cache-headroom",
+  );
+  const families = budget.command.filter((_, at) => budget.command[at - 1] === "--family");
+  const entries = generatedListing({ unrelated: 200, copies: {} });
+  // The usage lags the listing by what was measured during deletions on 2026-12-09.
+  const lag = 506_000_000;
+  const server = await cacheServer(entries, { lag });
+  const dir = mkdtempSync(join(tmpdir(), "cache-headroom-"));
+  const result = join(dir, "result.json");
+  try {
+    const run = await runCommand(budget.command, server.url, { ONEBUDGETSPEC_RESULT: result });
+    assert.equal(run.status, 0, run.output);
+    const usage = entries.reduce((total, entry) => total + entry.size_in_bytes, 0) + lag;
+    const older = families
+      .map((family) =>
+        inFamily(entries, family).sort((a, b) => (a.created_at < b.created_at ? -1 : 1))[0],
+      )
+      .reduce((total, entry) => total + entry.size_in_bytes, 0);
+    assert.ok(older > 0, "each family holds an older copy with bytes");
+    const expected = Math.round(((10 * 1024 ** 3 - (usage - older)) / 1e9) * 1000) / 1000;
+    assert.equal(JSON.parse(readFileSync(result, "utf8")).value, expected, run.output);
+    assert.match(run.output, new RegExp(`counted ${usage - older} bytes`));
+    assert.match(run.output, new RegExp(`usage: ${usage} bytes in ${entries.length} entries`));
   } finally {
     server.close();
     rmSync(dir, { recursive: true, force: true });
