@@ -3,7 +3,7 @@ title: 'fix(deps): adopt the onefollowup that posts evidence comments on a ticke
 status: todo
 project: cross-host-evidence-2026-12-09
 depends_on:
-- id: feat-publish-post-evidence-comments-on-a-ticket-whichever-host-owns-it-keeping-every-other-write-the-owner-s
+- id: feat-publish-evidence-any-host
   kind: blocks
   item: task
 metadata:

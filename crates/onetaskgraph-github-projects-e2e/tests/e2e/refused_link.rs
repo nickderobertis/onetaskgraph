@@ -37,18 +37,20 @@ const BOARD_REPOSITORY: &str = "nickderobertis/ai-orchestrator";
 
 /// The failing plan's three tasks, in the order the folder lists them.
 const FAILING_TASKS: [&str; 3] = [
-    "feat-publish-post-evidence-comments-on-a-ticket-whichever-host-owns-it-keeping-every-other-write-the-owner-s",
-    "fix-deps-adopt-the-onefollowup-that-posts-evidence-comments-on-a-ticket-whichever-host-owns-it",
-    "send-the-skills-batch-s-held-evidence-comments-to-the-four-tickets-other-hosts-own-and-confirm-each-landed-once",
+    "feat-publish-evidence-any-host",
+    "fix-deps-adopt-onefollowup",
+    "send-held-evidence-comments",
 ];
 
 /// This plan's two tasks, in the order the folder lists them: the fix, then its adoption.
 const THIS_PLAN_TASKS: [&str; 2] = [
-    "fix-copy-write-each-dependency-link-of-a-board-copy-once-and-name-what-a-refused-copy-attempted",
-    "fix-deps-adopt-the-onetaskgraph-whose-board-copies-keep-every-dependency-link",
+    "fix-copy-write-each-link-once",
+    "fix-deps-adopt-onetaskgraph",
 ];
 
-/// The fixture records, as `ai-orchestrator/.plans` held them when the copy failed.
+/// The fixture records, as `ai-orchestrator/.plans` held them when the copy failed — but for each
+/// task's file stem, its id, shortened from the title slug so every path stays inside what git on
+/// the Windows runner can check out in a scratch clone.
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/refused-link")
 }

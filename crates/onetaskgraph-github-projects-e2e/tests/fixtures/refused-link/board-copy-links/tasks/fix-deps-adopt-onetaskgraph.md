@@ -1,60 +1,30 @@
 ---
-title: Send the skills batch's held evidence comments to the four tickets other hosts own and confirm each landed once
+title: 'fix(deps): adopt the onetaskgraph whose board copies keep every dependency link'
 status: todo
-project: cross-host-evidence-2026-12-09
+project: board-copy-links-2026-12-09
 depends_on:
-- id: fix-deps-adopt-the-onefollowup-that-posts-evidence-comments-on-a-ticket-whichever-host-owns-it
+- id: fix-copy-write-each-link-once
   kind: blocks
   item: task
 metadata:
-  onepipeline.id: rerun-held-evidence
+  onepipeline.adoption: published
+  onepipeline.execution_checkout: ai-orchestrator-isolated
+  onepipeline.id: adopt-onetaskgraph
   onepipeline.persona: engineer
-  onetaskgraph.attestations:
-    plan-review:
-      kind: plan-review
-      by: review-plan
-      at: 2026-12-09T15:41:20Z
-      content_digest: sha256:c226a9890e077e250f97506ec49603b6a2d6d42583ed9e089f4c82478f48245f
-      bar: 01c6950f9c0d3b9ef2cfc7dcbd983673082ccb369833857933e3f47ed3f0ac73
-      excludes:
-      - onepipeline.amendment
-      - onepipeline.branch
-      - onepipeline.change_url
-      - onepipeline.context
-      - onepipeline.dispatch
-      - onepipeline.driver
-      - onepipeline.inputs
-      - onepipeline.landing
-      - onepipeline.landing_commit
-      - onepipeline.landing_evidence
-      - onepipeline.node
-      - onepipeline.parked
-      - onepipeline.projected_status
-      - onepipeline.publishing
-      - onepipeline.resume
-      - onepipeline.rework
-      - onepipeline.settlement
-      - onepipeline.supersedes
-      - onepipeline.withdrawal
-  onetaskgraph.template:
-    template: onepipeline:plan-task
-    digest: sha256:119782ff44e9a79c42a35186daf2408338a6f0ad90b94ec6dd6774c6dc1c266b
-    body_digest: sha256:017c4d7e0f5810b99b4d98d0d5576eb88730e6ae7845e84603731c35f636bb5b
-    answers_digest: sha256:3a73dd7f3a8b80e4de7d6e8fb7b3cfadb12578d69d6bb0a90d5c38424d9918dc
+  "onetaskgraph.template": {"template":"onepipeline:plan-task","digest":"sha256:119782ff44e9a79c42a35186daf2408338a6f0ad90b94ec6dd6774c6dc1c266b","body_digest":"sha256:4970babc17f4b0da2807fdac5d74dbdac9d0c2055c10e5f43e9af2069df77f9b","answers_digest":"sha256:0f2834ab7c11f32eeb8955e158d4feee963d2702c789a400696f41ff67ba9431"}
   orchestrator.budgets: []
-  orchestrator.unit: Held follow-up evidence
+  orchestrator.unit: ai-orchestrator onetaskgraph pin
+repositories:
+- github.com/nickderobertis/ai-orchestrator
 ---
 ## What
 
-Send the evidence comments the follow-up batch `Plan-nodes-name-the-skills-their-worker-must-use-and-their-judge-checks` (this host, `shulgin`) held as reassigned away, using the onefollowup release `adopt-onefollowup` landed, and confirm each one now sits on its ticket exactly once.
+Adopt the onetaskgraph release that carries `fix-refused-link`'s change. Move `config/onetaskgraph.version` to the released version the harness names when this node's hold on that release lifts, and move the `onetaskgraph-sdk` requirement in `pyproject.toml` and its entries in `uv.lock` with it. Earlier onetaskgraph adoptions did the same (commits e8f5b884 and a7d364da are the most recent).
 
-The batch's store is this checkout's gitignored `.onefollowup/`. Its publish record is still open (`.onefollowup/state/Plan-nodes-name-the-skills-their-worker-must-use-and-their-judge-checks.json`), and `.onefollowup/feedback/pending.json` holds seven entries for it, every one withheld `reassigned-away`:
-- evidence comments on `followups:I_kwDOTXCWqs8AAAABYI7zyw`, `followups:I_kwDOS0pFSM8AAAABSTpQmg`, `followups:I_kwDOS0pFSM8AAAABjB_zvQ` and `followups:I_kwDOTx3Fc88AAAABeokguQ` — the tickets oneharness #1342 (owned by `lima-hp`), oneharness #1679, ai-orchestrator #1970 (Cancelled) and onepipeline-ui #761 (Done), the last three owned by `U-17UN402ICR95C`; map each item to its issue with `onetaskgraph task show`;
-- priority (re-estimate) writes on three of the same items, which stay the owning host's and must stay withheld.
+`tests/test_linked_libraries.py` holds every pin to the onetaskgraph release the adopted engine links, or to a declared divergence. This node moves only the onetaskgraph pin, not `config/onepipeline.version`, because the board copy is this host's own CLI. So where the engine still links an earlier onetaskgraph, declare the pin's divergence in `tests/linked_divergences.py`: both versions, and that this host's `project copy` must run the release that writes each dependency link once. Also reconcile the onefollowup entry there with the new pin. Update any host test or doc that pins onetaskgraph's request shapes or a copy's refusal text to what the adopted release sends, for example `tests/test_github_board_schema.py`, `tests/github_board.py`, `tests/e2e/fake_gh.py` and the `tests/e2e/planning` journeys, wherever their own runs against the new release say so.
 
-Steps, as guidance: make sure this checkout's installed `onefollowup` is the release `config/onefollowup.version` names (provision it with `just bootstrap` if `.venv` still holds the older one); run `onefollowup publish --batch Plan-nodes-name-the-skills-their-worker-must-use-and-their-judge-checks` from this checkout's root, the same command, store and environment the publish step of `templates/follow-ups.md.j2` runs under the `just follow-ups` recipe; read each of the four issues' comments; then run the same publish a second time and read them again, to show a rerun posts nothing new.
+It copies no plan and touches no plan store: the manager copies `authoring:cross-host-evidence-2026-12-09` after this lands. Ignore any stale local checkout state or unrelated work of this repository; the work is only what is stated here.
 
-Do not run `onefollowup settle`, `just follow-ups` or any `comments` verb for this batch: settle runs the batch's `batch_settled` hook, which raises a review item, and the comment pass is the owning hosts' work. Do not change any ticket's status, priority, Host field or body, and do not reopen the closed ones.
 
 ## The user's words
 
@@ -64,39 +34,51 @@ understood, and it never binds. The rest of this document restates the user's wo
 manager's guidance; that guidance is a strong default that yields wherever it conflicts with
 the user's words. Raise such a conflict to the manager, and never settle it silently.
 
-*Context, paraphrased by the manager: The manager had reported that the skills run's follow-up batch matched four existing tickets that another host owns, and wrote nothing to them.*
+*Context, paraphrased by the manager: The manager had reported that copying a reviewed plan onto the plans board fails on every attempt, because GitHub refuses one dependency link as "already been taken" and the copy then deletes the issues it created.*
 
-> wait for matched tickets another host owns, we should be posting evidence comments still is that not how we're configured?
+> is there any in flight fix for the problem we're facing or would pulling main help?
 
-*Context, paraphrased by the manager: The manager had explained that this host's configuration does not cause this. Since 0.18, onefollowup holds every write to a ticket, evidence comments included, to the board's Host field, so only the owning host writes, and it has no setting for anything else. The manager offered three choices. The first, recommended, changes onefollowup so evidence comments reach any host's ticket while every other write stays owner-only. The second hands these four tickets to this host. The third leaves things as they are. The user chose the first.*
+*Context, paraphrased by the manager: The manager had found no in-flight fix (onetaskgraph main and the pending 0.18.4 release carry nothing for it, and pulling ai-orchestrator main changes no onetaskgraph pin), and had recommended planning an onetaskgraph fix for the refused link, adopting it here, then copying the blocked plan.*
 
-> i want you to plan to fix this, different hosts should be able to add evidence comments. and once it's fixed, then rerun on these to ensure it works
+> plan a fix for the refused link
 
 ## Why
 
-The fix is only proven when the evidence it exists to deliver actually reaches the tickets its owners read. These four comments are real evidence from a real run — two of them showing that problems on closed tickets recurred — and they have been withheld since that run. Sending them, once each, both delivers that evidence and shows on the live board that a host can now add evidence to another host's ticket without double-posting or taking over any other write.
+The fix helps only once this host runs it. Every plan this host copies onto the plans board for approval goes through the onetaskgraph CLI this pin installs. Until the pin moves, every reviewed plan with a dependency link stays blocked from approval, the cross-host evidence plan among them.
+
 
 ## Goals
 
-- The four evidence comments batch Plan-nodes-name-the-skills-their-worker-must-use-and-their-judge-checks withheld as reassigned away are on oneharness #1342, oneharness #1679, ai-orchestrator #1970 and onepipeline-ui #761, one each.
-- The batch's priority writes to those tickets stay withheld, and nothing else on them changes.
+- This host installs the onetaskgraph release whose board copy writes each dependency link once, through config/onetaskgraph.version.
 
 ## Acceptance criteria
 
-- The report quotes the installed `onefollowup --version` in this checkout naming the release `config/onefollowup.version` names, and the first publish's output or receipts showing each of the four held evidence comments receipted written, with its comment URL.
-- Each of oneharness #1342, oneharness #1679, ai-orchestrator #1970 and onepipeline-ui #761 holds exactly one comment carrying the follow-up-comment marker of batch `Plan-nodes-name-the-skills-their-worker-must-use-and-their-judge-checks`, shown by the issues' comment listings quoted in the report after the second publish, which receipts no new comment write.
-- `.onefollowup/feedback/pending.json` no longer holds the four comment entries of batch `Plan-nodes-name-the-skills-their-worker-must-use-and-their-judge-checks`, and still holds its priority entries withheld `reassigned-away`, quoted in the report; the four tickets' status, Host field, priority and body are as they were before the publish, as their reads before and after show.
-- The checkout's `git status` is clean and on its base branch at the end, quoted in the report.
+### Judge-verified
+
+- `config/onetaskgraph.version`, the `onetaskgraph-sdk` requirement in `pyproject.toml` and its `uv.lock` entries all name the onetaskgraph release carrying `fix-refused-link`. The report quotes `onetaskgraph --version`, as installed in this node's worktree after provisioning, naming that release.
+
+### Merge-path-verified
+
+- Every pin is held to the onetaskgraph release the adopted engine links or to a declared divergence naming both versions, with the onetaskgraph pin at the adopted release.
+  Check: `tests/test_linked_libraries.py`, run on the merge path by `pre-push`.
+- Every planning e2e journey of this repository, including the plan copy journeys, passes against the adopted onetaskgraph CLI.
+  Check: `the tests/e2e/planning journeys`, run on the merge path by `pre-push`.
+
+## Spike evidence
+
+This task builds on these spikes. Start from each report's measurements and from the
+harness on each branch rather than measuring again. A report is the document of this plan's
+own project with that id or, on a copy of the plan, the one whose `onetaskgraph.origin`
+names it:
+
+- `spike-refused-link`: report `board-copy-links-2026-12-09-spike-refused-link-report`, a document of this plan's own project; branch `nick/board-copy-links-2026-12-09/spike-refused-link`
 
 ## Additional info
 
-**This dispatch works in a checkout it does not own, so it commits nothing.** It is a direct node, dispatched into the checkout the run was launched from — the shared canonical checkout of this repository — rather than a worktree of its own. It writes only to gitignored paths (`.onefollowup/` and `.venv/`), commits nothing, cuts no branch, and leaves the checkout on its base. It is therefore exempt from the shared completion clause's "every change this dispatch made committed": a clean `git status` is its correct outcome, and committing would be the failure rather than the proof.
+**Adoption.** This node waits for onetaskgraph's published `pypi:onetaskgraph-cli` release carrying `fix-refused-link`. This repository's identity is `published`, and that wheel is what this host installs. The harness renders the released version into this task when the hold lifts; use that version.
 
-**Quota.** GitHub's REST quota is shared across hosts and CI. The two publishes go through onefollowup's governor; read the four issues' comments with one call per issue (or one batched read), and do not poll.
+**This repository never fills an upstream gap.** If the released onetaskgraph still refuses a link, or changes `project copy`'s flags or `--json` output that `just copy-plan` reads, stop and surface it to the manager through `ORCHESTRATOR_ASK_MANAGER` rather than working around it here.
 
-**If the comments do not land** — receipted anything but written, or a publish exits non-zero — do not work around it by posting them by hand or editing `pending.json`: quote the receipt and ask the manager through `ORCHESTRATOR_ASK_MANAGER`, since the fix belongs in onefollowup.
-
-**Report also** whether the batch's publish record is settled after the reruns, and if not, which writes keep it open (the three held priority writes are expected to), so the manager can decide what that batch still needs.
 
 ## Additional info
 
@@ -529,3 +511,41 @@ against committing it: its runtime, the code it adds, its maintenance and its fl
 and the costlier it is, the further the choice leans to one-off proof. A schema migration
 that replays on every fresh database is durable; a one-time data backfill is not.
 
+
+<!-- onetaskgraph:template-answers
+acceptance_criteria:
+- '`config/onetaskgraph.version`, the `onetaskgraph-sdk` requirement in `pyproject.toml` and its `uv.lock` entries all name the onetaskgraph release carrying `fix-refused-link`. The report quotes `onetaskgraph --version`, as installed in this node''s worktree after provisioning, naming that release.'
+- verifier: merge-path
+  criterion: Every pin is held to the onetaskgraph release the adopted engine links or to a declared divergence naming both versions, with the onetaskgraph pin at the adopted release.
+  check: tests/test_linked_libraries.py
+  merge_path: pre-push
+- verifier: merge-path
+  criterion: Every planning e2e journey of this repository, including the plan copy journeys, passes against the adopted onetaskgraph CLI.
+  check: the tests/e2e/planning journeys
+  merge_path: pre-push
+additional_info: |
+  **Adoption.** This node waits for onetaskgraph's published `pypi:onetaskgraph-cli` release carrying `fix-refused-link`. This repository's identity is `published`, and that wheel is what this host installs. The harness renders the released version into this task when the hold lifts; use that version.
+
+  **This repository never fills an upstream gap.** If the released onetaskgraph still refuses a link, or changes `project copy`'s flags or `--json` output that `just copy-plan` reads, stop and surface it to the manager through `ORCHESTRATOR_ASK_MANAGER` rather than working around it here.
+boundary: {}
+budgets: []
+goals:
+- This host installs the onetaskgraph release whose board copy writes each dependency link once, through config/onetaskgraph.version.
+spikes:
+- spike: spike-refused-link
+  report: board-copy-links-2026-12-09-spike-refused-link-report
+  branch: nick/board-copy-links-2026-12-09/spike-refused-link
+user_words:
+- context: The manager had reported that copying a reviewed plan onto the plans board fails on every attempt, because GitHub refuses one dependency link as "already been taken" and the copy then deletes the issues it created.
+  quote: is there any in flight fix for the problem we're facing or would pulling main help?
+- context: The manager had found no in-flight fix (onetaskgraph main and the pending 0.18.4 release carry nothing for it, and pulling ai-orchestrator main changes no onetaskgraph pin), and had recommended planning an onetaskgraph fix for the refused link, adopting it here, then copying the blocked plan.
+  quote: plan a fix for the refused link
+what: |
+  Adopt the onetaskgraph release that carries `fix-refused-link`'s change. Move `config/onetaskgraph.version` to the released version the harness names when this node's hold on that release lifts, and move the `onetaskgraph-sdk` requirement in `pyproject.toml` and its entries in `uv.lock` with it. Earlier onetaskgraph adoptions did the same (commits e8f5b884 and a7d364da are the most recent).
+
+  `tests/test_linked_libraries.py` holds every pin to the onetaskgraph release the adopted engine links, or to a declared divergence. This node moves only the onetaskgraph pin, not `config/onepipeline.version`, because the board copy is this host's own CLI. So where the engine still links an earlier onetaskgraph, declare the pin's divergence in `tests/linked_divergences.py`: both versions, and that this host's `project copy` must run the release that writes each dependency link once. Also reconcile the onefollowup entry there with the new pin. Update any host test or doc that pins onetaskgraph's request shapes or a copy's refusal text to what the adopted release sends, for example `tests/test_github_board_schema.py`, `tests/github_board.py`, `tests/e2e/fake_gh.py` and the `tests/e2e/planning` journeys, wherever their own runs against the new release say so.
+
+  It copies no plan and touches no plan store: the manager copies `authoring:cross-host-evidence-2026-12-09` after this lands. Ignore any stale local checkout state or unrelated work of this repository; the work is only what is stated here.
+why: |
+  The fix helps only once this host runs it. Every plan this host copies onto the plans board for approval goes through the onetaskgraph CLI this pin installs. Until the pin moves, every reviewed plan with a dependency link stays blocked from approval, the cross-host evidence plan among them.
+-->
