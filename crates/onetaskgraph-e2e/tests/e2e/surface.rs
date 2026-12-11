@@ -335,7 +335,10 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 78);
+    assert_eq!(bundle["version"], 79);
+    // Version 79: a `github-projects` source's `web_origin`, the web host its issue links use.
+    let github = &bundle["plugin_config"]["github-projects"];
+    assert!(github["properties"]["web_origin"].is_object(), "{github:#}");
     // Version 78: an asset's content type admits `image/svg+xml`, for a `.svg` name.
     let svg_admitted = bundle["roots"]["Asset"]["$defs"]["AssetContentType"]["oneOf"]
         .as_array()
