@@ -400,7 +400,6 @@ fn screened_on_web_origin(origin: &str) {
 fn without_web_origin_a_distinct_web_host_is_not_recognised_and_other_hosts_are_as_before() {
     let setup = Setup::new();
 
-    // github.com, as before.
     let (_, canonical) = setup.an_issue();
     setup.draft(
         "canonical",
@@ -434,7 +433,6 @@ fn without_web_origin_a_distinct_web_host_is_not_recognised_and_other_hosts_are_
         "an issue URL on an unconfigured web host is not recognised and is kept: {content}"
     );
 
-    // The endpoint's own host, as before.
     setup.board.use_enterprise_issue_urls("https://127.0.0.1");
     let (_, endpoint) = setup.an_issue_at("https://127.0.0.1/");
     setup.draft(
