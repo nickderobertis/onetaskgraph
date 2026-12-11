@@ -330,7 +330,7 @@ fn an_issue_url_on_the_boards_enterprise_host_is_read_by_reference_and_removed()
     let setup = Setup::new();
     // The loopback board's endpoint is on this host, as a GitHub Enterprise server's API is on
     // the host its issue URLs name.
-    setup.board.use_enterprise_issue_urls("127.0.0.1");
+    setup.board.use_enterprise_issue_urls("https://127.0.0.1");
     let (_, url) = setup.an_issue_at("https://127.0.0.1/");
     setup.draft(
         "linked",
@@ -358,9 +358,20 @@ const WEB_HOST: &str = "localhost:8443";
 
 #[test]
 fn an_issue_url_on_the_configured_web_origin_is_read_by_reference_and_removed() {
-    let setup = Setup::with_web_origin(&format!("https://{WEB_HOST}"));
-    setup.board.use_enterprise_issue_urls(WEB_HOST);
-    let (_, url) = setup.an_issue_at(&format!("https://{WEB_HOST}/"));
+    screened_on_web_origin(&format!("https://{WEB_HOST}"));
+}
+
+#[test]
+fn an_issue_url_on_a_plain_http_loopback_web_origin_is_read_by_reference_and_removed() {
+    screened_on_web_origin(&format!("http://{WEB_HOST}"));
+}
+
+/// With `origin` as the board's `web_origin` and its issue pages served there, a public copy
+/// reads the issue its link names by reference, removes that link, and keeps one on another host.
+fn screened_on_web_origin(origin: &str) {
+    let setup = Setup::with_web_origin(origin);
+    setup.board.use_enterprise_issue_urls(origin);
+    let (_, url) = setup.an_issue_at(&format!("{origin}/"));
     setup.draft(
         "linked",
         "title: Linked",
@@ -404,7 +415,9 @@ fn without_web_origin_a_distinct_web_host_is_not_recognised_and_other_hosts_are_
     );
 
     // The distinct web host, unconfigured: not one of the board's addresses, so never asked.
-    setup.board.use_enterprise_issue_urls(WEB_HOST);
+    setup
+        .board
+        .use_enterprise_issue_urls(&format!("https://{WEB_HOST}"));
     let (_, web) = setup.an_issue_at(&format!("https://{WEB_HOST}/"));
     setup.draft(
         "web",
@@ -422,7 +435,7 @@ fn without_web_origin_a_distinct_web_host_is_not_recognised_and_other_hosts_are_
     );
 
     // The endpoint's own host, as before.
-    setup.board.use_enterprise_issue_urls("127.0.0.1");
+    setup.board.use_enterprise_issue_urls("https://127.0.0.1");
     let (_, endpoint) = setup.an_issue_at("https://127.0.0.1/");
     setup.draft(
         "endpoint",
