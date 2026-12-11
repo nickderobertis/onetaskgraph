@@ -293,7 +293,7 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 78
+    assert emitted_bundle["version"] == 79
     # Version 78: an asset named `.svg` is stored and served as `image/svg+xml`.
     assert "image/svg+xml" in json.dumps(emitted_bundle["roots"]["AssetContentType"])
     # Version 77: a Linear source states what a write needing a new project does.
