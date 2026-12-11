@@ -2824,6 +2824,38 @@ sources:
 ```
 <!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
 
+### Where a GitHub Projects source's issue pages are served
+
+<!-- llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] Held by the web-origin
+     journeys in `crates/onetaskgraph-github-projects-e2e/tests/e2e/public_copy_screen.rs` and
+     `web_origin_is_in_the_strict_schema_and_build_refuses_anything_but_a_secure_origin` in
+     `crates/onetaskgraph-github-projects/tests/plugin.rs`. -->
+A public copy screens a link to a private board's issue by recognising it as one of the board's
+addresses: `https://github.com/<owner>/<repo>/issues/<n>`, the same on `www.github.com`, or on the
+host of the source's `endpoint`. A GitHub Enterprise installation that serves its issue pages on a
+host other than its API's names that host as the source's `web_origin`, so an issue link there is
+recognised too, read by its repository and number — never by listing the board — and removed from
+a public copy when the issue is private:
+
+```yaml
+sources:
+  board:
+    plugin: github-projects
+    config:
+      owner: example-org
+      project_number: 7
+      endpoint: https://ghe-api.example.com/graphql
+      web_origin: https://ghe.example.com
+```
+
+`web_origin` is an origin alone — `https://<host>`, with a port if it has one, and no path,
+query, fragment or credentials — and must use HTTPS; plain HTTP is accepted only for a loopback
+host. Anything else is refused when the configuration loads, naming `web_origin`. Absent, the
+default, only `github.com`, `www.github.com` and the endpoint's host are recognised, exactly as
+before. It changes nothing else: the local cache still names the board by its endpoint, owner and
+number.
+<!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
+
 ### What a GitHub Projects source's sub-issues mean
 
 <!-- llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] Held by the `relations`

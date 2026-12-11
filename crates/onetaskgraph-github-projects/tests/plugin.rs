@@ -9525,6 +9525,56 @@ fn the_config_schema_is_strict_and_build_validates_every_input() {
     assert!(!message.contains("test-token"), "{message}");
 }
 
+#[test]
+fn web_origin_is_in_the_strict_schema_and_build_refuses_anything_but_a_secure_origin() {
+    let schema = serde_json::to_value(Plugin.config_schema()).unwrap();
+    assert_eq!(schema["additionalProperties"], json!(false));
+    let field = &schema["properties"]["web_origin"];
+    assert!(field.is_object(), "web_origin is in the schema: {schema}");
+    assert!(
+        field["description"]
+            .as_str()
+            .is_some_and(|description| description.contains("issue")),
+        "web_origin is documented in the schema: {field}"
+    );
+    assert!(
+        !schema["required"]
+            .as_array()
+            .is_some_and(|required| required.contains(&json!("web_origin"))),
+        "web_origin is optional: {schema}"
+    );
+
+    let with = |origin: &str| json!({"owner":"octo","project_number":7,"web_origin":origin});
+    for accepted in [
+        "https://ghe-web.example.com",
+        "https://ghe-web.example.com/",
+        "https://ghe-web.example.com:8443",
+        "http://localhost:8080",
+        "http://127.0.0.1:8080",
+    ] {
+        assert!(
+            Plugin
+                .build(&SourceName::new("work").unwrap(), &with(accepted), &Secrets)
+                .is_ok(),
+            "{accepted} is a valid web origin"
+        );
+    }
+    for refused in [
+        "http://ghe-web.example.com",
+        "https://ghe-web.example.com/issues",
+        "https://ghe-web.example.com/?q=1",
+        "https://ghe-web.example.com/#top",
+        "https://user:secret@ghe-web.example.com",
+        "not a url",
+    ] {
+        let message = build_refusal(with(refused));
+        assert!(
+            message.contains("web_origin"),
+            "refusing {refused} names the field: {message}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn transport_http_json_and_graphql_failures_each_reach_the_caller_intact() {
     let cases: Vec<(String, &str)> = vec![

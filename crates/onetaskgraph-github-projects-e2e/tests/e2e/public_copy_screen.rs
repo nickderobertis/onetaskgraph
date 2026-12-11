@@ -27,13 +27,24 @@ struct Setup {
 
 impl Setup {
     fn new() -> Self {
-        Self::configured(json!({}))
+        Self::configured_with(json!({}), json!({}))
     }
 
-    /// [`Setup::new`], with `extra` set on the board source beside its plugin and configuration.
-    fn configured(extra: Value) -> Self {
+    /// [`Setup::new`], with the board's configuration naming `origin` as its `web_origin`.
+    fn with_web_origin(origin: &str) -> Self {
+        Self::configured_with(json!({"web_origin": origin}), json!({}))
+    }
+
+    /// [`Setup::new`], with `settings` set in the board's own configuration and `extra` on the
+    /// board source beside its plugin and configuration.
+    fn configured_with(settings: Value, extra: Value) -> Self {
         let sandbox = Sandbox::new();
-        let (config, board) = github_projects_with_board(&sandbox);
+        let (mut config, board) = github_projects_with_board(&sandbox);
+        if let Value::Object(settings) = settings {
+            for (key, value) in settings {
+                config[key] = value;
+            }
+        }
         board.use_canonical_issue_urls();
         let drafts = sandbox.subdirectory("drafts");
         let public = sandbox.subdirectory("public");
@@ -338,5 +349,90 @@ fn an_issue_url_on_the_boards_enterprise_host_is_read_by_reference_and_removed()
     assert!(
         content.contains("[the elsewhere issue](https://ghe.example.com/acme/work/issues/1)"),
         "an issue URL on another host is not the board's and is kept: {content}"
+    );
+}
+
+/// A web host of this installation's own, distinct from the loopback endpoint's `127.0.0.1`, as a
+/// GitHub Enterprise installation serving its issue pages apart from its API is.
+const WEB_HOST: &str = "localhost:8443";
+
+#[test]
+fn an_issue_url_on_the_configured_web_origin_is_read_by_reference_and_removed() {
+    let setup = Setup::with_web_origin(&format!("https://{WEB_HOST}"));
+    setup.board.use_enterprise_issue_urls(WEB_HOST);
+    let (_, url) = setup.an_issue_at(&format!("https://{WEB_HOST}/"));
+    setup.draft(
+        "linked",
+        "title: Linked",
+        &format!(
+            "Follows [the private issue]({url}) and [the elsewhere issue]\
+             (https://ghe.example.com/acme/work/issues/1)."
+        ),
+    );
+    let (content, served) = setup.copied("linked");
+    only_lookups(&served, "an issue URL on the web origin");
+    assert!(
+        served.contains(&graphql::ISSUES_BY_REFERENCE.to_owned()),
+        "the web origin's issue is read by reference: {served:?}"
+    );
+    assert!(
+        !content.contains(&url) && content.contains("Follows the private issue and"),
+        "the issue on the configured web origin is removed, its label kept: {content}"
+    );
+    assert!(
+        content.contains("[the elsewhere issue](https://ghe.example.com/acme/work/issues/1)"),
+        "an issue URL on another host is not the board's and is kept: {content}"
+    );
+}
+
+#[test]
+fn without_web_origin_a_distinct_web_host_is_not_recognised_and_other_hosts_are_as_before() {
+    let setup = Setup::new();
+
+    // github.com, as before.
+    let (_, canonical) = setup.an_issue();
+    setup.draft(
+        "canonical",
+        "title: Canonical",
+        &format!("Follows [the private issue]({canonical}) closely."),
+    );
+    let (content, served) = setup.copied("canonical");
+    only_lookups(&served, "a github.com issue URL");
+    assert!(
+        !content.contains(&canonical) && content.contains("Follows the private issue closely."),
+        "a github.com issue URL is still removed: {content}"
+    );
+
+    // The distinct web host, unconfigured: not one of the board's addresses, so never asked.
+    setup.board.use_enterprise_issue_urls(WEB_HOST);
+    let (_, web) = setup.an_issue_at(&format!("https://{WEB_HOST}/"));
+    setup.draft(
+        "web",
+        "title: Web",
+        &format!("Follows [the private issue]({web}) closely."),
+    );
+    let (content, served) = setup.copied("web");
+    assert!(
+        served.is_empty(),
+        "an issue URL on an unconfigured web host sends the board nothing: {served:?}"
+    );
+    assert!(
+        content.contains(&format!("[the private issue]({web})")),
+        "an issue URL on an unconfigured web host is not recognised and is kept: {content}"
+    );
+
+    // The endpoint's own host, as before.
+    setup.board.use_enterprise_issue_urls("127.0.0.1");
+    let (_, endpoint) = setup.an_issue_at("https://127.0.0.1/");
+    setup.draft(
+        "endpoint",
+        "title: Endpoint",
+        &format!("Follows [the private issue]({endpoint}) closely."),
+    );
+    let (content, served) = setup.copied("endpoint");
+    only_lookups(&served, "an endpoint-host issue URL");
+    assert!(
+        !content.contains(&endpoint) && content.contains("Follows the private issue closely."),
+        "an issue URL on the endpoint's host is still removed: {content}"
     );
 }

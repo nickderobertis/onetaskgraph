@@ -3835,6 +3835,18 @@ pub struct GitHubProjectsConfig {
     /// GraphQL endpoint. GitHub Enterprise installations may override it.
     #[serde(default = "default_endpoint")]
     pub endpoint: String, // llmlint: ignore[invalid_states_unrepresentable] Schema DTO; `new` converts it to the private validated `Url`.
+    /// Origin of the web host that serves this installation's issue pages, `https://<host>`
+    /// (with a port if it has one), for a GitHub Enterprise installation that serves them on
+    /// a host other than its API's.
+    ///
+    /// An issue URL `<web_origin>/<owner>/<repo>/issues/<n>` is then recognised as naming one
+    /// of this board's issues, as one on `github.com` or on the endpoint's own host is — so a
+    /// public copy screens it. It must use HTTPS (HTTP only for a loopback host) and be an
+    /// origin alone: no path, query, fragment or credentials; anything else is refused naming
+    /// this field. Absent, the default, only `github.com`, `www.github.com` and the endpoint's
+    /// host are recognised.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub web_origin: Option<String>, // llmlint: ignore[invalid_states_unrepresentable] Schema DTO; `new` converts it to the private validated origin `Url`.
     /// Per-instance mapping from a status category to the option of the board's one
     /// `Status` field it lands on, for a task and for a project.
     ///
@@ -4955,6 +4967,8 @@ pub struct GitHubProjectsSource {
     /// The logins whose repositories a create may file in; empty restricts nothing.
     creation_owners: Vec<String>, // llmlint: ignore[invalid_states_unrepresentable] Private, constructed only by `new` after each entry passes GitHub's login grammar.
     endpoint: Url,
+    /// The validated origin of the installation's issue pages, when it is not the endpoint's.
+    web_origin: Option<Url>,
     token: SecretString,
     credential_name: String, // llmlint: ignore[invalid_states_unrepresentable] Private diagnostic value constructed only after environment-name validation.
     statuses: BoardStatuses,
@@ -6338,18 +6352,14 @@ impl GitHubProjectsSource {
         let endpoint = Url::parse(&config.endpoint).map_err(|e| SourceError::Config {
             message: format!("endpoint is not a valid URL: {e}"),
         })?;
-        if endpoint.scheme() != "https"
-            && !(endpoint.scheme() == "http"
-                && endpoint
-                    .host_str()
-                    .is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "::1"))
-        {
+        if !secure_or_loopback(&endpoint) {
             return Err(SourceError::Config {
                 message:
                     "endpoint must use HTTPS (HTTP is accepted only for a loopback test server)"
                         .into(),
             });
         }
+        let web_origin = config.web_origin.as_deref().map(web_origin).transpose()?;
         let token = secrets.get(&config.token_env).filter(|token| !token.expose_secret().trim().is_empty()).ok_or_else(|| SourceError::Auth {
             message: format!("environment variable {} is missing or empty; set it to a fine-grained GitHub token granting Projects and Issues read/write plus Pull requests read-only access for every repository represented on the board", config.token_env),
         })?;
@@ -6363,6 +6373,7 @@ impl GitHubProjectsSource {
             asset_client: std::sync::OnceLock::new(),
             body_markup: std::sync::OnceLock::new(),
             endpoint,
+            web_origin,
             token,
             credential_name: config.token_env,
             statuses: BoardStatuses::resolve(&config.status_mapping, name)?,
@@ -15591,18 +15602,70 @@ const OPEN_ITEMS_KEY: &str = "items is:open";
 /// The board filter `task status reconcile` reads the board through: closed items alone.
 const CLOSED_FILTER: &str = "is:closed";
 
-/// The issue a GitHub issue URL names — `https://github.com/<owner>/<repo>/issues/<n>`, on
-/// the `www.` host too, or on `endpoint`, the host of a GitHub Enterprise server this source asks
-/// — or `None` for any other address.
-fn issue_url_reference(url: &str, endpoint: Option<&str>) -> Option<IssueRef> {
-    let rest = url.strip_prefix("https://")?;
-    let (host, rest) = rest.split_once('/')?;
-    if !(host == "github.com"
-        || host == "www.github.com"
-        || endpoint.is_some_and(|endpoint| endpoint != "api.github.com" && endpoint == host))
-    {
-        return None;
+/// Whether `url` is HTTPS, or HTTP to a loopback host — the one place plain HTTP is accepted.
+fn secure_or_loopback(url: &Url) -> bool {
+    url.scheme() == "https"
+        || (url.scheme() == "http"
+            && url
+                .host_str()
+                .is_some_and(|h| h == "127.0.0.1" || h == "localhost" || h == "::1"))
+}
+
+/// `web_origin` validated: an HTTPS origin (HTTP only for a loopback host) with no path,
+/// query, fragment or credentials, or a refusal naming the field.
+fn web_origin(configured: &str) -> Result<Url, SourceError> {
+    let refused = |why: &str| SourceError::Config {
+        message: format!("web_origin {configured:?} {why}"),
+    };
+    let origin =
+        Url::parse(configured).map_err(|e| refused(&format!("is not a valid URL: {e}")))?;
+    if !secure_or_loopback(&origin) {
+        return Err(refused(
+            "must use HTTPS (HTTP is accepted only for a loopback host)",
+        ));
     }
+    if origin.path() != "/"
+        || origin.query().is_some()
+        || origin.fragment().is_some()
+        || !origin.username().is_empty()
+        || origin.password().is_some()
+    {
+        return Err(refused(
+            "must be an origin alone, `https://<host>` with an optional port: no path, query, \
+             fragment or credentials",
+        ));
+    }
+    Ok(origin)
+}
+
+/// The issue a GitHub issue URL names — `https://github.com/<owner>/<repo>/issues/<n>`, on
+/// the `www.` host too, on `endpoint`, the host of a GitHub Enterprise server this source asks,
+/// or under `web_origin`, the origin an installation serves its issue pages from — or `None` for
+/// any other address.
+fn issue_url_reference(
+    url: &str,
+    endpoint: Option<&str>,
+    web_origin: Option<&Url>,
+) -> Option<IssueRef> {
+    let on_web_origin = web_origin.and_then(|origin| {
+        url.strip_prefix(origin.origin().ascii_serialization().as_str())?
+            .strip_prefix('/')
+    });
+    let rest = match on_web_origin {
+        Some(rest) => rest,
+        None => {
+            let rest = url.strip_prefix("https://")?;
+            let (host, rest) = rest.split_once('/')?;
+            if !(host == "github.com"
+                || host == "www.github.com"
+                || endpoint
+                    .is_some_and(|endpoint| endpoint != "api.github.com" && endpoint == host))
+            {
+                return None;
+            }
+            rest
+        }
+    };
     let rest = rest.strip_suffix('/').unwrap_or(rest);
     let mut segments = rest.split('/');
     let (Some(owner), Some(name), Some("issues"), Some(number), None) = (
@@ -15932,9 +15995,9 @@ impl TaskSource for GitHubProjectsSource {
         KIND
     }
     /// The records of this board `candidates` name: an issue URL —
-    /// `https://github.com/<owner>/<repo>/issues/<n>`, or on the host of this source's own
-    /// endpoint, the location every item that is an issue reports — read by its repository and
-    /// number, [`REFERENCE_BATCH`] at a time in one
+    /// `https://github.com/<owner>/<repo>/issues/<n>`, on the host of this source's own
+    /// endpoint, or under its `web_origin`, the location every item that is an issue reports —
+    /// read by its repository and number, [`REFERENCE_BATCH`] at a time in one
     /// [`graphql::ISSUES_BY_REFERENCE`] request, and a native id read by
     /// [`Self::item_by_id`]. An issue the board does not hold answers nothing. Any other
     /// candidate — a path, a URL of another host or shape — sends no request, and the board's
@@ -15949,8 +16012,9 @@ impl TaskSource for GitHubProjectsSource {
         for candidate in candidates {
             match candidate {
                 Address::Location(url) => {
-                    if let Some(reference) = issue_url_reference(url, self.endpoint.host_str())
-                        .filter(|reference| i32::try_from(reference.number).is_ok())
+                    if let Some(reference) =
+                        issue_url_reference(url, self.endpoint.host_str(), self.web_origin.as_ref())
+                            .filter(|reference| i32::try_from(reference.number).is_ok())
                         && !references.contains(&reference)
                     {
                         references.push(reference);
