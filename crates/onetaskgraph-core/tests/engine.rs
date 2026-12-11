@@ -4093,6 +4093,13 @@ const PUBLISHED_BUNDLES: &[(u32, Published)] = &[
             beside: &SEVENTY_SEVENTH_BUNDLE_BESIDE,
         },
     ),
+    (
+        79,
+        Published::Whole {
+            roots: &SEVENTY_EIGHTH_BUNDLE_SHAPE,
+            beside: &SEVENTY_NINTH_BUNDLE_BESIDE,
+        },
+    ),
 ];
 
 /// What version 35 publishes beside the engine's roots.
@@ -4182,6 +4189,18 @@ const SEVENTY_SEVENTH_BUNDLE_BESIDE: [(&str, u64); 8] = [
     ("binary/StatusNamesReport", 0x7d625252596d7b65),
     ("binary/StatusOptionsReport", 0x31ab0209e340bd4d),
     ("plugin_config/github-projects", 0x62120e32d820f8c6),
+    ("plugin_config/in-memory", 0xf88f0101348cee3a),
+    ("plugin_config/linear", 0xa681dc9912127b09),
+    ("plugin_config/local-md", 0x834d8270c37e0c92),
+    ("plugin_config/subprocess", 0x9be55eaf44b8f5aa),
+];
+
+/// Version 79 adds `web_origin` to the `github-projects` plugin's configuration.
+const SEVENTY_NINTH_BUNDLE_BESIDE: [(&str, u64); 8] = [
+    ("binary/FieldsReport", 0x29439ba93e5e343a),
+    ("binary/StatusNamesReport", 0x7d625252596d7b65),
+    ("binary/StatusOptionsReport", 0x31ab0209e340bd4d),
+    ("plugin_config/github-projects", 0x00aad07c1a36af56),
     ("plugin_config/in-memory", 0xf88f0101348cee3a),
     ("plugin_config/linear", 0xa681dc9912127b09),
     ("plugin_config/local-md", 0x834d8270c37e0c92),

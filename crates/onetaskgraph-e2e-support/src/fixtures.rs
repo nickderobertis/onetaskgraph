@@ -1158,7 +1158,7 @@ struct GitHubBoard {
     canonical_issue_urls: bool,
     /// The host every issue's URL is answered on as a GitHub Enterprise server spells it —
     /// `https://<host>/<repo>/issues/<n>` — when it is.
-    enterprise_issue_host: Option<String>,
+    enterprise_issue_origin: Option<String>,
     /// Whether `createIssue` answers without the issue's URL, so a writer learns it only by
     /// reading the issue.
     created_url_omitted: bool,
@@ -1945,11 +1945,12 @@ impl GitHubBoardFields {
         self.board.lock().unwrap().canonical_issue_urls = true;
     }
 
-    /// Answer every issue's URL as a GitHub Enterprise server on `host` spells it,
-    /// `https://<host>/<repo>/issues/<n>`, for journeys reading an issue by that address.
+    /// Answer every issue's URL as a GitHub Enterprise installation serving its issue pages at
+    /// `origin` spells it, `<origin>/<repo>/issues/<n>`, for journeys reading an issue by that
+    /// address.
     // llmlint: ignore[code_lands_in_the_domain_that_owns_it] A control of the loopback board's own answer for every issue's URL, which its request loop composes from its private state: only this handle can switch it, beside `use_canonical_issue_urls`.
-    pub fn use_enterprise_issue_urls(&self, host: &str) {
-        self.board.lock().unwrap().enterprise_issue_host = Some(host.to_owned());
+    pub fn use_enterprise_issue_urls(&self, origin: &str) {
+        self.board.lock().unwrap().enterprise_issue_origin = Some(origin.to_owned());
     }
 
     /// Answer `createIssue` without the issue's URL, so a writer has to read the issue for it.
@@ -3125,8 +3126,8 @@ impl GitHubBoard {
         if self.insecure_issue_urls {
             return format!("http://example.invalid/{id}");
         }
-        if let Some(host) = &self.enterprise_issue_host {
-            return format!("https://{host}/{repository}/issues/{}", github_number(id));
+        if let Some(origin) = &self.enterprise_issue_origin {
+            return format!("{origin}/{repository}/issues/{}", github_number(id));
         }
         if self.canonical_issue_urls {
             format!(
@@ -4251,7 +4252,7 @@ fn github_projects_board_at(
     }
     let board = Arc::new(Mutex::new(GitHubBoard {
         canonical_issue_urls: false,
-        enterprise_issue_host: None,
+        enterprise_issue_origin: None,
         created_url_omitted: false,
         insecure_issue_urls: false,
         items,
