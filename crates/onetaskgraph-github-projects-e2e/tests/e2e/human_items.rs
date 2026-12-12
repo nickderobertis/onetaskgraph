@@ -397,8 +397,8 @@ fn a_dismissal_keeps_its_reason_and_a_lost_terminal_answer_is_retried_without_wr
 fn a_create_whose_answer_was_lost_is_bound_by_its_one_verified_origin_match() {
     let store = Store::new(Vec::new());
     let open = request("item-lost", &[PUBLIC_REPOSITORY]);
-    // Filed under its project — the last write of the create — and the answer lost.
-    store.project_killed(&open, carrying("addSubIssue"));
+    // Its board fields written — the last write of the create — and the answer lost.
+    store.project_killed(&open, carrying(graphql::WRITE_FIELD_VALUES));
     let tickets = store.tickets("item-lost");
     assert_eq!(tickets.len(), 1);
 
@@ -435,7 +435,7 @@ fn a_pending_create_with_no_verifiable_match_is_refused_and_never_sent_again() {
     let store = Store::new(Vec::new());
     let open = request("item-unsent", &[PUBLIC_REPOSITORY]);
     store.project_killed(&open, move |query: &str, _: &Value| {
-        query == graphql::CREATION_CONTEXT
+        onetaskgraph_e2e_support::fixtures::is_creation_context_under_parent(query)
     });
     assert!(store.tickets("item-unsent").is_empty());
     let before = store.requests();
@@ -449,28 +449,34 @@ fn a_pending_create_with_no_verifiable_match_is_refused_and_never_sent_again() {
     assert_eq!(creates_since(&store, before), 0);
     assert!(store.tickets("item-unsent").is_empty());
 
-    // Created, and crashed before it was filed under its project: the one issue carrying the
-    // origin cannot be verified, so it is refused rather than bound or created again.
-    let open = request("item-unfiled", &[PUBLIC_REPOSITORY]);
+    // Created — on the board and under its project, by the create itself — and crashed before
+    // its board fields were written: the one issue carrying the origin is verified, its fields
+    // are written, and only then is it bound; nothing is created again.
+    let open = request("item-unfinished", &[PUBLIC_REPOSITORY]);
     store.project_killed(&open, carrying("createIssue(input"));
-    assert_eq!(store.tickets("item-unfiled").len(), 1);
+    let tickets = store.tickets("item-unfinished");
+    assert_eq!(tickets.len(), 1);
+    assert_eq!(store.board.fields.priority(&tickets[0]), None);
     let before = store.requests();
-    let refused = store.project(&open);
-    assert_ne!(refused.status.code(), Some(0));
-    assert!(
-        stderr(&refused).contains("reconcile"),
-        "{}",
-        stderr(&refused)
-    );
+    let answer = projected(&store.project(&open));
+    assert_eq!(native(&answer), tickets[0]);
     assert_eq!(creates_since(&store, before), 0);
-    assert_eq!(store.tickets("item-unfiled").len(), 1);
+    assert_eq!(store.tickets("item-unfinished"), tickets);
+    assert_eq!(
+        store.board.fields.priority(&tickets[0]).as_deref(),
+        Some("High")
+    );
+    assert_eq!(
+        store.board.fields.status(&tickets[0]).as_deref(),
+        Some("Todo")
+    );
 }
 
 #[test]
 fn two_issues_carrying_one_pending_origin_are_refused_without_a_third() {
     let store = Store::new(Vec::new());
     let open = request("item-twice", &[PUBLIC_REPOSITORY]);
-    store.project_killed(&open, carrying("addSubIssue"));
+    store.project_killed(&open, carrying(graphql::WRITE_FIELD_VALUES));
     let first = store.tickets("item-twice");
     assert_eq!(first.len(), 1);
     // A person duplicates the issue, body, origin and all.
@@ -663,7 +669,15 @@ fn a_later_cold_process_takes_the_kept_placement_and_a_changed_option_is_read_af
         );
         store.operations_since(before)
     };
-    assert!(created_with("item-first").contains(&setup));
+    // The first create reads its context beside the project issue it is filed under, in one
+    // request.
+    let first = created_with("item-first");
+    assert_eq!(
+        first.first().copied(),
+        Some(super::plan_copy::CREATION_CONTEXT_UNDER_PARENT),
+        "{first:?}"
+    );
+    assert_eq!(first.len(), 4, "{first:?}");
     // Kept in the source's own cache directory, beside nothing of anybody's work: ids under a
     // token, no title and no body.
     let kept = std::fs::read_to_string(store.sandbox.project().join("cache-human/placement.json"))
@@ -704,11 +718,12 @@ fn a_later_cold_process_takes_the_kept_placement_and_a_changed_option_is_read_af
     ] {
         assert!(!kept_ids.contains_key(state), "{state} in {written}");
     }
-    // A second process reads the project issue it is filed under, as every create does, finds
-    // the kept placement's token unchanged there, and reads no board fields or repository.
+    // A second process reads the project issue it is filed under, finds the kept placement's
+    // token unchanged there, and reads no board fields or repository: still four requests.
     let second = created_with("item-second");
     assert!(!second.contains(&setup), "{second:?}");
     assert_eq!(second.first().copied(), Some("reading one issue"));
+    assert_eq!(second.len(), 4, "{second:?}");
 
     // An option given a new id moves the token: the next process reads its context afresh,
     // writes the option's new id, and keeps that context for the one after it.
@@ -774,7 +789,6 @@ fn a_request_on_standard_input_is_projected_and_a_half_landed_terminal_is_finish
 #[test]
 fn kept_contexts_that_cannot_be_read_are_declined_and_read_afresh() {
     let store = Store::new(Vec::new());
-    let setup = super::plan_copy::operation_name(graphql::CREATION_CONTEXT);
     projected(&store.project(&request("item-kept", &[PUBLIC_REPOSITORY])));
 
     // A kept placement that is not one — an empty repository id — is declined: the next create
@@ -787,7 +801,11 @@ fn kept_contexts_that_cannot_be_read_are_declined_and_read_afresh() {
     let before = store.requests();
     let open = request("item-after-corruption", &[PUBLIC_REPOSITORY]);
     let created = native(&projected(&store.project(&open)));
-    assert!(store.operations_since(before).contains(&setup));
+    assert!(
+        store
+            .operations_since(before)
+            .contains(&super::plan_copy::CREATION_CONTEXT_UNDER_PARENT)
+    );
 
     // A written context naming another board is declined: the terminal write reads the issue
     // first, then settles it.
@@ -1229,7 +1247,12 @@ fn with_the_cache_on_kept_contexts_cross_processes_through_the_cached_source() {
     let open = request("item-cached", &[PUBLIC_REPOSITORY]);
     let before = store.requests();
     let created = native(&projected(&store.project(&open)));
-    assert!(!store.operations_since(before).contains(&setup));
+    let sent = store.operations_since(before);
+    assert!(!sent.contains(&setup), "{sent:?}");
+    assert!(
+        !sent.contains(&super::plan_copy::CREATION_CONTEXT_UNDER_PARENT),
+        "{sent:?}"
+    );
     // …and a later one still settles the ticket by the ids it kept, reading nothing first.
     let mut completed = open;
     completed["state"] = json!("completed");
@@ -1399,4 +1422,191 @@ fn a_human_task_carrying_a_declared_term_is_projected_and_dismissed_with_it_repl
         json!("Superseded by the harbor-x rewrite."),
         "{held}"
     );
+}
+
+/// The phase of the intent journal this store keeps for `item_id`: `ready`, `creating` or
+/// `bound`, with the binding when it is bound.
+fn journal(store: &Store, item_id: &str) -> Value {
+    let needle = format!("\"item_id\":\"{item_id}\"");
+    let text = std::fs::read_dir(&store.intents)
+        .unwrap()
+        .flat_map(|identity| std::fs::read_dir(identity.unwrap().path()).unwrap())
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "json")
+        })
+        .map(|path| std::fs::read_to_string(path).unwrap())
+        .find(|text| text.contains(&needle))
+        .expect("the item's journal");
+    serde_json::from_str::<Value>(&text).unwrap()["phase"].clone()
+}
+
+/// The operations a new task's create sends, in order, from its first read to its field write.
+fn created_in_four() -> [&'static str; 4] {
+    [
+        super::plan_copy::CREATION_CONTEXT_UNDER_PARENT,
+        super::plan_copy::operation_name(graphql::CREATE_ISSUE),
+        super::plan_copy::operation_name(graphql::CREATED_BOARD_ITEMS),
+        super::plan_copy::operation_name(graphql::WRITE_FIELD_VALUES),
+    ]
+}
+
+/// The board-field write a create holds back and its retry sends, which the loopback refuses.
+const FIELD_WRITE: &str = "updateProjectV2ItemFieldValue(";
+
+/// An issue deletion, alone or one of several.
+const ISSUE_DELETE: &str = "deleteIssue(";
+
+#[test]
+fn a_new_task_is_created_on_the_board_under_its_project_in_four_requests_and_bound_after_its_fields()
+ {
+    let store = Store::new(Vec::new());
+    let open = request("item-four", &[PUBLIC_REPOSITORY]);
+    let before = store.requests();
+    let answer = projected(&store.project(&open));
+    let created = native(&answer);
+    // The board's fields, the repository's ids and the project issue in one read; the create
+    // naming the board and the project; the board item GitHub filed; its field values. Nothing
+    // adds it to the board or files it under its project afterwards.
+    assert_eq!(store.operations_since(before), created_in_four());
+    let served = store.board.fields.served()[before..].to_vec();
+    let input = &served[1].1["input"];
+    assert_eq!(input["projectV2Ids"], json!(["PVT-board"]), "{input}");
+    assert_eq!(input["parentIssueId"], PROJECT, "{input}");
+    assert_eq!(store.tickets("item-four"), std::slice::from_ref(&created));
+    assert_eq!(store.board.fields.status(&created).as_deref(), Some("Todo"));
+    assert_eq!(
+        store.board.fields.priority(&created).as_deref(),
+        Some("High")
+    );
+    assert_eq!(journal(&store, "item-four")["kind"], "bound");
+
+    // The field write lands and its answer never reaches the process: nothing was bound, so the
+    // tracker is bound only once that write was accepted.
+    let lost = request("item-four-lost", &[PUBLIC_REPOSITORY]);
+    store.project_killed(&lost, carrying(graphql::WRITE_FIELD_VALUES));
+    assert_eq!(store.tickets("item-four-lost").len(), 1);
+    assert_eq!(journal(&store, "item-four-lost")["kind"], "creating");
+}
+
+#[test]
+fn a_refused_field_write_whose_issue_was_taken_back_lets_the_next_projection_create_it_once() {
+    let store = Store::new(Vec::new());
+    let open = request("item-taken-back", &[PUBLIC_REPOSITORY]);
+    store.board.fields.refuse_once(FIELD_WRITE);
+    let refused = store.project(&open);
+    assert_ne!(refused.status.code(), Some(0));
+    assert!(
+        stderr(&refused).contains(FIELD_WRITE),
+        "{}",
+        stderr(&refused)
+    );
+    // The issue it created is gone, nothing is bound, and the intent is released.
+    assert!(store.tickets("item-taken-back").is_empty());
+    assert_eq!(journal(&store, "item-taken-back")["kind"], "ready");
+
+    let before = store.requests();
+    let answer = projected(&store.project(&open));
+    let created = native(&answer);
+    assert_eq!(creates_since(&store, before), 1);
+    assert_eq!(store.operations_since(before), created_in_four());
+    assert_eq!(
+        store.tickets("item-taken-back"),
+        std::slice::from_ref(&created)
+    );
+    assert_eq!(
+        journal(&store, "item-taken-back")["binding"]["task"],
+        answer["task"]
+    );
+}
+
+#[test]
+fn a_refused_field_write_whose_issue_was_not_taken_back_is_completed_never_created_again() {
+    let store = Store::new(Vec::new());
+    let open = request("item-kept", &[PUBLIC_REPOSITORY]);
+    // The finish's field write is refused, and so is every deletion of what it created.
+    store.board.fields.refuse_once(FIELD_WRITE);
+    store.board.fields.refuse_once(ISSUE_DELETE);
+    store.board.fields.refuse_once(ISSUE_DELETE);
+    let refused = store.project(&open);
+    assert_ne!(refused.status.code(), Some(0));
+    let tickets = store.tickets("item-kept");
+    assert_eq!(tickets.len(), 1, "the issue the board would not delete");
+    assert_eq!(store.board.fields.priority(&tickets[0]), None);
+    assert_eq!(store.board.fields.origin(&tickets[0]), json!(""));
+    assert_eq!(journal(&store, "item-kept")["kind"], "creating");
+
+    // Field writes still refused: the issue is not created again, and nothing is bound.
+    store.board.fields.refuse_once(FIELD_WRITE);
+    let before = store.requests();
+    let refused = store.project(&open);
+    assert_ne!(refused.status.code(), Some(0));
+    assert_eq!(creates_since(&store, before), 0);
+    assert_eq!(store.tickets("item-kept"), tickets);
+    assert_eq!(journal(&store, "item-kept")["kind"], "creating");
+
+    // Accepted now: the one issue's board fields are written, and only then is it bound.
+    let before = store.requests();
+    let answer = projected(&store.project(&open));
+    let sent = store.operations_since(before);
+    assert_eq!(creates_since(&store, before), 0, "{sent:?}");
+    // Its origin was one of the field values never written, so the origin lookup finds nothing
+    // and the payload digest its body carries finds it; its fields are written, the binding
+    // after them.
+    assert_eq!(
+        sent,
+        [
+            super::plan_copy::operation_name(graphql::ORIGIN_LOOKUP),
+            super::plan_copy::operation_name(graphql::SEARCH_ISSUES),
+            super::plan_copy::operation_name(graphql::BOARD_FIELDS),
+            super::plan_copy::operation_name(graphql::UPDATE_FIELDS),
+            super::plan_copy::operation_name(graphql::ISSUE_DEPENDENCIES),
+        ]
+    );
+    assert_eq!(native(&answer), tickets[0]);
+    assert_eq!(store.tickets("item-kept"), tickets);
+    assert_eq!(
+        store.board.fields.priority(&tickets[0]).as_deref(),
+        Some("High")
+    );
+    assert_eq!(
+        store.board.fields.status(&tickets[0]).as_deref(),
+        Some("Todo")
+    );
+    assert_eq!(
+        store.board.fields.origin(&tickets[0]),
+        slot(&store.board.fields, &tickets[0])["onetaskgraph.origin"]
+    );
+    assert_eq!(
+        journal(&store, "item-kept")["binding"]["task"],
+        answer["task"]
+    );
+}
+
+#[test]
+fn a_bound_task_settles_with_the_requests_it_always_settled_with() {
+    let store = Store::new(Vec::new());
+    let token = super::plan_copy::operation_name(graphql::UPDATE_FIELD_TOKEN);
+    let whole = super::plan_copy::operation_name(graphql::UPDATE_FIELD_WHOLE);
+    let issue = super::plan_copy::operation_name(graphql::UPDATE_ISSUE_TOKEN);
+    for (n, state, reason, sends) in [
+        (1, "completed", None, [token, issue]),
+        (2, "dismissed", None, [token, issue]),
+        (3, "dismissed", Some("Superseded."), [whole, issue]),
+    ] {
+        let open = request(&format!("item-settled-{n}"), &[PUBLIC_REPOSITORY]);
+        let answer = projected(&store.project(&open));
+        // A bound retry asks the board nothing.
+        let before = store.requests();
+        assert_eq!(projected(&store.project(&open)), answer);
+        assert_eq!(store.requests(), before);
+        let mut terminal = open;
+        terminal["state"] = json!(state);
+        terminal["reason"] = json!(reason);
+        let before = store.requests();
+        assert_eq!(projected(&store.project(&terminal)), answer);
+        assert_eq!(store.operations_since(before), sends, "{state} {reason:?}");
+        assert_eq!(store.board.fields.state(&native(&answer)).0, "CLOSED");
+    }
 }

@@ -12,8 +12,8 @@
 use std::collections::BTreeMap;
 
 use onetaskgraph_plugin_api::{
-    Classification, ItemWrite, MetadataKey, MetadataRecord, NativeId, PageRequest, Status,
-    StatusCategory, Task, TaskQuery, TaskUpdate, WriteTarget,
+    Classification, ItemWrite, MetadataKey, MetadataMatch, MetadataRecord, NativeId, PageRequest,
+    Status, StatusCategory, Task, TaskQuery, TaskUpdate, WriteTarget,
 };
 use serde_json::Value;
 
@@ -167,20 +167,40 @@ impl Engine {
         match claim.phase() {
             IntentPhase::Bound => {}
             IntentPhase::Creating => {
-                let matches = self.origin_matches(source, claim.origin()).await?;
-                claim
-                    .reconcile(request, &matches)
+                let mut matches = self.origin_matches(source, claim.origin()).await?;
+                // A create whose deferred field write was refused, and whose issue the source
+                // could not confirm it took back, may hold no origin where the tracker keeps one:
+                // it is then found by the payload digest its content carries.
+                let origin_unwritten = matches.is_empty();
+                if origin_unwritten {
+                    matches = self.unfinished_matches(source, &claim).await?;
+                }
+                let binding = claim
+                    .verified_match(request, &matches, origin_unwritten)
                     .map_err(|error| projection_refused(request, &error))?;
+                // A create whose deferred field write was refused, and whose issue the source
+                // could not confirm it took back, filed the issue without its board field values:
+                // they are written now, before anything is bound to it.
+                let found = &matches[0];
+                if found.status.category != task.status.category || found.priority != task.priority
+                {
+                    let write = ItemWrite {
+                        target: Some(found.id.clone()),
+                        item: task.clone(),
+                        depends_on: Vec::new(),
+                    };
+                    crate::expandable_blocks::authored(source.source().write_task(&write))
+                        .await
+                        .map_err(|error| source_failed(source, error))?;
+                }
                 // The match this process just read is what a later terminal write takes instead
                 // of reading it again, exactly as a create's own answer is.
-                if let Some(binding) = claim.binding().cloned() {
-                    let written = source
-                        .source()
-                        .written_context(&binding.task().global_id().native);
-                    claim
-                        .bind_written(binding, written)
-                        .map_err(|error| projection_refused(request, &error))?;
-                }
+                let written = source
+                    .source()
+                    .written_context(&binding.task().global_id().native);
+                claim
+                    .bind_written(binding, written)
+                    .map_err(|error| projection_refused(request, &error))?;
             }
             IntentPhase::Ready | IntentPhase::Uncertain => {
                 self.create_projection(source, &mut claim, request, &task)
@@ -227,10 +247,17 @@ impl Engine {
             item: task.clone(),
             depends_on: Vec::new(),
         };
+        // Created as a copy creates a task: the parts that can land later — a board's field
+        // values — are held back and sent by `finish_writes`, which a source creating the issue
+        // already filed where it belongs sends in the fewest requests. Nothing is bound or
+        // reported written until that finish is accepted.
+        source.source().begin_deferred_writes();
         let id = match crate::expandable_blocks::authored(source.source().write_task(&write)).await
         {
             Ok(id) => id,
             Err(error) => {
+                // Nothing is held for a create that was refused; this ends the deferral.
+                let _ = source.source().finish_writes().await;
                 // What it held may be what the tracker refused; the next create reads afresh.
                 if let Some(kept) = &kept {
                     let _ = kept.forget();
@@ -238,6 +265,22 @@ impl Engine {
                 return Err(source_failed(source, error));
             }
         };
+        if let Err(error) = source.source().finish_writes().await {
+            if let Some(kept) = &kept {
+                let _ = kept.forget();
+            }
+            // A source refusing its finish takes back what it created; only its own word that
+            // the issue is gone releases the intent, so the next projection creates it once
+            // more. Anything else keeps the intent, and the next projection reconciles the issue
+            // by its origin — completing what this finish left unwritten — rather than creating
+            // a second.
+            if source.source().delete_task(&id).await.is_ok() {
+                claim
+                    .release_create()
+                    .map_err(|error| projection_refused(request, &error))?;
+            }
+            return Err(source_failed(source, error));
+        }
         if let (Some(kept), Some(context)) = (&kept, source.source().placement_context()) {
             let _ = kept.keep(&context);
         }
@@ -315,6 +358,46 @@ impl Engine {
                     .get(GlobalId::ORIGIN_KEY)
                     .and_then(Value::as_str)
                     == Some(origin)
+            })
+            .collect();
+        // A page with more behind it is not a whole answer, so it cannot be one match.
+        if page.next.is_some() && matches.len() == 1 {
+            matches.push(matches[0].clone());
+        }
+        Ok(matches)
+    }
+
+    /// Every task of `source` whose content carries `claim`'s payload digest and which holds no
+    /// origin, read once: the issue a create filed whose field write — the origin's among them,
+    /// on a tracker keeping it there — never landed.
+    async fn unfinished_matches(
+        &self,
+        source: &ResolvedSource,
+        claim: &ProjectionClaim,
+    ) -> Result<Vec<Task>, EngineError> {
+        let digest = MetadataMatch::new(DIGEST_KEY, Vec::new(), claim.payload_digest())
+            .expect("a literal key");
+        let page = source
+            .source()
+            .query_tasks(
+                &TaskQuery {
+                    metadata: vec![digest],
+                    ..TaskQuery::default()
+                },
+                &PageRequest {
+                    cursor: None,
+                    limit: RECOVERY_PAGE,
+                },
+            )
+            .await
+            .map_err(|error| source_failed(source, error))?;
+        let mut matches: Vec<Task> = page
+            .items
+            .into_iter()
+            .filter(|task| {
+                task.metadata.get(DIGEST_KEY).and_then(Value::as_str)
+                    == Some(claim.payload_digest())
+                    && !task.metadata.contains_key(GlobalId::ORIGIN_KEY)
             })
             .collect();
         // A page with more behind it is not a whole answer, so it cannot be one match.

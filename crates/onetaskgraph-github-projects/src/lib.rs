@@ -1043,6 +1043,61 @@ fn creates_content(document: &str) -> bool {
             .any(|root| document.contains(root))
 }
 
+/// The one document [`graphql::CRATE_DOCUMENTS`] holds is out of reach of the inventory gates
+/// the integration tests hold every public document to, so it is held here to what those
+/// gates would hold it to: two documents those gates already check, joined.
+#[cfg(test)]
+mod crate_documents_tests {
+    use super::{NODE_COUNT_LIMIT, graphql, worst_case_node_count, worst_case_point_cost};
+
+    /// The selection of `document`'s operation, without its declaration and fragments.
+    fn selection(document: &str) -> &str {
+        let open = document.find("){").expect("a declared operation") + 2;
+        let end = document
+            .find("\n    }")
+            .expect("an operation closed on its own line");
+        &document[open..end]
+    }
+
+    #[test]
+    fn the_context_under_a_parent_is_the_creation_context_and_the_issue_read_joined() {
+        let joined = graphql::CREATION_CONTEXT_UNDER_PARENT;
+        let context = selection(graphql::CREATION_CONTEXT);
+        let issue = selection(graphql::ISSUE).replace("node(id:$id)", "node(id:$parent)");
+        assert!(context.contains("boardFields:") && issue.contains("...BoardIssue"));
+        assert_eq!(selection(joined), format!("{context}{issue}"));
+        // The declaration is both documents' variables, `$id` renamed `$parent`, and the
+        // fragments are the issue read's own.
+        let fragments = |document: &str| document[document.find("\n    }").unwrap()..].to_owned();
+        assert_eq!(fragments(joined), fragments(graphql::ISSUE));
+        assert!(
+            joined.starts_with(
+                "query($owner:String!,$number:Int!,$nestedFirst:Int!,$repositoryOwner:String!,\
+                 $repositoryName:String!,$parent:ID!,$first:Int!,$boardItems:Int!,\
+                 $duplicates:Boolean!"
+            ),
+            "{joined}"
+        );
+        assert!(graphql::ISSUE.starts_with(
+            "query($id:ID!,$first:Int!,$nestedFirst:Int!,$boardItems:Int!,$duplicates:Boolean!"
+        ));
+    }
+
+    #[test]
+    fn the_context_under_a_parent_costs_one_read_and_stays_under_the_node_limit() {
+        let joined = graphql::CREATION_CONTEXT_UNDER_PARENT;
+        // One point, as each of the two reads it replaces costs alone.
+        assert_eq!(worst_case_point_cost(joined).unwrap(), 1);
+        assert!(worst_case_node_count(joined).unwrap() <= NODE_COUNT_LIMIT);
+        assert_eq!(
+            graphql::named(joined),
+            Some(
+                "reading the board's fields, the destination repository and the project filed under"
+            )
+        );
+    }
+}
+
 #[cfg(test)]
 mod creates_content_tests {
     use super::{creates_content, graphql};
@@ -1820,6 +1875,39 @@ pub mod graphql {
       }
       repository(owner:$repositoryOwner,name:$repositoryName){id nameWithOwner}
     }"#;
+    /// [`CREATION_CONTEXT`] with the project issue `$parent` a create is filed under beside it,
+    /// read as [`ISSUE`] reads an issue by its own id — under its `node` root, so the one answer
+    /// is read as each document's would be.
+    ///
+    /// What a create held back for [`TaskSource::finish_writes`](onetaskgraph_plugin_api::TaskSource::finish_writes)
+    /// reads when it would otherwise send [`ISSUE`] for its project and then
+    /// [`CREATION_CONTEXT`]: a create that knows its repository without its project, under a
+    /// project this command has not read, with no kept placement to take. One request in place
+    /// of two, and every check either read answers still made.
+    pub(crate) const CREATION_CONTEXT_UNDER_PARENT: &str = concat!(
+        r#"query($owner:String!,$number:Int!,$nestedFirst:Int!,$repositoryOwner:String!,$repositoryName:String!,$parent:ID!,$first:Int!,$boardItems:Int!,$duplicates:Boolean!"#,
+        relationship_events_variable!(),
+        r#"){
+      boardFields:repositoryOwner(login:$owner){
+        ... on ProjectV2Owner{projectV2(number:$number){id
+          fields(first:$nestedFirst){nodes{
+            ... on ProjectV2SingleSelectField{__typename id name options{id name}}
+            ... on ProjectV2Field{__typename id name dataType}
+          }pageInfo{hasNextPage}}
+        }}
+      }
+      repository(owner:$repositoryOwner,name:$repositoryName){id nameWithOwner}
+      node(id:$parent){__typename ...BoardIssue ... on Issue{
+        boards:projectItems(first:$boardItems){nodes{project{id number fields(first:$nestedFirst){nodes{
+          ... on ProjectV2SingleSelectField{__typename id name options{id name}}
+          ... on ProjectV2Field{__typename id name dataType}
+        }pageInfo{hasNextPage}}}}}
+        blockedBy(first:$first){nodes{...Related}pageInfo{hasNextPage endCursor}}
+      }}
+    }"#,
+        board_issue!(),
+        related_issue!()
+    );
     /// Reads both dependency directions for one issue, with each far end's own kind — and
     /// the issue's own body, which is where an edge to another source is recorded, so that
     /// half of a dependency read needs no second read of the issue or of the board.
@@ -3237,6 +3325,24 @@ pub mod graphql {
             "clearing a board field, answered with the issue's version",
         ),
     ];
+
+    /// The documents this source sends that are no part of its public surface, each with what
+    /// it is doing when it sends one: named, in a diagnostic and in a request's report, through
+    /// [`named`] exactly as [`DOCUMENTS`] names its own.
+    pub(crate) const CRATE_DOCUMENTS: [(&str, &str); 1] = [(
+        CREATION_CONTEXT_UNDER_PARENT,
+        "reading the board's fields, the destination repository and the project filed under",
+    )];
+
+    /// What this source is doing when it sends `document`, out of [`DOCUMENTS`] and
+    /// [`CRATE_DOCUMENTS`] — `None` for a document neither inventories.
+    pub(crate) fn named(document: &str) -> Option<&'static str> {
+        DOCUMENTS
+            .iter()
+            .chain(CRATE_DOCUMENTS.iter())
+            .find(|(known, _)| *known == document)
+            .map(|(_, doing)| *doing)
+    }
 }
 
 /// One aliased mutation field of [`graphql::UPDATE_FIELDS`]: the key its answer comes back
@@ -3683,11 +3789,7 @@ pub(crate) fn is_mutation(query: &str) -> bool {
 /// a document added without a description is caught by that list's own gate instead of
 /// falling through to the vague arm below.
 fn operation_description(query: &str) -> &'static str {
-    let query = graphql::inventoried(query);
-    graphql::DOCUMENTS
-        .iter()
-        .find(|(document, _)| *document == query)
-        .map_or("talking to GitHub", |(_, doing)| *doing)
+    graphql::named(graphql::inventoried(query)).unwrap_or("talking to GitHub")
 }
 
 /// GitHub's published ceiling on content-generating requests in any one minute.
@@ -8032,6 +8134,77 @@ impl GitHubProjectsSource {
         Ok(())
     }
 
+    /// Read what a held-back create under a project this command has not read needs — the
+    /// board's fields, its repository's id and the project issue — in one
+    /// [`graphql::CREATION_CONTEXT_UNDER_PARENT`], where [`Self::creation_target`] and
+    /// [`Self::creation_context`] would each send a read of their own.
+    ///
+    /// Only for a create whose repository its project does not decide — exactly one named, on a
+    /// source not declared private — and with no placement an earlier process kept, which the
+    /// project read alone is what vouches for. Anything else sends nothing here, so each read
+    /// is made where it always was; so does an answer that cannot be read as both halves.
+    async fn context_under_parent(&self, incoming: &Incoming<'_>) -> Result<(), SourceError> {
+        let (Some(parent), [named]) = (incoming.parent, incoming.repositories) else {
+            return Ok(());
+        };
+        if !self.deferring()? || self.is_declared_private() || self.holds_kept_placement() {
+            return Ok(());
+        }
+        let Ok(repository) = RepositoryTarget::from_origin(named) else {
+            return Ok(());
+        };
+        if self.owner_refusal(&repository).is_some()
+            || self.board_cache()?.is_some()
+            || self.fields_cache()?.is_some()
+            || self.repository_cache()?.contains_key(&repository)
+            || self.resolved_cache()?.contains_key(parent)
+            || self.read_ahead()?.contains_key(parent)
+            || self.created()?.iter().any(|own| own.id == *parent)
+        {
+            return Ok(());
+        }
+        let asked = self
+            .graphql(
+                graphql::CREATION_CONTEXT_UNDER_PARENT,
+                json!({"owner":self.owner,"number":self.project_number,
+                       "nestedFirst":NESTED_PAGE_SIZE,"repositoryOwner":repository.owner,
+                       "repositoryName":repository.name,"parent":parent.0,
+                       "first":MAX_PAGE_SIZE,"boardItems":BOARD_ITEMS_PAGE_SIZE,
+                       "duplicates":true}),
+            )
+            .await;
+        let data = match asked {
+            Ok(data) => data,
+            // A project id that is no node at all fails the whole document; its own read
+            // answers that as the project not being there.
+            Err(error) if unresolvable_node(&error) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        self.fields_read(&data)?;
+        self.repository_read(&data, &repository, incoming)?;
+        self.note_placed(&repository, parent);
+        match data.get("node").filter(|node| !node.is_null()) {
+            None => {
+                self.read_ahead()?.insert(parent.clone(), None);
+            }
+            // A draft is read by its own document, as an item read by its id reads one.
+            Some(node) if optional_str(node, "__typename")? == Some("DraftIssue") => {}
+            Some(node) => {
+                let item = self.resolve_issue(node).await?;
+                if item.as_ref().is_some_and(|item| item.id != *parent) {
+                    return Err(SourceError::Malformed {
+                        message: format!(
+                            "GitHub answered another issue when asked for project issue {}",
+                            parent.0
+                        ),
+                    });
+                }
+                self.read_ahead()?.insert(parent.clone(), item);
+            }
+        }
+        Ok(())
+    }
+
     /// This process's own view of the board's fields, or the refusal a poisoned lock is.
     fn fields_cache(&self) -> Result<std::sync::MutexGuard<'_, Option<BoardFields>>, SourceError> {
         self.fields_cache
@@ -11764,6 +11937,7 @@ impl GitHubProjectsSource {
                 )?))
             }
             None => {
+                self.context_under_parent(incoming).await?;
                 let target = self.creation_target(incoming).await?;
                 self.creation_context(&target, incoming).await?;
                 WriteDestination::New(target)

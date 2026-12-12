@@ -5028,8 +5028,33 @@ impl GitHubBoard {
     }
 }
 
+/// Whether `query` is the GitHub source's creation context read beside the project issue a
+/// create is filed under: [`onetaskgraph_github_projects::graphql::CREATION_CONTEXT`]'s roots
+/// with that issue read by its `$parent` id. The plugin keeps the document off its public
+/// surface, so it is recognised by what it reads.
+#[must_use]
+pub fn is_creation_context_under_parent(query: &str) -> bool {
+    query.contains("repository(owner:$repositoryOwner,name:$repositoryName)")
+        && query.contains("node(id:$parent){__typename ...BoardIssue")
+}
+
 fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value) -> Value {
     board.lock().unwrap().settle_placements();
+    // A create's context with the project issue it is filed under — the plugin's own document,
+    // which it keeps off its public surface, so it is known here by its `$parent` root: each
+    // half answered exactly as its own document answers it.
+    if is_creation_context_under_parent(query) {
+        let mut answer = github_answer(
+            board,
+            onetaskgraph_github_projects::graphql::CREATION_CONTEXT,
+            variables,
+        );
+        let mut asked = variables.clone();
+        asked["id"] = variables["parent"].clone();
+        let parent = github_answer(board, onetaskgraph_github_projects::graphql::ISSUE, &asked);
+        answer["node"] = parent["node"].clone();
+        return answer;
+    }
     // One document with its project and the project's members: the document answered exactly
     // as a read of it by its id is, and its parent exactly as a listing of that project's
     // sub-issues carries it.

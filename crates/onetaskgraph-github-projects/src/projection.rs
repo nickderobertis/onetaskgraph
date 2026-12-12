@@ -351,6 +351,17 @@ impl GitHubProjectsSource {
         true
     }
 
+    /// Whether a placement an earlier process kept is held for this process's creates.
+    pub(super) fn holds_kept_placement(&self) -> bool {
+        held(&self.projection.kept).is_some()
+    }
+
+    /// Record where a create is placed when its context was read rather than taken from a kept
+    /// placement, so [`Self::placement_held`] can keep it for the next process.
+    pub(super) fn note_placed(&self, repository: &RepositoryTarget, parent: &NativeId) {
+        *held(&self.projection.placed) = Some((repository.clone(), Some(parent.clone())));
+    }
+
     /// Record where a create is placed, and take the kept placement when the project issue this
     /// create already read shows its token unchanged — answering whether it did, so the create
     /// reads its context only when it did not.

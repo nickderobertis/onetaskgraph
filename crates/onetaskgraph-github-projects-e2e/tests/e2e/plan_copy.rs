@@ -1153,6 +1153,9 @@ pub(super) fn operation(call: &Call) -> String {
     }
     let request: Value = serde_json::from_slice(&call.bytes).unwrap();
     let query = request["query"].as_str().unwrap();
+    if onetaskgraph_e2e_support::fixtures::is_creation_context_under_parent(query) {
+        return CREATION_CONTEXT_UNDER_PARENT.to_owned();
+    }
     graphql::DOCUMENTS
         .iter()
         .find(|(document, _)| *document == query)
@@ -1483,8 +1486,16 @@ fn host_scenarios(items: usize, private: bool) -> Measured {
     scenarios_of(&Plan::host(items, Vec::new(), private), true)
 }
 
+/// What the source is doing when it sends its creation context read beside a create's project
+/// issue — the one document it keeps off its public inventory, as its diagnostics name it.
+pub(super) const CREATION_CONTEXT_UNDER_PARENT: &str =
+    "reading the board's fields, the destination repository and the project filed under";
+
 /// What the plugin calls the request it sends `document` as.
 pub(super) fn operation_name(document: &str) -> &'static str {
+    if onetaskgraph_e2e_support::fixtures::is_creation_context_under_parent(document) {
+        return CREATION_CONTEXT_UNDER_PARENT;
+    }
     graphql::DOCUMENTS
         .iter()
         .find(|(sent, _)| *sent == document)

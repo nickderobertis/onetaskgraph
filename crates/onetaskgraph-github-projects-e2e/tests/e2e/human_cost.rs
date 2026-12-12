@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use onetaskgraph_e2e_support::common::{Sandbox, stderr, stdout};
 use onetaskgraph_e2e_support::fixtures::{GitHubBoardFields, document};
 use onetaskgraph_e2e_support::onevcs::{BoundaryRecord, OnevcsHome};
-use onetaskgraph_github_projects::worst_case_point_cost;
+use onetaskgraph_github_projects::{graphql, worst_case_point_cost};
 use serde_json::{Value, json};
 
 use super::human_items::{HOST, PROJECT, PUBLIC_REPOSITORY, board, native, slot};
@@ -281,7 +281,8 @@ fn a_hundred_tasks_from_ten_managers_are_projected_recovered_and_resolved_once_e
         let n = manager * 10;
         let token = format!("test-token-projection-{manager}");
         let from = host.sent(&token);
-        host.crashed(&open(n), &token, "addSubIssue");
+        // Lost after its last write, the field values a held-back create sends at its finish.
+        host.crashed(&open(n), &token, graphql::WRITE_FIELD_VALUES);
         rows.push(host.row(&token, from, "create"));
         let from = host.sent(&token);
         let recovered = host.project(&open(n), &token);

@@ -569,6 +569,30 @@ impl ProjectionClaim {
         request: &HumanTaskProjection,
         matches: &[Task],
     ) -> Result<(), ProjectionError> {
+        let binding = self.verified_match(request, matches, false)?;
+        if matches[0].priority != request.priority {
+            return Err(refused(
+                "origin match is unindexed or differs in item_id, host, route, privacy or payload; inspect and reconcile; no second create was sent",
+            ));
+        }
+        self.bind(binding)
+    }
+
+    /// The binding exactly one tracker match names, verified as [`reconcile`](Self::reconcile)
+    /// verifies it but for the board's field values: a create whose deferred field write was
+    /// refused leaves the issue it filed without them, and the caller writes them before it
+    /// binds the match.
+    ///
+    /// `origin_unwritten` admits a match holding no origin at all — never another one — for the
+    /// issue such a create filed, where a tracker keeps the origin among those unwritten field
+    /// values: it is then found by the payload digest its own content carries, and every other
+    /// identity it carries is still held to this intent.
+    pub(crate) fn verified_match(
+        &self,
+        request: &HumanTaskProjection,
+        matches: &[Task],
+        origin_unwritten: bool,
+    ) -> Result<HumanTaskProjected, ProjectionError> {
         if !matches!(self.journal.phase, Phase::Creating {}) || matches.len() != 1 {
             return Err(refused(
                 "pending create has zero or multiple origin matches; inspect the tracker and reconcile; no second create was sent",
@@ -581,22 +605,29 @@ impl ProjectionClaim {
             ));
         }
         let task = &matches[0];
-        let metadata_matches = [
-            ("human.item_id", self.item_id()),
-            (GlobalId::ORIGIN_KEY, self.origin()),
-            ("human.payload_digest", self.payload_digest()),
-            ("human.host", self.host()),
-        ]
-        .iter()
-        .all(|(key, expected)| {
-            task.metadata.get(*key).and_then(serde_json::Value::as_str) == Some(*expected)
-        });
+        let origin = task
+            .metadata
+            .get(GlobalId::ORIGIN_KEY)
+            .map(serde_json::Value::as_str);
+        let origin_matches = match origin {
+            Some(held) => held == Some(self.origin()),
+            None => origin_unwritten,
+        };
+        let metadata_matches = origin_matches
+            && [
+                ("human.item_id", self.item_id()),
+                ("human.payload_digest", self.payload_digest()),
+                ("human.host", self.host()),
+            ]
+            .iter()
+            .all(|(key, expected)| {
+                task.metadata.get(*key).and_then(serde_json::Value::as_str) == Some(*expected)
+            });
         if !metadata_matches
             || task.project.as_ref().map(|id| id.as_str()) != Some(placement.project.as_str())
             || task.classification != placement.classification
             || task.title != request.title.as_str()
             || task.content.as_deref().unwrap_or_default() != request.body
-            || task.priority != request.priority
             || repository_set(&task.repositories) != repository_set(&request.repositories)
             || task.metadata.get("human.owner") != Some(&serde_json::to_value(&request.owner)?)
         {
@@ -604,7 +635,7 @@ impl ProjectionClaim {
                 "origin match is unindexed or differs in item_id, host, route, privacy or payload; inspect and reconcile; no second create was sent",
             ));
         }
-        self.bind(HumanTaskProjected {
+        Ok(HumanTaskProjected {
             task: ProjectedTaskId::try_from(GlobalId::new(
                 placement.source.clone(),
                 task.id.clone(),
@@ -619,6 +650,20 @@ impl ProjectionClaim {
             project: placement.project.clone(),
             source: placement.source.clone(),
         })
+    }
+
+    /// Persist that the create this claim authorized is gone — the source confirmed it took the
+    /// issue it created back — so the next projection may create it once more.
+    ///
+    /// # Errors
+    ///
+    /// Refuses a claim with no pending create.
+    pub(crate) fn release_create(&mut self) -> Result<(), ProjectionError> {
+        if !matches!(self.journal.phase, Phase::Creating {}) {
+            return Err(refused("there is no pending create to release"));
+        }
+        self.journal.phase = Phase::Ready {};
+        self.persist()
     }
 
     /// Commit a terminal intent before writing it, preserving an absent dismissal reason.
