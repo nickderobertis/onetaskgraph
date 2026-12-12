@@ -60,11 +60,8 @@
 //! wrapping; a backslash escape that leaves the same character; a table delimiter row's dashes;
 //! the line breaks ending the body; and a link labelled with its own `http(s)` address — the
 //! scheme a bare domain is linked under and the percent-encoding of the label's non-ASCII
-//! characters aside — against that address as an autolink or as plain text. Two more erasures are
-//! of how Linear reads what it is sent: images standing alone on their lines are one paragraph
-//! each whether or not blank lines set them apart, and an ordered list opening at a number other
-//! than 1 on the line straight after a list item's text, holding nothing but text, is that text
-//! running on — `3. ` read as the words it is, which Linear stores escaped.
+//! characters aside — against that address as an autolink or as plain text — and whether images
+//! standing alone on their lines share one paragraph or are set apart, as Linear sets each apart.
 //!
 //! A relabel is not presentation: a bare address stored as a link under an issue's identifier
 //! or a document's title replaces the address's characters with other words, and voids a record
@@ -74,7 +71,10 @@
 //! in CommonMark the one is nested block quotes and the other paragraphs, and no copy sends it —
 //! a copy writes a collapsible block as its `+++` section directly
 //! ([`ExpandableForm::Linear`](crate::expandable_blocks::ExpandableForm::Linear)), which the Linear
-//! source reads back as the block it was written from.
+//! source reads back as the block it was written from. Nor is Linear's escaping of an ordered
+//! item's number on a line straight after a list item's text (`3\. `): CommonMark parses the sent
+//! text as a second, ordered list starting at 3 and the stored text as the item's own words, so
+//! the two differ in list structure and a record over one checks `void` over the other.
 //!
 //! The form is frozen once released: a change to it is a version 3, never an edit of version 2.
 //!
@@ -1151,6 +1151,32 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
         for kind in KINDS {
             assert!(checked(kind, KEPT, KEPT).is_valid(), "{kind:?}");
         }
+    }
+
+    /// Linear escaping an ordered item's number on the line after a list item's text is not
+    /// presentation: CommonMark reads the sent text as a second list, ordered from 3, and the
+    /// stored text as the item's own words, so the record goes void — as it does when the
+    /// ordered list's start number moves.
+    #[test]
+    fn linear_s_lazy_ordered_item_rewrite_changes_the_list_and_voids_a_record() {
+        let sent = "* a list item whose text wraps onto\n3. a lazy line\n* the next list item";
+        for now in [
+            // As the loopback Linear stores it.
+            "* a list item whose text wraps onto\n  3\\. a lazy line\n* the next list item",
+            "* a list item whose text wraps onto\n4. a lazy line\n* the next list item",
+        ] {
+            for kind in KINDS {
+                assert_eq!(
+                    checked(kind, sent, now).reason,
+                    Some(VoidReason::ContentMoved),
+                    "{kind:?}: {now:?}"
+                );
+            }
+        }
+        // While the escaped spelling, rewritten again only in presentation, still holds.
+        let escaped = "* a list item whose text wraps onto\n  3\\. a lazy line";
+        let respelled = "- a list item whose text wraps onto\n3\\. a lazy line";
+        assert!(checked(KINDS[0], escaped, respelled).is_valid());
     }
 
     /// The version-2 digest of each corpus body, as a task, pinned: a change to the form, or to

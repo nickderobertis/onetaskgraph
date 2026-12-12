@@ -2717,3 +2717,72 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
         "its far end's origin restored",
     );
 }
+
+/// The core attestation tests' fixtures, by their path from this crate.
+const CANONICAL_FIXTURES: &str = "../onetaskgraph-core/src/attestation/fixtures";
+
+/// The fixtures `onetaskgraph-core`'s attestation tests hold the version-2 digest to are the
+/// loopback Linear's own stored forms: each corpus body's `.linear.md` and each sample's
+/// `stored` are what [`linear_markdown::stored`](onetaskgraph_e2e_support::linear_markdown::stored)
+/// answers, the samples one per rewrite and then all of them together — so a rewrite added to
+/// the double, or a fixture edited by hand, fails here until the two agree. With
+/// `ONETASKGRAPH_BLESS_CANONICAL_FIXTURES=1` it writes them instead.
+#[test]
+fn the_canonical_digest_fixtures_are_what_the_linear_double_stores() {
+    use onetaskgraph_e2e_support::linear_markdown::stored;
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(CANONICAL_FIXTURES);
+    let bless = std::env::var_os("ONETASKGRAPH_BLESS_CANONICAL_FIXTURES").is_some();
+    for name in ["task", "project", "document"] {
+        let sent =
+            std::fs::read_to_string(directory.join(format!("{name}.md"))).expect("a corpus body");
+        let held = directory.join(format!("{name}.linear.md"));
+        if bless {
+            std::fs::write(&held, stored(&sent)).expect("a stored form");
+            continue;
+        }
+        assert_eq!(
+            std::fs::read_to_string(&held).expect("its stored form"),
+            stored(&sent),
+            "{name}.linear.md is not what the double stores; rerun with \
+             ONETASKGRAPH_BLESS_CANONICAL_FIXTURES=1 and review the diff"
+        );
+    }
+    let path = directory.join("linear_rewrites.json");
+    let held: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("the samples")).expect("JSON");
+    let mut samples: Vec<Value> = held
+        .iter()
+        .filter(|sample| sample["rewrite"] != "all of them together")
+        .cloned()
+        .collect();
+    let together = samples
+        .iter()
+        .map(|sample| sample["sent"].as_str().expect("a sample").to_owned())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    for sample in &mut samples {
+        let sent = sample["sent"].as_str().expect("a sample").to_owned();
+        let rewritten = stored(&sent);
+        assert_ne!(
+            rewritten, sent,
+            "{}: the double rewrites it",
+            sample["rewrite"]
+        );
+        sample["stored"] = json!(rewritten);
+    }
+    samples.push(json!({"rewrite": "all of them together", "sent": together,
+                        "stored": stored(&together)}));
+    if bless {
+        std::fs::write(
+            &path,
+            serde_json::to_string_pretty(&samples).expect("JSON") + "\n",
+        )
+        .expect("the samples");
+        return;
+    }
+    assert_eq!(
+        held, samples,
+        "linear_rewrites.json is not what the double stores; rerun with \
+         ONETASKGRAPH_BLESS_CANONICAL_FIXTURES=1 and review the diff"
+    );
+}

@@ -31,10 +31,7 @@
 //! line breaks that end it. A link with no title whose label is its own `http(s)` destination —
 //! but for the scheme a bare domain is linked under, and the percent-encoding of its non-ASCII
 //! characters — is that label's text, as the bare address and its autolink are. A paragraph
-//! holding nothing but two or more images is one paragraph per image. An ordered list opening at
-//! a number other than 1 straight after a list item's text, no blank line between, whose items
-//! hold nothing but inline content, is read as that text running on, each item a line
-//! `<number>. <text>`.
+//! holding nothing but two or more images is one paragraph per image.
 
 use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use serde_json::{Value, json};
@@ -42,13 +39,11 @@ use serde_json::{Value, json};
 /// `body`'s canonical form: see the module documentation.
 #[must_use]
 pub fn canonical_markdown(body: &str) -> Value {
-    let parsed: Vec<(Event<'_>, std::ops::Range<usize>)> = Parser::new_ext(
+    let events: Vec<Event<'_>> = Parser::new_ext(
         body,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
     )
-    .into_offset_iter()
     .collect();
-    let events = lazy_ordered_lines(body, parsed);
     let mut writer = Writer::default();
     let mut at = 0;
     while at < events.len() {
@@ -415,106 +410,6 @@ impl Writer {
             }
         }
         close(&mut run, &mut self.tokens);
-    }
-}
-
-/// `parsed` with each ordered list that opens at a number other than 1 on the line straight
-/// after a list item's text — no blank line between — and whose items hold nothing but text, read
-/// as that item's text running on, each of its items as `<number>. <text>` on a line of its own.
-///
-/// CommonMark opens a list there; Linear reads the line as the item's text running on and
-/// stores its number escaped (`3\. `), so the two spellings are one body to it.
-fn lazy_ordered_lines<'a>(
-    body: &str,
-    parsed: Vec<(Event<'a>, std::ops::Range<usize>)>,
-) -> Vec<Event<'a>> {
-    let mut events: Vec<Event<'a>> = Vec::with_capacity(parsed.len());
-    let mut at = 0;
-    while at < parsed.len() {
-        let (event, range) = &parsed[at];
-        if let Event::Start(Tag::List(Some(start))) = event
-            && *start != 1
-            && matches!(
-                events.as_slice(),
-                [.., Event::End(TagEnd::Item), Event::End(TagEnd::List(_))]
-            )
-            && at > 0
-            && !holds_blank_line(&body[parsed[at - 1].1.end.min(range.start)..range.start])
-            && let Some((items, after)) = inline_items(&parsed, at)
-        {
-            // The list and its item close after the text that runs on.
-            let closing = events.split_off(events.len() - 2);
-            let paragraph = matches!(events.last(), Some(Event::End(TagEnd::Paragraph)));
-            let paragraph_end = paragraph.then(|| events.pop()).flatten();
-            for (number, item) in (*start..).zip(items) {
-                events.push(Event::SoftBreak);
-                events.push(Event::Text(format!("{number}. ").into()));
-                events.extend(item);
-            }
-            events.extend(paragraph_end);
-            events.extend(closing);
-            at = after;
-            continue;
-        }
-        events.push(event.clone());
-        at += 1;
-    }
-    events
-}
-
-/// Whether `between`, the text between two blocks, holds a line of nothing but whitespace.
-fn holds_blank_line(between: &str) -> bool {
-    let lines: Vec<&str> = between.split('\n').collect();
-    lines.len() > 2
-        && lines[1..lines.len() - 1]
-            .iter()
-            .any(|line| line.trim().is_empty())
-}
-
-/// The inline events of each item of the list opening at `at`, and the index after its end —
-/// `None` when an item holds anything but inline events.
-fn inline_items<'a>(
-    parsed: &[(Event<'a>, std::ops::Range<usize>)],
-    at: usize,
-) -> Option<(Vec<Vec<Event<'a>>>, usize)> {
-    let mut items = Vec::new();
-    let mut index = at + 1;
-    loop {
-        match &parsed.get(index)?.0 {
-            Event::End(TagEnd::List(_)) => return Some((items, index + 1)),
-            Event::Start(Tag::Item) => {
-                let mut item = Vec::new();
-                index += 1;
-                loop {
-                    match &parsed.get(index)?.0 {
-                        Event::End(TagEnd::Item) => break,
-                        Event::Start(
-                            Tag::Emphasis
-                            | Tag::Strong
-                            | Tag::Strikethrough
-                            | Tag::Link { .. }
-                            | Tag::Image { .. },
-                        )
-                        | Event::End(
-                            TagEnd::Emphasis
-                            | TagEnd::Strong
-                            | TagEnd::Strikethrough
-                            | TagEnd::Link
-                            | TagEnd::Image,
-                        )
-                        | Event::Text(_)
-                        | Event::Code(_)
-                        | Event::SoftBreak
-                        | Event::InlineHtml(_) => item.push(parsed[index].0.clone()),
-                        _ => return None,
-                    }
-                    index += 1;
-                }
-                items.push(item);
-                index += 1;
-            }
-            _ => return None,
-        }
     }
 }
 

@@ -77,10 +77,13 @@ standard error, rather than being read as no filter.
 
 ## Attestations across copies
 
-Copy validates each source record against the actual source authored inputs before transferring
-it. It preserves kind, attester, timestamp, bar, note and exclusions, and computes the destination
-content digest using the existing attestation digest and dependency lineage rules. The record
-format and digest algorithm are unchanged. Invalid source records are carried unchanged and cannot
+Copy validates each source record against the actual source authored inputs, under the digest
+version the record names, before transferring it. It preserves kind, attester, timestamp, bar, note
+and exclusions, and writes the record as `digest_version` 2: the digest taken over the canonical
+Markdown form of the content the destination reports storing, by the dependency lineage rules
+as before. It does so wherever that content is canonically equal to the source's or equivalent
+under the comparison below, so a record from any release, version 1 included, is carried onto a
+copy that checks valid under its tracker's later rewrites. Invalid source records are carried unchanged and cannot
 acquire clearance through copying; if destination formatting would accidentally validate a stale record, it is
 omitted instead. Malformed records stay malformed; only JSON objects are eligible for re-keying.
 A check against a different bar still refuses clearance.
@@ -93,6 +96,11 @@ match. Unknown or ambiguous rewrites fail closed. The binary journeys in the Lin
 `stored_digest.rs` reconcile this boundary against the measured Linear Markdown fixtures and
 against meaningful edits. In particular, Linear's measured lazy ordered-item rewrite changes
 list structure and is refused; URL decoding cannot erase a reserved path separator such as `%2F`.
+The version-2 canonical form (`onetaskgraph_core::attestation::canonical`) refuses it too, by
+decision: pulldown-cmark reads the sent `- item\n3. line` as a bullet list followed by a second
+list ordered from 3, and Linear's stored `3\. ` as the item's own words, so list structure
+differs, and absorbing it would take a rule written for that one rewrite. A record checked
+directly against it reads void, as one does when the ordered list's start number moves.
 
 On re-copy, a valid destination-only attestation, including design approval, also survives when its
 approved body is formatting-equivalent to the incoming body and all other authored inputs match. Title, template

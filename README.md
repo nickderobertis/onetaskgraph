@@ -4061,7 +4061,7 @@ onetaskgraph task digest notes:T-1 [--exclude myapp.owner]…
 
 Each of `task`, `project` and `document` has `attest` and `attestation check`. A record is
 held under the reserved metadata key `onetaskgraph.attestations`, one record per kind —
-`{"kind", "by", "at", "content_digest", "bar", "note"?, "excludes"?}` — and recording a kind
+`{"kind", "by", "at", "content_digest", "digest_version"?, "bar", "note"?, "excludes"?}` — and recording a kind
 again replaces that kind's record alone. The store computes `content_digest` itself: the
 SHA-256 of the item's title, body, template answers (the `answers_digest` of its
 `onetaskgraph.template` entry), repositories, its own dependency edges (each far end named by
@@ -4077,6 +4077,22 @@ carries a record that still checks `valid` where it lands. `--if-version` record
 the item is at that version, read first, writing nothing at any other. A write that sanitises a
 task as stored first (`write_policy.sanitize_stored_on_write`) records the digest of what that
 sanitisation left.
+
+`digest_version` says which digest `content_digest` is, and a check computes that one alone.
+Every record this release writes is `2`: the body enters the digest as its canonical Markdown
+form — what it says, with the bullet character, blank lines between blocks, the fence style, the
+emphasis delimiter, how prose is wrapped, backslash escapes that leave the same character, a
+table's delimiter dashes and an address linked under itself left out — so a tracker that only
+reformats what it stores, as Linear does, leaves a review valid, while a changed word, link or
+image, a byte of code, a heading level or a list's kind, order or nesting still voids it. A
+record naming no `digest_version` is version `1`, taken over the body byte for byte as every
+earlier release wrote it, and checks exactly as it always has; a version this release does not
+know checks `void` with `content-moved`. A copy writes each record valid on its source as a
+version-2 record over the content the destination stores, wherever that says what the source's
+did — a bare address the tracker relabels under an issue's identifier or a document's title
+included — so a plan reviewed before this release survives its tracker's rewrites after one
+re-copy. The module documentation of `onetaskgraph_core::attestation` states what the canonical
+form keeps and erases; it is frozen, and a change to it would be a version `3`.
 
 A check answers `{"kind", "state", "reason", "record"}`: `valid` (exit `0`); `void` (exit `3`)
 with `reason` `content-moved` when the content is not what the record cleared, else
@@ -4094,9 +4110,9 @@ tasks a review still owes, and exits `0` exactly when there are none. No filter 
 `task list --not-status`.
 
 `task digest` prints the digest itself, `{"id", "content_digest", "excludes"}`: the
-`content_digest` an attestation records on that task for the same content and the same
-`--exclude` keys, read on its own and writing nothing — for a caller that records which content
-a decision of its own was taken against. A library caller reaches it as
+version-1 `content_digest` of that task for the same content and the same `--exclude` keys —
+the raw body's, the same bytes for the same task in every release — read on its own and writing
+nothing, for a caller that records which content a decision of its own was taken against. A library caller reaches it as
 `Engine::task_content_digest`. The store records and checks and decides nothing else: who may
 attest, and which kinds anything requires, are the caller's.
 
@@ -4117,7 +4133,7 @@ onetaskgraph document approval undo --kind design-approval [--input FILE]
 ```json
 {
   "board_copy": "notes:design",
-  "key": "v1:9608675bbb6a32288a0ba186bdb1dc581219cd5ad416033449aef5a447e3d9b7"
+  "key": "v1:4d9c8c8c1cde077cef00a0d83a27ed214dacb2953897ced10845ce52af139ee6"
 }
 ```
 
@@ -4133,7 +4149,7 @@ also means):
 ```json
 {
   "board_copy": "notes:design",
-  "key": "v1:9608675bbb6a32288a0ba186bdb1dc581219cd5ad416033449aef5a447e3d9b7",
+  "key": "v1:4d9c8c8c1cde077cef00a0d83a27ed214dacb2953897ced10845ce52af139ee6",
   "actor": "ada",
   "on_behalf_of": "grace"
 }
@@ -4224,7 +4240,7 @@ inside it is the machine-readable record, the only part a reader parses. On GitH
 - Editing the document after this approval stops it counting; approve it again to record the new version.
 
 ```json onetaskgraph-approval
-{"schema":1,"kind":"design-approval","label":"Design","content_digest":"sha256:4228db0cc7c618516967a565b52bdcd780b46acf0a2716246a06403182213189","bar":"bar-1","board_copy":"board:ISSUE-9","actor":"user:ada","on_behalf_of":null,"at":"2026-12-09T14:02:00Z"}
+{"schema":1,"kind":"design-approval","label":"Design","content_digest":"sha256:4228db0cc7c618516967a565b52bdcd780b46acf0a2716246a06403182213189","digest_version":2,"bar":"bar-1","board_copy":"board:ISSUE-9","actor":"user:ada","on_behalf_of":null,"at":"2026-12-09T14:02:00Z"}
 ```
 
 </details>
