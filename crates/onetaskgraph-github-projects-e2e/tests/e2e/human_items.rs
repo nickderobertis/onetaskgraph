@@ -1619,3 +1619,38 @@ fn a_bound_task_settles_with_the_requests_it_always_settled_with() {
         assert_eq!(store.board.fields.state(&native(&answer)).0, "CLOSED");
     }
 }
+
+#[test]
+fn a_project_the_board_does_not_hold_or_holds_as_a_draft_is_refused_creating_nothing() {
+    let mut draft = project_item("DRAFT-PROJECT", PUBLIC_REPOSITORY);
+    draft["type"] = json!("DraftIssue");
+    let store = Store::new(vec![draft]);
+    for (item, project, refusal) in [
+        (
+            "item-nowhere",
+            "human:PROJECT-GONE",
+            "was not found on the board",
+        ),
+        ("item-drafted", "human:DRAFT-PROJECT", "is a draft"),
+    ] {
+        let mut open = request(item, &[PUBLIC_REPOSITORY]);
+        open["project"] = json!(project);
+        let before = store.requests();
+        let refused = store.project(&open);
+        assert_ne!(refused.status.code(), Some(0), "{item}");
+        assert!(
+            stderr(&refused).contains(refusal),
+            "{item}: {}",
+            stderr(&refused)
+        );
+        let sent = store.operations_since(before);
+        // The project is read beside the create's context, and nothing is created under it.
+        assert_eq!(
+            sent.first().copied(),
+            Some(super::plan_copy::CREATION_CONTEXT_UNDER_PARENT),
+            "{item}: {sent:?}"
+        );
+        assert_eq!(creates_since(&store, before), 0, "{item}: {sent:?}");
+        assert!(store.tickets(item).is_empty(), "{item}");
+    }
+}

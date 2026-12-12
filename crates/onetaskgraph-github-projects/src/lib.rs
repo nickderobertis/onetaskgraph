@@ -1091,6 +1091,7 @@ mod crate_documents_tests {
     fn the_context_under_a_parent_costs_one_read_and_stays_under_the_node_limit() {
         let joined = graphql::CREATION_CONTEXT_UNDER_PARENT;
         // One point, as each of the two reads it replaces costs alone.
+        // llmlint: ignore[tests_hold_no_nonfunctional_thresholds] The price is the instrument, not a threshold, as every figure in `tests/point_cost.rs` is: that file's sweep pins each public document's price and cannot reach this crate-private one, so its price is pinned here.
         assert_eq!(worst_case_point_cost(joined).unwrap(), 1);
         assert!(worst_case_node_count(joined).unwrap() <= NODE_COUNT_LIMIT);
         assert_eq!(

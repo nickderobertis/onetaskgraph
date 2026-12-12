@@ -1486,8 +1486,8 @@ fn host_scenarios(items: usize, private: bool) -> Measured {
     scenarios_of(&Plan::host(items, Vec::new(), private), true)
 }
 
-/// What the source is doing when it sends its creation context read beside a create's project
-/// issue — the one document it keeps off its public inventory, as its diagnostics name it.
+/// This suite's label for the source's creation context read beside a create's project issue:
+/// the plugin keeps that document off its public inventory, so no name of its own reaches here.
 pub(super) const CREATION_CONTEXT_UNDER_PARENT: &str =
     "reading the board's fields, the destination repository and the project filed under";
 
