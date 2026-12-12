@@ -60,6 +60,11 @@ pub(super) const LARGE: usize = 20_000;
 const REVIEW: &str = "plan-review";
 const REVIEW_BAR: &str = "bar-1";
 
+/// The records whose review every scenario also checks through the binary, each by the noun
+/// that checks it: the task the changed re-copy edits, whose review goes void, and the project,
+/// whose review stays valid.
+const BINARY_CHECKED: [(&str, &str); 2] = [("task", "T-4"), ("project", "P")];
+
 /// The plan's tasks, `T-1` to `T-8`.
 pub(super) const TASKS: usize = 8;
 
@@ -743,9 +748,14 @@ impl Plan {
     /// `content-moved`; answering, by the command that wrote each, how many were checked and how
     /// many the copy re-keyed — carry a digest other than the one `attested` holds for its source.
     ///
-    /// Three commands read every record: the project's own check, its tasks' in one
-    /// `project attestation check --tasks`, and the document's — not one per record, because every
-    /// process the journeys spawn is a process an instrumented run writes a profile for.
+    /// Every record is checked by the linked engine — `check_attestation` of the project and of
+    /// the document, and `check_project_attestations` of its tasks, which is what `project
+    /// attestation check --tasks` answers — as a Rust caller of the engine, the orchestrator that
+    /// gates a plan's launch on them, makes them: on this plan's configuration and its simulated
+    /// clock — see [`Plan::linked`]. The binary's own check path is held to the same verdicts on
+    /// two of them, [`BINARY_CHECKED`]: the task the changed re-copy edits and the project. Every
+    /// record through the binary would be a process per check, each one an instrumented run
+    /// writes a profile for, which tripled the journey's time in CI.
     fn checked_records(
         &self,
         what: &str,
@@ -753,33 +763,63 @@ impl Plan {
         attested: &BTreeMap<String, Value>,
         void: Option<&str>,
     ) -> Value {
-        let check = |noun: &str, id: &str, tasks: bool| -> Value {
-            let copy = format!("board:{}", at[id]);
-            let mut arguments = vec![
+        let id = |of: &str| -> onetaskgraph_core::GlobalId {
+            format!("board:{}", at[of])
+                .parse()
+                .expect("a copy's qualified id")
+        };
+        let (project, tasks, document) = self.linked(|engine| async move {
+            let kind = onetaskgraph_core::attestation::AttestationKind::new(REVIEW)
+                .expect("the review's kind");
+            let bar = onetaskgraph_core::attestation::AttestationLabel::new("--bar", REVIEW_BAR)
+                .expect("the review's bar");
+            let checked = |record, of: &str| {
+                let copy = id(of);
+                let (engine, kind, bar) = (&engine, &kind, &bar);
+                async move {
+                    let checked = engine
+                        .check_attestation(record, &copy, kind, Some(bar))
+                        .await
+                        .unwrap_or_else(|error| panic!("{what}: a check of {copy}: {error}"));
+                    serde_json::to_value(checked).expect("a check serializes")
+                }
+            };
+            let project = checked(onetaskgraph_plugin_api::MetadataRecord::Project, "P").await;
+            let tasks = engine
+                .check_project_attestations(&id("P"), &kind, Some(&bar))
+                .await
+                .unwrap_or_else(|error| panic!("{what}: a check of P's tasks: {error}"));
+            let document = checked(onetaskgraph_plugin_api::MetadataRecord::Document, "D").await;
+            (
+                project,
+                serde_json::to_value(tasks).expect("a check serializes"),
+                document,
+            )
+        });
+        let mut found: BTreeMap<String, Value> = BTreeMap::new();
+        found.insert("P".to_owned(), project);
+        let mut binary: BTreeMap<&str, Value> = BTreeMap::new();
+        for (noun, of) in BINARY_CHECKED {
+            let copy = format!("board:{}", at[of]);
+            let (output, _) = self.measured_output(&[
                 noun,
                 "attestation",
                 "check",
-                copy.as_str(),
+                &copy,
                 "--kind",
                 REVIEW,
                 "--bar",
                 REVIEW_BAR,
                 "--json",
-            ];
-            if tasks {
-                arguments.push("--tasks");
-            }
-            let (output, _) = self.measured_output(&arguments);
-            serde_json::from_str(&stdout(&output)).unwrap_or_else(|error| {
+            ]);
+            let checked: Value = serde_json::from_str(&stdout(&output)).unwrap_or_else(|error| {
                 panic!(
-                    "{what}: a check of {copy} answers JSON ({error}): {}",
+                    "{what}: the binary's check of {copy} answers JSON ({error}): {}",
                     stderr(&output)
                 )
-            })
-        };
-        let mut found: BTreeMap<String, Value> = BTreeMap::new();
-        found.insert("P".to_owned(), check("project", "P", false));
-        let tasks = check("project", "P", true);
+            });
+            binary.insert(of, checked);
+        }
         let by_native: BTreeMap<String, &str> = at
             .iter()
             .map(|(id, native)| (format!("board:{native}"), id.as_str()))
@@ -789,7 +829,7 @@ impl Plan {
                 found.insert((*id).to_owned(), entry.clone());
             }
         }
-        found.insert("D".to_owned(), check("document", "D", false));
+        found.insert("D".to_owned(), document);
 
         let mut by_phase: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
         for (_, id, phase) in Self::records() {
@@ -813,6 +853,16 @@ impl Plan {
                     "{what}: {id}'s review, copied to {copy}: {checked}"
                 );
             }
+            if let Some(through_binary) = binary.get(id.as_str()) {
+                let verdict =
+                    |of: &Value| [&of["state"], &of["reason"], &of["record"]].map(Value::clone);
+                assert_eq!(
+                    verdict(through_binary),
+                    verdict(checked),
+                    "{what}: {id}'s review, copied to {copy}, read differently by the binary and \
+                     the linked engine"
+                );
+            }
             let counted = by_phase.entry(phase).or_default();
             counted.0 += 1;
             if checked["record"]["content_digest"] != attested[&id] {
@@ -824,6 +874,53 @@ impl Plan {
                "by phase": by_phase.iter().map(|(phase, (checked, rekeyed))| {
                    ((*phase).to_owned(), json!({"checked": checked, "re-keyed": rekeyed}))
                }).collect::<serde_json::Map<String, Value>>()})
+    }
+
+    /// What `work` answers of an engine linked as a Rust caller links it: built from this plan's
+    /// configuration, read from the environment each of its commands is given, and attached to
+    /// its simulated clock as its client, held present there as a command is — and detached, as
+    /// a command's process exiting detaches, by the engine and its clock being dropped.
+    fn linked<T, F: std::future::Future<Output = T>>(
+        &self,
+        work: impl FnOnce(onetaskgraph_core::Engine) -> F,
+    ) -> T {
+        let lease = self.clock.lease(self.client);
+        let attached = onetaskgraph_core::process_clock(
+            &onetaskgraph_core::Environment::from_pairs(self.clock.client_env(self.client)),
+        )
+        .expect("the clock attaches");
+        // What `Sandbox::subprocess` leaves a command of this plan's environment.
+        let environment = onetaskgraph_core::Environment::from_pairs(
+            std::env::vars()
+                .filter(|(name, _)| {
+                    !name.starts_with("ONETASKGRAPH_")
+                        && name != "HOME"
+                        && !onetaskgraph_e2e_support::common::AMBIENT_CREDENTIALS
+                            .contains(&name.as_str())
+                })
+                .chain([(
+                    "XDG_CONFIG_HOME".to_owned(),
+                    self.sandbox.config_home().to_string_lossy().into_owned(),
+                )]),
+        );
+        let loaded = onetaskgraph_core::config::load(
+            &self.sandbox.project(),
+            &environment,
+            &onetaskgraph_core::config::Layer::default(),
+        )
+        .expect("the configuration loads");
+        let answer = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("a runtime")
+            .block_on(work(onetaskgraph_core::Engine::build_with_clock(
+                &loaded.config,
+                &loaded.secrets,
+                &attached,
+            )));
+        drop(attached);
+        lease.wait_for_detach();
+        answer
     }
 
     /// Every request the host answered this plan's commands from the `from`th it recorded on:
