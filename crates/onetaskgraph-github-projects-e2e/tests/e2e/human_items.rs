@@ -1495,8 +1495,17 @@ fn a_refused_field_write_whose_issue_was_taken_back_lets_the_next_projection_cre
     let store = Store::new(Vec::new());
     let open = request("item-taken-back", &[PUBLIC_REPOSITORY]);
     store.board.fields.refuse_once(FIELD_WRITE);
+    let before = store.requests();
     let refused = store.project(&open);
     assert_ne!(refused.status.code(), Some(0));
+    // The four requests of a create, the last refused; the issue taken back; and a read saying
+    // it is gone, which is what releases the intent.
+    let mut taken_back = created_in_four().to_vec();
+    taken_back.extend([
+        super::plan_copy::operation_name(graphql::DELETE_ISSUES),
+        super::plan_copy::operation_name(graphql::ISSUE),
+    ]);
+    assert_eq!(store.operations_since(before), taken_back);
     assert!(
         stderr(&refused).contains(FIELD_WRITE),
         "{}",

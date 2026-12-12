@@ -329,6 +329,10 @@
 //! | --- | --- | --- |
 //! | new copy | 4 | ORIGIN_LOOKUPS (the origin, the board's fields and the repository's node and numeric ids together, a page of one carrier for each origin), CREATE_ISSUE filing the issue on the board and under its project, CREATED_BOARD_ITEMS once GitHub has added it, WRITE_FIELD_VALUES |
 //! | copy --create | 4 | CREATION_CONTEXT, CREATE_ISSUE, CREATED_BOARD_ITEMS, WRITE_FIELD_VALUES: the new copy with no origin to ask about |
+//! | new human task, cold | 4 | CREATION_CONTEXT_UNDER_PARENT (the board's fields, the repository's ids and the project issue it is filed under, in one read — crate-private, so not in `DOCUMENTS`), CREATE_ISSUE filing the issue on the board and under its project, CREATED_BOARD_ITEMS, WRITE_FIELD_VALUES: `project-human` held back as a copy holds a create, with no kept placement |
+//! | new human task, warm | 4 | ISSUE of the project it is filed under, whose board fields carry the kept placement's token, then CREATE_ISSUE, CREATED_BOARD_ITEMS, WRITE_FIELD_VALUES; a token that moved adds CREATION_CONTEXT |
+//! | new human task, finish refused | + 2 | DELETE_ISSUES taking the issue back, then ISSUE confirming it is gone before the intent is released; a delete that is refused adds DELETE_ISSUE, and the intent stays pending |
+//! | new human task, reconciled after its finish was refused | 5 | ORIGIN_LOOKUP finding nothing — the origin field was among the unwritten values — then SEARCH_ISSUES by the payload digest its body carries, BOARD_FIELDS, UPDATE_FIELDS writing the unwritten values, ISSUE_DEPENDENCIES; then it is bound |
 //! | bound copy | 3 | ISSUE (with the board's fields and the issue's `blockedBy`, so no BOARD_FIELDS or ISSUE_DEPENDENCIES), UPDATE_FIELDS when a board field differs, then UPDATE_ISSUE last carrying only the title, body or state that differs — none, when nothing does |
 //! | bound copy, filed under a project | 4 | the bound copy's three, and one ISSUE of the destination project its link names, read once per command |
 //! | its links, on a later write in the same command of an issue it created | + n | none read — no ISSUE_DEPENDENCIES — because they are the ones this command sent onto it; one ADD_BLOCKED_BY or REMOVE_BLOCKED_BY for each of the n links that write changes, and none for a link the issue holds |
@@ -13476,7 +13480,14 @@ impl GitHubProjectsSource {
                     .pointer(&format!("/delete{slot}/repository/id"))
                     .and_then(Value::as_str)
                     .is_some_and(|id| !id.trim().is_empty());
-                if !confirmed {
+                if confirmed {
+                    // Gone, as `delete_issue` forgets one it deleted: a later read of it — a
+                    // caller confirming it was taken back — asks GitHub rather than this
+                    // process's record of an issue that no longer exists.
+                    if self.forget(id).is_err() {
+                        left.push((*id).clone());
+                    }
+                } else {
                     left.push((*id).clone());
                 }
             }
