@@ -1,5 +1,90 @@
 use super::plan_copy::{Plan, landed, success};
+use onetaskgraph_e2e_support::images;
 use serde_json::Value;
+
+/// Record a `kind` attestation of `id` by `by` against `bar`.
+fn attest(plan: &Plan, kind: &str, id: &str, review: &str, by: &str, bar: &str) {
+    success(&plan.run(&[
+        kind, "attest", id, "--kind", review, "--by", by, "--bar", bar, "--json",
+    ]));
+}
+
+/// What `kind attestation check` answers for `id`'s `review` record against `bar`, whatever it
+/// exits with.
+fn check(plan: &Plan, kind: &str, id: &str, review: &str, bar: &str) -> Value {
+    let output = plan.run(&[
+        kind,
+        "attestation",
+        "check",
+        id,
+        "--kind",
+        review,
+        "--bar",
+        bar,
+        "--json",
+    ]);
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "no check answer: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+#[test]
+fn a_board_record_of_a_kind_the_source_lacks_is_kept_and_one_it_holds_is_replaced() {
+    let plan = Plan::new(0, Vec::new());
+    attest(&plan, "task", "notes:T-2", "plan-review", "author", "bar");
+    attest(&plan, "document", "notes:D", "plan-review", "author", "bar");
+    let (project, document, _) = plan.copy();
+    let task = format!("board:{}", landed(&project, "notes:T-2"));
+    let design = format!("board:{}", landed(&document, "notes:D"));
+    // On the board: a review of a kind only it holds, and one of the source's kind by somebody
+    // else, which the next copy replaces with the source's.
+    for (kind, id) in [("task", &task), ("document", &design)] {
+        attest(&plan, kind, id, "board-review", "board-reviewer", "bar");
+        attest(&plan, kind, id, "plan-review", "board-reviewer", "bar");
+    }
+    // The task moves at the source — a status no digest reads, so it is rewritten saying what
+    // both reviews saw — and the document's image changes under the same name: its body at the
+    // source is as it was, and the board stores it under a new URL.
+    success(&plan.run(&[
+        "task",
+        "status",
+        "set",
+        "notes:T-2",
+        "in-progress",
+        "--json",
+    ]));
+    std::fs::write(
+        plan.root.join("documents/D.assets/diagram.png"),
+        images::png(7, 60_000),
+    )
+    .unwrap();
+    let (project, document, _) = plan.copy();
+    assert_eq!(
+        format!("board:{}", landed(&project, "notes:T-2")),
+        task,
+        "{project:#}"
+    );
+    assert_eq!(
+        format!("board:{}", landed(&document, "notes:D")),
+        design,
+        "{document:#}"
+    );
+    let replaced = check(&plan, "task", &task, "plan-review", "bar");
+    assert_eq!(replaced["state"], "valid", "{replaced}");
+    assert_eq!(replaced["record"]["by"], "author", "{replaced}");
+    let kept = check(&plan, "task", &task, "board-review", "bar");
+    assert_eq!(kept["state"], "valid", "{kept}");
+    assert_eq!(kept["record"]["by"], "board-reviewer", "{kept}");
+    let replaced = check(&plan, "document", &design, "plan-review", "bar");
+    assert_eq!(replaced["record"]["by"], "author", "{replaced}");
+    // The board's own review was of the image it held before, at the URL that image was
+    // stored under: what the board holds now does not say what it reviewed.
+    let moved = check(&plan, "document", &design, "board-review", "bar");
+    assert_ne!(moved["state"], "valid", "{moved}");
+}
 
 #[test]
 fn copied_reviews_keep_the_existing_record_and_digest_contract() {

@@ -8109,22 +8109,26 @@ impl Engine {
             });
         }
         let mut attestations = self
-            .copy_attestations(&item, &edges, source.name(), AttestationOrigin::Source)
+            .copy_attestations(
+                &item,
+                &edges,
+                source.name(),
+                AttestationOrigin::Source,
+                &BTreeMap::new(),
+            )
             .await?;
         if let Some(prior) = &held {
+            // A record of a kind the source holds is replaced by the source's, so only the
+            // destination's others are read — and only they cost a read of their far ends.
             attestations.extend(
                 self.copy_attestations(
                     &prior.item,
                     &prior.edges,
                     destination.name(),
                     AttestationOrigin::Destination,
+                    &crate::attestation::records(described(&item).1),
                 )
-                .await?
-                .into_iter()
-                .filter(|attestation| {
-                    !crate::attestation::records(described(&item).1)
-                        .contains_key(attestation.record.kind.as_str())
-                }),
+                .await?,
             );
         }
         let writes = self.held_copy_writes();
@@ -11149,14 +11153,19 @@ impl Engine {
         Ok(())
     }
 
+    /// `item`'s attestation records, each read as valid, stale or malformed against what `item`
+    /// holds — but those of a kind `superseded` holds, which are left out before anything is read,
+    /// so naming the far ends of `item`'s edges costs nothing for a record the copy replaces.
     async fn copy_attestations(
         &self,
         item: &Item,
         edges: &[DependencyEdge],
         source: &SourceName,
         origin: AttestationOrigin,
+        superseded: &BTreeMap<String, Value>,
     ) -> Result<Vec<CopyAttestation>, EngineError> {
-        let records = crate::attestation::records(described(item).1);
+        let mut records = crate::attestation::records(described(item).1);
+        records.retain(|kind, _| !superseded.contains_key(kind));
         if records.is_empty() {
             return Ok(Vec::new());
         }
