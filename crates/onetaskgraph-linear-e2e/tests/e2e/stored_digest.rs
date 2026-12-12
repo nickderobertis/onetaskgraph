@@ -1773,7 +1773,27 @@ fn formatting_never_revives_a_stale_source_record_and_malformed_destination_reco
     let destination = outcome(&items, &task)["destination"]
         .as_str()
         .expect("task");
-    let record = attest(&plan, "task", destination, "plan-review");
+    // A version-1 record of the copy as Linear stores it, byte for byte: stale on the source,
+    // whose bytes Linear reformatted, and one the destination's formatting alone would clear.
+    let mut record = attest(&plan, "task", destination, "plan-review");
+    let (digest, _) = plan.exits(
+        &[
+            "task",
+            "digest",
+            destination,
+            "--exclude",
+            "workflow.counter",
+            "--json",
+        ],
+        0,
+    );
+    record["content_digest"] =
+        serde_json::from_str::<Value>(&stdout(&digest)).expect("a digest")["content_digest"]
+            .clone();
+    record
+        .as_object_mut()
+        .expect("a record")
+        .remove("digest_version");
     let path = plan
         .plan
         .join(format!("tasks/{}.md", task.trim_start_matches("plan:")));
@@ -1844,6 +1864,7 @@ fn positional_sequences_are_never_rekeyed_as_attestation_records() {
                 "by",
                 "at",
                 "content_digest",
+                "digest_version",
                 "bar",
                 "note",
                 "excludes",
@@ -1876,7 +1897,10 @@ fn positional_sequences_are_never_rekeyed_as_attestation_records() {
         held,
         &format!("  onetaskgraph.attestations: {{\"plan-review\":{positional}}}"),
     );
-    std::fs::write(&path, malformed).expect("sequence-shaped source record");
+    // Stale wherever it lands: the body moved since the review, so the sequence is carried as it
+    // came rather than omitted as one the destination's content would clear.
+    std::fs::write(&path, format!("{malformed}\nAn edit since the review.\n"))
+        .expect("sequence-shaped source record");
     assert!(
         plan.show("task", &task)["metadata"]["onetaskgraph.attestations"]["plan-review"].is_array()
     );
@@ -1926,21 +1950,12 @@ fn positional_sequences_are_never_rekeyed_as_attestation_records() {
     let destination = copied["items"][0]["destination"]
         .as_str()
         .expect("plain task");
-    let (output, _) = plan.exits(
-        &[
-            "task",
-            "digest",
-            destination,
-            "--exclude",
-            "workflow.counter",
-            "--json",
-        ],
-        0,
-    );
-    let digest: Value = serde_json::from_str(&stdout(&output)).expect("digest");
+    // The sequence reads as a record that clears where it was written, over a body Linear
+    // stores as it was sent: it would validate here if it were carried.
+    check_approval(&plan, "task", &plain, "plan-review", true);
     assert_eq!(
-        digest["content_digest"], record["content_digest"],
-        "the sequence would validate here if it were carried"
+        plan.show("task", destination)["content"],
+        plan.show("task", &plain)["content"]
     );
     assert!(
         plan.show("task", destination)["metadata"]["onetaskgraph.attestations"]["plan-review"]

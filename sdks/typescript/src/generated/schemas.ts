@@ -614,6 +614,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
         "$ref": "#/$defs/Sha256Digest"
       },
+      "digest_version": {
+        "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 1
+      },
       "bar": {
         "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
         "$ref": "#/$defs/AttestationLabel"
@@ -771,6 +778,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
             "$ref": "#/$defs/Sha256Digest"
           },
+          "digest_version": {
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
+          },
           "bar": {
             "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
             "$ref": "#/$defs/AttestationLabel"
@@ -898,6 +912,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "content_digest": {
             "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
             "$ref": "#/$defs/Sha256Digest"
+          },
+          "digest_version": {
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
           },
           "bar": {
             "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
@@ -16323,6 +16344,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "content_digest": {
             "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
             "$ref": "#/$defs/Sha256Digest"
+          },
+          "digest_version": {
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
           },
           "bar": {
             "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",

@@ -21,7 +21,7 @@ use crate::attestation::approval::{
     DocumentApprovalRequest,
 };
 use crate::attestation::approval_comment::{ApprovalComment, SchemaOne};
-use crate::attestation::{Attestation, AttestationKind, AttestationLabel, now};
+use crate::attestation::{Attestation, AttestationKind, AttestationLabel, CANONICAL_DIGEST, now};
 use crate::resolve::ResolvedSource;
 
 /// The most comments one page of a document's comments is asked for.
@@ -68,6 +68,7 @@ impl Engine {
                     .map_err(|error| refused(source, error.to_string()))?,
             },
             content_digest,
+            digest_version: CANONICAL_DIGEST,
             bar: bar.clone(),
             board_copy: id.clone(),
             actor: request.actor.clone(),
@@ -85,6 +86,7 @@ impl Engine {
             .filter(|sent| {
                 sent.kind == record.kind
                     && sent.content_digest == record.content_digest
+                    && sent.digest_version == record.digest_version
                     && sent.bar == record.bar
                     && sent.board_copy == record.board_copy
             })

@@ -16,6 +16,11 @@
 //! declaring nothing and beside a fourth configuration no budget's figure counts: the host's,
 //! copying onto a board declared private as the plan's home ([`Plan::private_home`]), half its
 //! tasks naming only a public repository and each of those viewed on a public board.
+//!
+//! Every record of the plan carries a plan review, attested through the binary before its first
+//! copy and checked on the board after each scenario: `valid` on every copy but the task the
+//! changed re-copy edited, whose review is void where it was written and stays void where it
+//! landed. Each recording's detail counts the records checked and re-keyed.
 
 use super::asset_board::{Board, Call, Kind, creations};
 use onetaskgraph_e2e_support::{
@@ -50,6 +55,10 @@ pub(super) const SCENARIOS: [&str; 3] = ["first", "changed", "unchanged"];
 /// The board size the spike's `plans` board stood at, rounded, and ten times it.
 pub(super) const SMALL: usize = 2_000;
 pub(super) const LARGE: usize = 20_000;
+
+/// The kind every record of the plan is attested under before its first copy, and the bar.
+const REVIEW: &str = "plan-review";
+const REVIEW_BAR: &str = "bar-1";
 
 /// The plan's tasks, `T-1` to `T-8`.
 pub(super) const TASKS: usize = 8;
@@ -654,6 +663,7 @@ impl Plan {
             calls: self.own_calls(before),
             phases,
             boundary,
+            attestations: Value::Null,
         }
     }
 
@@ -690,7 +700,96 @@ impl Plan {
                 screening: self.boundary_calls()[screened_before..].to_vec(),
                 calls: self.own_calls(before),
             }],
+            attestations: Value::Null,
         }
+    }
+
+    /// Every record of the plan — its project, its tasks and its document — each with the noun
+    /// that attests it and the command of a scenario that writes its copy.
+    fn records() -> Vec<(&'static str, String, &'static str)> {
+        std::iter::once(("project", "P".to_owned(), "project"))
+            .chain((1..=TASKS).map(|n| ("task", format!("T-{n}"), "project")))
+            .chain(std::iter::once(("document", "D".to_owned(), "document")))
+            .collect()
+    }
+
+    /// Attest every record of the plan in its folder, through the binary, as a plan review
+    /// before its first copy: `<noun> attest notes:<id> --kind plan-review --by ada --bar
+    /// bar-1`, answering each record's digest by its id.
+    fn attest_every_record(&self) -> BTreeMap<String, Value> {
+        Self::records()
+            .into_iter()
+            .map(|(noun, id, _)| {
+                let (attested, _) = self.measured(&[
+                    noun,
+                    "attest",
+                    &format!("notes:{id}"),
+                    "--kind",
+                    REVIEW,
+                    "--by",
+                    "ada",
+                    "--bar",
+                    REVIEW_BAR,
+                    "--json",
+                ]);
+                assert_eq!(attested["record"]["digest_version"], 2, "{id}: {attested}");
+                (id, attested["record"]["content_digest"].clone())
+            })
+            .collect()
+    }
+
+    /// Check every record's copy at `at` on the board, through the binary, holding each to
+    /// `valid` but the task `void` names, which is to be `void` with `content-moved`; answering,
+    /// by the command that wrote each, how many were checked and how many the copy re-keyed —
+    /// carry a digest other than the one `attested` holds for its source.
+    fn checked_records(
+        &self,
+        what: &str,
+        at: &Counterparts,
+        attested: &BTreeMap<String, Value>,
+        void: Option<&str>,
+    ) -> Value {
+        let mut by_phase: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        for (noun, id, phase) in Self::records() {
+            let copy = format!("board:{}", at[&id]);
+            let (output, _) = self.measured_output(&[
+                noun,
+                "attestation",
+                "check",
+                &copy,
+                "--kind",
+                REVIEW,
+                "--bar",
+                REVIEW_BAR,
+                "--json",
+            ]);
+            let checked: Value = serde_json::from_str(&stdout(&output)).unwrap_or_else(|error| {
+                panic!(
+                    "{what}: a check answers JSON ({error}): {}",
+                    stderr(&output)
+                )
+            });
+            let expected = if void == Some(id.as_str()) {
+                (json!("void"), json!("content-moved"))
+            } else {
+                (json!("valid"), Value::Null)
+            };
+            assert_eq!(
+                (checked["state"].clone(), checked["reason"].clone()),
+                expected,
+                "{what}: {id}'s review, copied to {copy}: {checked}"
+            );
+            let counted = by_phase.entry(phase).or_default();
+            counted.0 += 1;
+            if checked["record"]["content_digest"] != attested[&id] {
+                counted.1 += 1;
+            }
+        }
+        let total = |of: fn(&(u64, u64)) -> u64| by_phase.values().map(of).sum::<u64>();
+        json!({"checked": total(|counted| counted.0), "re-keyed": total(|counted| counted.1),
+               "by phase": by_phase.iter().map(|(phase, (checked, rekeyed))| {
+                   ((*phase).to_owned(), json!({"checked": checked, "re-keyed": rekeyed}))
+               }).collect::<serde_json::Map<String, Value>>()})
     }
 
     /// Every request the host answered this plan's commands from the `from`th it recorded on:
@@ -733,6 +832,9 @@ pub(super) struct Scenario {
     pub phases: Vec<(&'static str, std::time::Duration, std::time::Duration)>,
     /// Each command's boundary commands beside its requests.
     pub boundary: Vec<Phase>,
+    /// What the plan's attestation records read as on the board after it, by the command that
+    /// wrote each — see [`Plan::checked_records`] — or `null` where nothing checked them.
+    pub attestations: Value,
 }
 
 /// The points one request of each kind costs against the primary GraphQL allowance, as the
@@ -938,19 +1040,23 @@ fn cost(scenario: &Scenario) -> Cost {
         writes,
         seconds: json!({"simulated seconds by phase": phases, "requests by operation": requests,
                         "milliseconds charged by kind": latencies, "shape by phase": shapes,
-                        "screening": screening_calls(scenario)}),
+                        "screening": screening_calls(scenario),
+                        "attestation records": scenario.attestations}),
         real_detail: json!({"real seconds by phase": scenario
             .phases
             .iter()
             .map(|(kind, _, real)| (*kind, real.as_secs_f64()))
-            .collect::<BTreeMap<&str, f64>>()}),
+            .collect::<BTreeMap<&str, f64>>(),
+            "attestation records": scenario.attestations}),
         points_detail: json!({"points": points, "points by operation": points_by,
                               "requests by operation": requests, "shape by phase": shapes,
-                              "screening": screening_calls(scenario)}),
+                              "screening": screening_calls(scenario),
+                              "attestation records": scenario.attestations}),
         writes_detail: json!({"writes": writes, "writes by mutation": creations_by,
                               "field values by field": values_by_field,
                               "requests": scenario.calls.iter().filter(|call| creations(&call.path, &call.bytes) > 0).count(),
-                              "screening": screening_calls(scenario)}),
+                              "screening": screening_calls(scenario),
+                              "attestation records": scenario.attestations}),
     }
 }
 
@@ -1641,19 +1747,23 @@ fn scenarios_of(plan: &Plan, screened: bool) -> Measured {
         }
     };
 
-    let first = plan.copy_timed();
+    // Every record of the plan carries a plan review, recorded before its first copy.
+    let attested = plan.attest_every_record();
+
+    let mut first = plan.copy_timed();
     never_walks("the first copy", &first.calls);
     let at = counterparts(&first.project, &first.document);
     holds_the_plan(plan, &at, None);
     holds_the_views(plan, &at, None);
     screening("the first copy", &first);
+    first.attestations = plan.checked_records("the first copy", &at, &attested, None);
 
     let edited = format!(
         "{}An edit made since the last copy.\n",
         plan.generated.tasks[3]
     );
     plan.write_task(4, &edited, true);
-    let changed = plan.copy_timed();
+    let mut changed = plan.copy_timed();
     never_walks("the re-copy after one task changed", &changed.calls);
     assert_eq!(
         counterparts(&changed.project, &changed.document),
@@ -1663,13 +1773,22 @@ fn scenarios_of(plan: &Plan, screened: bool) -> Measured {
     holds_the_plan(plan, &at, Some((4, &edited)));
     holds_the_views(plan, &at, Some((4, &edited)));
     screening("the re-copy after one task changed", &changed);
+    // The edited task's review is void where it was written, and stays void where it landed.
+    changed.attestations = plan.checked_records(
+        "the re-copy after one task changed",
+        &at,
+        &attested,
+        Some("T-4"),
+    );
 
-    let unchanged = plan.copy_timed();
+    let mut unchanged = plan.copy_timed();
     never_walks("the unchanged re-copy", &unchanged.calls);
     assert_eq!(counterparts(&unchanged.project, &unchanged.document), at);
     holds_the_plan(plan, &at, Some((4, &edited)));
     holds_the_views(plan, &at, Some((4, &edited)));
     screening("the unchanged re-copy", &unchanged);
+    unchanged.attestations =
+        plan.checked_records("the unchanged re-copy", &at, &attested, Some("T-4"));
 
     (
         [

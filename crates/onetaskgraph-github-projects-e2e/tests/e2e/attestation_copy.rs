@@ -1,5 +1,120 @@
-use super::plan_copy::{Plan, landed, success};
+use super::plan_copy::{Plan, landed, success, tally};
+use onetaskgraph_e2e_support::images;
 use serde_json::Value;
+use std::collections::BTreeMap;
+
+/// Record a `kind` attestation of `id` by `by` against `bar`.
+fn attest(plan: &Plan, kind: &str, id: &str, review: &str, by: &str, bar: &str) {
+    success(&plan.run(&[
+        kind, "attest", id, "--kind", review, "--by", by, "--bar", bar, "--json",
+    ]));
+}
+
+/// What `kind attestation check` answers for `id`'s `review` record against `bar`, whatever it
+/// exits with.
+fn check(plan: &Plan, kind: &str, id: &str, review: &str, bar: &str) -> Value {
+    let output = plan.run(&[
+        kind,
+        "attestation",
+        "check",
+        id,
+        "--kind",
+        review,
+        "--bar",
+        bar,
+        "--json",
+    ]);
+    serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
+        panic!(
+            "no check answer: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )
+    })
+}
+
+/// The requests of a repeat copy of the plan, by operation: of the plan unchanged, and of it
+/// after a reviewed task's content changed.
+fn recopies(reviewed: bool) -> [BTreeMap<String, usize>; 2] {
+    let plan = Plan::new(0, Vec::new());
+    if reviewed {
+        for (kind, id) in [
+            ("project", "notes:P"),
+            ("task", "notes:T-2"),
+            ("document", "notes:D"),
+        ] {
+            attest(&plan, kind, id, "plan-review", "reviewer", "bar");
+        }
+    }
+    plan.copy();
+    let (_, _, unchanged) = plan.copy();
+    plan.write_task(2, "The second task, revised.\n", true);
+    let (_, _, changed) = plan.copy();
+    [tally(&unchanged), tally(&changed)]
+}
+
+#[test]
+fn a_repeat_copy_of_a_reviewed_plan_sends_what_an_unreviewed_one_sends() {
+    // A review the copy carries is settled over what it composed, and the destination's own
+    // record of a kind the source holds is replaced without its edges' far ends being named: so
+    // carrying reviews costs a repeat copy no request at all — nor the copy of a task whose
+    // review its change voided.
+    assert_eq!(recopies(true), recopies(false));
+}
+
+#[test]
+fn a_board_record_of_a_kind_the_source_lacks_is_kept_and_one_it_holds_is_replaced() {
+    let plan = Plan::new(0, Vec::new());
+    attest(&plan, "task", "notes:T-2", "plan-review", "author", "bar");
+    attest(&plan, "document", "notes:D", "plan-review", "author", "bar");
+    let (project, document, _) = plan.copy();
+    let task = format!("board:{}", landed(&project, "notes:T-2"));
+    let design = format!("board:{}", landed(&document, "notes:D"));
+    // On the board: a review of a kind only it holds, and one of the source's kind by somebody
+    // else, which the next copy replaces with the source's.
+    for (kind, id) in [("task", &task), ("document", &design)] {
+        attest(&plan, kind, id, "board-review", "board-reviewer", "bar");
+        attest(&plan, kind, id, "plan-review", "board-reviewer", "bar");
+    }
+    // The task moves at the source — a status no digest reads, so it is rewritten saying what
+    // both reviews saw — and the document's image changes under the same name: its body at the
+    // source is as it was, and the board stores it under a new URL.
+    success(&plan.run(&[
+        "task",
+        "status",
+        "set",
+        "notes:T-2",
+        "in-progress",
+        "--json",
+    ]));
+    std::fs::write(
+        plan.root.join("documents/D.assets/diagram.png"),
+        images::png(7, 60_000),
+    )
+    .unwrap();
+    let (project, document, _) = plan.copy();
+    assert_eq!(
+        format!("board:{}", landed(&project, "notes:T-2")),
+        task,
+        "{project:#}"
+    );
+    assert_eq!(
+        format!("board:{}", landed(&document, "notes:D")),
+        design,
+        "{document:#}"
+    );
+    let replaced = check(&plan, "task", &task, "plan-review", "bar");
+    assert_eq!(replaced["state"], "valid", "{replaced}");
+    assert_eq!(replaced["record"]["by"], "author", "{replaced}");
+    let kept = check(&plan, "task", &task, "board-review", "bar");
+    assert_eq!(kept["state"], "valid", "{kept}");
+    assert_eq!(kept["record"]["by"], "board-reviewer", "{kept}");
+    let replaced = check(&plan, "document", &design, "plan-review", "bar");
+    assert_eq!(replaced["record"]["by"], "author", "{replaced}");
+    // The board's own review was of the image it held before, at the URL that image was
+    // stored under: what the board holds now does not say what it reviewed.
+    let moved = check(&plan, "document", &design, "board-review", "bar");
+    assert_ne!(moved["state"], "valid", "{moved}");
+}
 
 #[test]
 fn copied_reviews_keep_the_existing_record_and_digest_contract() {
@@ -68,19 +183,23 @@ fn copied_reviews_keep_the_existing_record_and_digest_contract() {
         let mut record = checked["record"].clone();
         record["content_digest"] = original["content_digest"].clone();
         assert_eq!(record, original);
+        assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
         if kind == "task" {
-            let digest = success(&plan.run(&[
-                "task",
-                "digest",
-                &destination,
-                "--exclude",
-                "workflow.counter",
-                "--json",
-            ]));
-            assert_eq!(
-                digest["content_digest"],
-                checked["record"]["content_digest"]
-            );
+            // `task digest` answers the version-1 digest it always has, of the copy as of its
+            // source: the record is a version-2 digest, and the two are not the same key.
+            let digest = |id: &str| {
+                success(&plan.run(&[
+                    "task",
+                    "digest",
+                    id,
+                    "--exclude",
+                    "workflow.counter",
+                    "--json",
+                ]))["content_digest"]
+                    .clone()
+            };
+            assert_eq!(digest(&destination), digest(source));
+            assert_ne!(digest(&destination), checked["record"]["content_digest"]);
         }
         let changed_bar = plan.run(&[
             kind,
@@ -135,5 +254,13 @@ fn a_legacy_record_is_checkable_before_and_after_github_copy() {
         "--json",
     ]));
     assert_eq!(checked["state"], "valid");
-    assert_eq!(checked["record"], record);
+    // Valid where it was written, the record lands re-keyed under the canonical digest of what
+    // the board holds, every other member as it was.
+    let mut landed = checked["record"].clone();
+    assert_eq!(landed["digest_version"], 2, "{landed}");
+    assert_ne!(landed["content_digest"], record["content_digest"]);
+    let landed = landed.as_object_mut().expect("a record");
+    landed.remove("digest_version");
+    landed.insert("content_digest".into(), record["content_digest"].clone());
+    assert_eq!(Value::Object(landed.clone()), record);
 }

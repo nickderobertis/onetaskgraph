@@ -2127,3 +2127,181 @@ fn a_stored_record_that_does_not_read_as_one_is_never_undone() {
         rewritten
     );
 }
+
+/// A design whose presentation a store may change without changing what it says: a list straight
+/// after its paragraph, a nested list of one `-` item and a `~~~` fence.
+const PRESENTED: &str = "The design, as drafted.\n\
+- Hash what it says.\n  \
+  - Keep every word.\n\
+\n\
+~~~sh\n\
+onetaskgraph document approval snapshot\n\
+~~~\n";
+
+/// What reformats [`PRESENTED`] alone: a blank line before the list, the one nested `-` bullet
+/// as `*`, and the fence in backticks.
+const PRESENTATION: [(&str, &str); 4] = [
+    ("drafted.\n- Hash", "drafted.\n\n- Hash"),
+    ("  - Keep", "  * Keep"),
+    ("~~~sh", "```sh"),
+    ("\n~~~", "\n```"),
+];
+
+/// What changes one word of [`PRESENTED`].
+const ONE_WORD: [(&str, &str); 1] = [("every word", "each word")];
+
+impl Store {
+    /// The document `id` names in `store`, as that store holds it whole — the folder's file,
+    /// the board item's body, Linear's stored content — metadata slot and all.
+    fn held(&self, store: &str, id: &str) -> String {
+        let native = id.split_once(':').expect("a qualified id").1;
+        match self.editor(store) {
+            Editor::Folder(file) => std::fs::read_to_string(file).expect("the document's file"),
+            Editor::Board(board) => board.body(native).as_str().expect("a body").to_owned(),
+            Editor::Linear(linear) => linear
+                .long_form("documents", native)
+                .expect("the held document"),
+        }
+    }
+
+    /// Put `held` back as the whole of the document `id` names in `store`, as a person would.
+    fn hold(&self, store: &str, id: &str, held: &str) {
+        let native = id.split_once(':').expect("a qualified id").1;
+        match self.editor(store) {
+            Editor::Folder(file) => std::fs::write(file, held).expect("an edit"),
+            Editor::Board(board) => board.edit_body(native, held),
+            Editor::Linear(linear) => linear.edit_document_content(native, held),
+        }
+    }
+
+    /// Make each of `edits` once in the document `id` names in `store`, by hand.
+    fn rewrite(&self, store: &str, id: &str, edits: &[(&str, &str)]) {
+        let mut held = self.held(store, id);
+        for (from, to) in edits {
+            assert!(held.contains(from), "{store}: {from:?} is in {held}");
+            held = held.replacen(from, to, 1);
+        }
+        self.hold(store, id, &held);
+    }
+
+    /// Hold `id`'s check of [`KIND`] against [`BAR`] to `state` and `reason`, answering its
+    /// record.
+    fn holds(&self, id: &str, state: &str, reason: Value, why: &str) -> Value {
+        let checked = self.check(id, KIND, Some(BAR));
+        assert_eq!(
+            (&checked["state"], &checked["reason"]),
+            (&json!(state), &reason),
+            "{id}: {why}: {checked}"
+        );
+        checked["record"].clone()
+    }
+
+    /// The version-1 digest of the document `id` as it stands, over its body's bytes, as the
+    /// release before `digest_version` took it.
+    fn raw_digest(&self, id: &str) -> Value {
+        let shown = self.shown(id);
+        let metadata: std::collections::BTreeMap<String, Value> =
+            serde_json::from_value(shown["metadata"].clone()).expect("a metadata map");
+        let digest = onetaskgraph_core::attestation::content_digest(
+            &onetaskgraph_core::attestation::Authored {
+                title: shown["title"].as_str().expect("a title"),
+                content: shown["content"].as_str(),
+                repositories: &[],
+                metadata: &metadata,
+                depends_on: Vec::new(),
+            },
+            &[],
+        );
+        serde_json::to_value(digest).expect("a digest")
+    }
+}
+
+#[test]
+fn an_approval_survives_a_reformat_of_its_document_and_not_a_changed_word_on_every_store() {
+    let store = Store::hosted();
+    let body = store.sandbox.subdirectory("inputs").join("design.md");
+    std::fs::write(&body, PRESENTED).expect("a body file");
+    let body = body.to_str().expect("a UTF-8 path").to_owned();
+    for (noun, extra) in [
+        ("project", &["--title", "The plan"][..]),
+        (
+            "document",
+            &["--project", "plan-1", "--title", "Design"][..],
+        ),
+    ] {
+        let id = if noun == "project" {
+            "plan-1"
+        } else {
+            "design"
+        };
+        let mut arguments = vec![noun, "create", "notes", "--id", id, "--body-file", &body];
+        arguments.extend_from_slice(extra);
+        arguments.push("--no-interactive");
+        store.exits(&arguments, None, 0);
+    }
+    // Each hosted copy is made before the folder's own approval, so none carries a record.
+    let designs: Vec<(&str, String)> = ["board", "linear", "notes"]
+        .into_iter()
+        .map(|name| (name, store.design_in(name)))
+        .collect();
+
+    for (name, id) in &designs {
+        let unchanged = store.held(name, id);
+        store.record(&request(&store.snapshot(id, BAR), "ada", None), BAR);
+        let record = store.holds(id, "valid", Value::Null, "freshly approved");
+        assert_eq!(record["digest_version"], 2, "{name}: {record}");
+        // Where the record is held says so too: the folder's front matter, a hosted comment.
+        if *name == "notes" {
+            assert!(
+                store.held(name, id).contains("\"digest_version\":2"),
+                "{}",
+                store.held(name, id)
+            );
+        } else {
+            let comments = store.approval_comments(name, id);
+            assert_eq!(comments.len(), 1, "{name}: {comments:?}");
+            assert_eq!(
+                ApprovalComment::read(&comments[0].1)
+                    .expect("a record")
+                    .digest_version,
+                2,
+                "{name}"
+            );
+        }
+
+        store.rewrite(name, id, &PRESENTATION);
+        store.holds(id, "valid", Value::Null, "reformatted, it says the same");
+        store.rewrite(name, id, &ONE_WORD);
+        store.holds(id, "void", json!("content-moved"), "one word changed");
+
+        if *name == "notes" {
+            continue;
+        }
+        // The comment the release before `digest_version` wrote: version 1, over the bytes.
+        store.hold(name, id, &unchanged);
+        let (comment, written) = store.approval_comments(name, id).remove(0);
+        let mut earlier = ApprovalComment::read(&written).expect("a record");
+        earlier.digest_version = 1;
+        earlier.content_digest = serde_json::from_value(store.raw_digest(id)).expect("a digest");
+        let earlier = earlier.body(if *name == "board" {
+            "github-projects"
+        } else {
+            "linear"
+        });
+        assert!(!earlier.contains("digest_version"), "{earlier}");
+        match store.editor(name) {
+            Editor::Board(board) => board.edit_comment(&comment, &earlier),
+            Editor::Linear(linear) => linear.edit_comment(&comment, &earlier),
+            Editor::Folder(_) => unreachable!("only a hosted store holds a comment"),
+        }
+        let record = store.holds(id, "valid", Value::Null, "an earlier release's approval");
+        assert_eq!(record.get("digest_version"), None, "{name}: {record}");
+        store.rewrite(name, id, &PRESENTATION);
+        store.holds(
+            id,
+            "void",
+            json!("content-moved"),
+            "version 1 is over the bytes, so a reformat moves it",
+        );
+    }
+}

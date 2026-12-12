@@ -984,6 +984,27 @@ fn without_titles(line: &str, sent: &str, titles: &BTreeMap<String, String>) -> 
     plain
 }
 
+/// Whether Linear, written `sent`, stored its bare address `destination` as a link under `label`
+/// of its own: `sent` holds the address bare, and `label` is what Linear reports that address's
+/// record by — an issue's identifier, or the title `titles` holds for the document or project at
+/// that address, a heading's fragment after it included. Any other label is a change of wording.
+#[must_use]
+pub fn linear_titled(
+    destination: &str,
+    label: &str,
+    sent: &str,
+    titles: &BTreeMap<String, String>,
+) -> bool {
+    let titled = issue_identifier(destination) == Some(label)
+        || titles.iter().any(|(address, title)| {
+            title == label
+                && destination
+                    .strip_prefix(address.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('#'))
+        });
+    titled && holds_bare(sent, destination)
+}
+
 /// Whether `line` holds `target` other than as a link's destination.
 fn holds_bare(line: &str, target: &str) -> bool {
     line.match_indices(target)
