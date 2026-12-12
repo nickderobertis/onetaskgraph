@@ -2786,3 +2786,372 @@ fn the_canonical_digest_fixtures_are_what_the_linear_double_stores() {
          ONETASKGRAPH_BLESS_CANONICAL_FIXTURES=1 and review the diff"
     );
 }
+
+/// The plan the released v0.19.2 binary wrote — the release before `digest_version` — as
+/// `fixtures/attestations/v0.19.2` holds it, each file where the folder keeps it.
+const V0_19_2: [(&str, &str, &str); 5] = [
+    (
+        "projects",
+        "launch.md",
+        include_str!("fixtures/attestations/v0.19.2/projects/launch.md"),
+    ),
+    (
+        "tasks",
+        "carry-reviews.md",
+        include_str!("fixtures/attestations/v0.19.2/tasks/carry-reviews.md"),
+    ),
+    (
+        "tasks",
+        "follow-up.md",
+        include_str!("fixtures/attestations/v0.19.2/tasks/follow-up.md"),
+    ),
+    (
+        "tasks",
+        "launch-it.md",
+        include_str!("fixtures/attestations/v0.19.2/tasks/launch-it.md"),
+    ),
+    (
+        "documents",
+        "design.md",
+        include_str!("fixtures/attestations/v0.19.2/documents/design.md"),
+    ),
+];
+
+/// The kind the design document is approved under, through the approval protocol.
+const APPROVAL: &str = "design-approval";
+
+/// The folder `notes` holding [`V0_19_2`], beside an empty loopback Linear `linear`.
+fn the_plan_v0_19_2_wrote() -> Plan {
+    let mut plan = Plan::new(false);
+    let (linear, held) = linear_workspace(
+        &plan.sandbox,
+        json!({"tasks": [], "projects": [], "documents": [], "labels": [],
+               "task_dependencies": [], "project_dependencies": []}),
+    );
+    plan.linear = Some(held);
+    plan.sandbox.project_document(&document(&json!({
+        "notes": {"plugin": "local-md", "config": {"root": plan.notes}},
+        "linear": {"plugin": "linear", "config": linear},
+    })));
+    plan.sandbox.secrets_file("LINEAR_API_KEY=fixture-key\n");
+    for (directory, name, text) in V0_19_2 {
+        let held = plan.notes.join(directory);
+        std::fs::create_dir_all(&held).expect("the folder's directory");
+        std::fs::write(held.join(name), text).expect("a recorded file");
+    }
+    plan
+}
+
+impl Plan {
+    /// The record `noun ID`'s check of `kind` answers, held to `state` and `reason`.
+    fn checked_record(
+        &self,
+        noun: &str,
+        id: &str,
+        kind: &str,
+        state: &str,
+        reason: Value,
+    ) -> Value {
+        let checked = self.json_exiting(
+            &[
+                noun,
+                "attestation",
+                "check",
+                id,
+                "--kind",
+                kind,
+                "--bar",
+                BAR,
+            ],
+            if state == "valid" { 0 } else { 3 },
+        );
+        assert_eq!(
+            (&checked["state"], &checked["reason"]),
+            (&json!(state), &reason),
+            "{noun} {id}: {checked}"
+        );
+        checked["record"].clone()
+    }
+
+    /// Approve the document `id` through the approval protocol: a snapshot, then a record of
+    /// [`APPROVAL`] under the key it answered.
+    fn approve(&self, id: &str) {
+        let snapshot = self.json(&[
+            "document", "approval", "snapshot", id, "--kind", APPROVAL, "--bar", BAR,
+        ]);
+        let request = json!({"board_copy": snapshot["board_copy"], "key": snapshot["key"],
+                             "actor": "user:ada", "on_behalf_of": null});
+        let output = self
+            .sandbox
+            .command()
+            .args([
+                "document", "approval", "record", "--kind", APPROVAL, "--bar", BAR, "--json",
+            ])
+            .write_stdin(request.to_string())
+            .assert()
+            .get_output()
+            .clone();
+        assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    }
+
+    /// The content `noun show ID` reads.
+    fn content(&self, noun: &str, id: &str) -> String {
+        self.json(&[noun, "show", id])["items"][0]["item"]["content"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{id} holds content"))
+            .to_owned()
+    }
+}
+
+#[test]
+fn a_record_the_release_before_digest_versions_wrote_checks_under_version_one() {
+    let plan = the_plan_v0_19_2_wrote();
+    for (noun, id) in [("project", "notes:launch"), ("task", "notes:carry-reviews")] {
+        let record = plan.checked_record(noun, id, KIND, "valid", Value::Null);
+        assert_eq!(
+            record.get("digest_version"),
+            None,
+            "{id}: a version-1 record is read back as it was written, naming no version"
+        );
+    }
+
+    // The version-1 digest is the one that release computed, through the verb and the library.
+    for (id, digest) in [
+        (
+            "notes:carry-reviews",
+            "sha256:6cb882ce2b5ae589e9e3f339d5a38a7edecd88c1f71fad28f548d9ce64e0f72d",
+        ),
+        (
+            "notes:follow-up",
+            "sha256:48b20c1d079ccb76dc715ee1d1e3869e3f323ba7c1a2991f272e7c721879f2d0",
+        ),
+        (
+            "notes:launch-it",
+            "sha256:98bc7fa216692d1d5431a582fbcb5121637fa8d294b92c3ba43ebde7114580fa",
+        ),
+    ] {
+        assert_eq!(
+            plan.json(&["task", "digest", id])["content_digest"],
+            digest,
+            "{id}: `task digest` answers what v0.19.2 answered"
+        );
+    }
+    let shown = plan.json(&["task", "show", "notes:follow-up"])["items"][0]["item"].clone();
+    let metadata: std::collections::BTreeMap<String, Value> =
+        serde_json::from_value(shown["metadata"].clone()).expect("a metadata map");
+    let authored = onetaskgraph_core::attestation::Authored {
+        title: shown["title"].as_str().expect("a title"),
+        content: shown["content"].as_str(),
+        repositories: &[],
+        metadata: &metadata,
+        depends_on: Vec::new(),
+    };
+    assert_eq!(
+        serde_json::to_value(onetaskgraph_core::attestation::content_digest(
+            &authored,
+            &[]
+        ))
+        .expect("a digest"),
+        json!("sha256:48b20c1d079ccb76dc715ee1d1e3869e3f323ba7c1a2991f272e7c721879f2d0"),
+        "`content_digest` is the version-1 digest, over the body's bytes"
+    );
+
+    // Version 1 is over the bytes: one bullet's character moves it.
+    plan.hand_edit("tasks", "notes:carry-reviews", "- Read each", "* Read each");
+    plan.checked_record(
+        "task",
+        "notes:carry-reviews",
+        KIND,
+        "void",
+        json!("content-moved"),
+    );
+
+    // A version this release does not know is never read as one it does.
+    plan.hand_edit(
+        "projects",
+        "notes:launch",
+        "\"bar\":\"bar-1\"}",
+        "\"bar\":\"bar-1\",\"digest_version\":3}",
+    );
+    plan.checked_record(
+        "project",
+        "notes:launch",
+        KIND,
+        "void",
+        json!("content-moved"),
+    );
+}
+
+#[test]
+fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid() {
+    let plan = the_plan_v0_19_2_wrote();
+    let linear = plan.linear.as_ref().expect("the loopback Linear");
+    linear.rewrite_markdown_on_write(crate::fixtures::LinearMarkdown::Measured);
+
+    // The document the design names by its bare Linear address is one of the plan's, copied
+    // there before: the plan's own record of it, revised since, so the copy writes it again and
+    // holds the title it wrote it with. Linear links its bare address under that title.
+    let reference = plan.notes.join("documents").join("reference.md");
+    std::fs::write(
+        &reference,
+        "---\ntitle: Reference design\nproject: launch\n---\nThe earlier draft.\n",
+    )
+    .expect("the reference document");
+    plan.json(&[
+        "project",
+        "copy",
+        "notes:launch",
+        "--to",
+        "linear",
+        "--no-tasks",
+        "--no-interactive",
+    ]);
+    let referenced = plan.json(&["document", "copy", "notes:reference", "--to", "linear"]);
+    let referenced = referenced["items"][0]["destination"]
+        .as_str()
+        .unwrap_or_else(|| panic!("the reference landed: {referenced}"))
+        .to_owned();
+    let address = plan.json(&["document", "show", &referenced])["items"][0]["item"]["url"]
+        .as_str()
+        .expect("the reference's Linear address")
+        .to_owned();
+    plan.hand_edit(
+        "documents",
+        "notes:design",
+        "https://linear.app/fixture/document/reference-design-1a2b",
+        &address,
+    );
+    plan.hand_edit(
+        "documents",
+        "notes:reference",
+        "The earlier draft.",
+        "The earlier draft, revised.",
+    );
+
+    for id in ["notes:follow-up", "notes:launch-it"] {
+        assert_eq!(plan.attest("task", id)["digest_version"], 2, "{id}");
+    }
+    plan.approve("notes:design");
+
+    // Before the copy: the two versions side by side, each read under its own.
+    let tasks = ["notes:carry-reviews", "notes:follow-up", "notes:launch-it"];
+    assert_eq!(
+        task_states(&plan, "notes:launch"),
+        sorted(tasks.iter().map(|id| valid(id)).collect())
+    );
+    for (id, version) in [
+        ("notes:carry-reviews", Value::Null),
+        ("notes:follow-up", json!(2)),
+        ("notes:launch-it", json!(2)),
+    ] {
+        let record = plan.checked_record("task", id, KIND, "valid", Value::Null);
+        assert_eq!(
+            record.get("digest_version").cloned().unwrap_or_default(),
+            version,
+            "{id}"
+        );
+    }
+    let design = plan.checked_record("document", "notes:design", APPROVAL, "valid", Value::Null);
+    assert_eq!(
+        design["digest_version"], 2,
+        "an approval records the canonical digest"
+    );
+
+    let copied = copy_plan(&plan, "notes:launch", "linear");
+
+    // Linear stored each body otherwise than it was sent, relabelled addresses included.
+    let follow_up = landed(&copied, "notes:follow-up");
+    let stored = plan.content("task", &follow_up);
+    assert!(
+        stored.contains("[TES2-7](https://linear.app/fixture/issue/TES2-7)"),
+        "the bare issue address is stored under its identifier: {stored}"
+    );
+    let landed_design = landed(&copied, "notes:design");
+    let stored_design = plan.content("document", &landed_design);
+    assert!(
+        stored_design.contains(&format!("[Reference design]({address})")),
+        "the bare document address is stored under its title: {stored_design}"
+    );
+    let carried = landed(&copied, "notes:carry-reviews");
+    let stored_carried = plan.content("task", &carried);
+    assert!(
+        stored_carried.contains("```sh") && !stored_carried.contains("~~~"),
+        "the tilde fence is stored as backticks: {stored_carried}"
+    );
+
+    // On the copy every record is valid, under the canonical digest.
+    let copies: Vec<String> = tasks.iter().map(|id| landed(&copied, id)).collect();
+    assert_eq!(
+        task_states(&plan, &landed(&copied, "notes:launch")),
+        sorted(copies.iter().map(|id| valid(id)).collect()),
+        "{copied}"
+    );
+    for id in &copies {
+        let record = plan.checked_record("task", id, KIND, "valid", Value::Null);
+        assert_eq!(
+            record["digest_version"], 2,
+            "{id}: re-keyed under version 2"
+        );
+    }
+    let project = plan.checked_record(
+        "project",
+        &landed(&copied, "notes:launch"),
+        KIND,
+        "valid",
+        Value::Null,
+    );
+    assert_eq!(project["digest_version"], 2);
+    let design = plan.checked_record("document", &landed_design, APPROVAL, "valid", Value::Null);
+    assert_eq!(design["digest_version"], 2);
+
+    // A word changed on the copy voids that copy's record and no other.
+    let native = follow_up.split_once(':').expect("qualified").1;
+    let held = linear.long_form("tasks", native).expect("the copied issue");
+    assert!(held.contains("before launch"), "{held}");
+    linear.edit_description(native, &held.replacen("before launch", "before release", 1));
+    assert_eq!(
+        task_states(&plan, &landed(&copied, "notes:launch")),
+        sorted(
+            copies
+                .iter()
+                .map(|id| {
+                    if *id == follow_up {
+                        (id.clone(), json!("void"), json!("content-moved"))
+                    } else {
+                        valid(id)
+                    }
+                })
+                .collect()
+        )
+    );
+}
+
+#[test]
+fn a_record_void_where_it_was_written_is_still_void_on_a_rewriting_linear() {
+    let plan = the_plan_v0_19_2_wrote();
+    plan.hand_edit("tasks", "notes:carry-reviews", "each record", "each entry");
+    plan.checked_record(
+        "task",
+        "notes:carry-reviews",
+        KIND,
+        "void",
+        json!("content-moved"),
+    );
+    plan.linear
+        .as_ref()
+        .expect("the loopback Linear")
+        .rewrite_markdown_on_write(crate::fixtures::LinearMarkdown::Measured);
+    let copied = copy_plan(&plan, "notes:launch", "linear");
+    let record = plan.checked_record(
+        "task",
+        &landed(&copied, "notes:carry-reviews"),
+        KIND,
+        "void",
+        json!("content-moved"),
+    );
+    assert_eq!(
+        record.get("digest_version"),
+        None,
+        "a void record is carried as it was, never re-keyed: {record}"
+    );
+}

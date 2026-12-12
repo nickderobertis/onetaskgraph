@@ -82,7 +82,10 @@ version the record names, before transferring it. It preserves kind, attester, t
 and exclusions, and writes the record as `digest_version` 2: the digest taken over the canonical
 Markdown form of the content the destination reports storing, by the dependency lineage rules
 as before. It does so wherever that content is canonically equal to the source's or equivalent
-under the comparison below, so a record from any release, version 1 included, is carried onto a
+under the comparison below — or equal once each link Linear made of an address the source held
+bare is read as that address: an issue's under its identifier, and a document's or a project's
+under the title the copy wrote it with — a document or project the copy did not write is not read
+for its title, so its address relabelled is a change of wording — so a record from any release, version 1 included, is carried onto a
 copy that checks valid under its tracker's later rewrites. Invalid source records are carried unchanged and cannot
 acquire clearance through copying; if destination formatting would accidentally validate a stale record, it is
 omitted instead. Malformed records stay malformed; only JSON objects are eligible for re-keying.

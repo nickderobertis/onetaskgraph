@@ -65,8 +65,10 @@
 //!
 //! A relabel is not presentation: a bare address stored as a link under an issue's identifier
 //! or a document's title replaces the address's characters with other words, and voids a record
-//! checked directly against it. A copy carries a review across one through its own titles-aware
-//! comparison instead, and re-keys it over the content the destination stored. Nor is Linear's
+//! checked directly against it. A copy carries a review across one instead, comparing the source's
+//! form with the stored body's read with each such link to an address the source held bare as that
+//! address (`canonical::canonical_markdown_relabelled`, `section_links::linear_titled`), and re-keys
+//! it over the content the destination stored. Nor is Linear's
 //! editor shortcut `>>> <summary>` … `>>>`, which the loopback Linear stores as a `+++` section:
 //! in CommonMark the one is nested block quotes and the other paragraphs, and no copy sends it —
 //! a copy writes a collapsible block as its `+++` section directly
@@ -1181,6 +1183,90 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
 
     /// The version-2 digest of each corpus body, as a task, pinned: a change to the form, or to
     /// the parser beneath it, that moves any of them is a version 3, not an edit of version 2.
+    #[test]
+    fn a_copy_reads_an_address_linear_labelled_by_what_it_reported_as_the_bare_address_sent() {
+        let sent = "See https://linear.app/w/issue/TES2-7, https://linear.app/w/document/d-1a2b \
+                    and https://linear.app/w/project/p-3c4d.";
+        // What the copy wrote there, by address: the document's and the project's titles.
+        let titles = BTreeMap::from([
+            (
+                "https://linear.app/w/document/d-1a2b".to_owned(),
+                "Reference design".to_owned(),
+            ),
+            (
+                "https://linear.app/w/project/p-3c4d".to_owned(),
+                "Launch".to_owned(),
+            ),
+        ]);
+        let reads = |stored: &str, titles: &BTreeMap<String, String>| {
+            canonical::canonical_markdown_relabelled(stored, &|destination, label| {
+                crate::section_links::linear_titled(destination, label, sent, titles)
+            }) == canonical::canonical_markdown(sent)
+        };
+        let titled = "See [TES2-7](https://linear.app/w/issue/TES2-7), \
+                      [Reference design](https://linear.app/w/document/d-1a2b) \
+                      and [Launch](https://linear.app/w/project/p-3c4d).";
+        assert!(
+            reads(titled, &titles),
+            "each address under what the destination reported it by says what was sent"
+        );
+        for (stored, why) in [
+            (
+                "See [TES2-8](https://linear.app/w/issue/TES2-7), \
+                 [Reference design](https://linear.app/w/document/d-1a2b) \
+                 and [Launch](https://linear.app/w/project/p-3c4d).",
+                "an issue under another identifier",
+            ),
+            (
+                "See [TES2-7](https://linear.app/w/issue/TES2-7), \
+                 [Anything at all](https://linear.app/w/document/d-1a2b) \
+                 and [Launch](https://linear.app/w/project/p-3c4d).",
+                "a document under a label that is not its reported title",
+            ),
+            (
+                "See [TES2-7](https://linear.app/w/issue/TES2-7), \
+                 [Reference design](https://linear.app/w/document/d-1a2b) \
+                 and [Ship it now](https://linear.app/w/project/p-3c4d).",
+                "a project under a label that is not its reported title",
+            ),
+            (
+                "See [TES2-7](https://linear.app/w/issue/TES2-7), \
+                 [Reference design](https://linear.app/w/document/other) \
+                 and [Launch](https://linear.app/w/project/p-3c4d).",
+                "a document the body did not name",
+            ),
+            (
+                "See [TES2-7](https://linear.app/w/issue/TES2-7), \
+                 [Reference design](https://linear.app/w/document/d-1a2b) \
+                 and [Launch](https://linear.app/w/project/p-3c4d). \
+                 [Launch](https://linear.app/w/project/p-3c4d)",
+                "a link added beside the addresses",
+            ),
+        ] {
+            assert!(!reads(stored, &titles), "{why}");
+        }
+        assert!(
+            !reads(titled, &BTreeMap::new()),
+            "a document or project whose title the copy does not hold is not taken on its label"
+        );
+        let elsewhere = "See https://example.com/doc.";
+        assert_ne!(
+            canonical::canonical_markdown_relabelled(
+                "See [Doc](https://example.com/doc).",
+                &|destination, label| {
+                    crate::section_links::linear_titled(destination, label, elsewhere, &titles)
+                },
+            ),
+            canonical::canonical_markdown(elsewhere),
+            "an address that is not Linear's is a link of its own"
+        );
+        assert_ne!(
+            canonical::canonical_markdown(titled),
+            canonical::canonical_markdown(sent),
+            "the form a digest is taken over keeps a label as a link"
+        );
+    }
+
     #[test]
     fn the_canonical_digests_of_the_corpus_are_pinned() {
         let metadata = BTreeMap::new();

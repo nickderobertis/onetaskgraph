@@ -2147,8 +2147,9 @@ fn here<'a>(
 /// Write `attestations` onto `item` as it is about to land.
 ///
 /// A record valid on its source is written as a version-2 record over `item`'s content, keeping
-/// every other member, wherever that content says what the source's did — canonically equal, or
-/// equivalent under the copy's titles-aware comparison, which carries a relabelled address — and
+/// every other member, wherever that content says what the source's did — canonically equal, each
+/// bare address the destination stored under a label of its own read as that address, or
+/// equivalent under the copy's titles-aware comparison — and
 /// every other authored member is the source's. Any other record is carried as it came, unless
 /// `item`'s content would turn it valid.
 fn transfer_attestations(
@@ -2191,7 +2192,12 @@ fn transfer_attestations(
         let says_the_same = match (source_content, content) {
             (Some(before), Some(after)) => {
                 crate::attestation::canonical::canonical_markdown(before)
-                    == crate::attestation::canonical::canonical_markdown(after)
+                    == crate::attestation::canonical::canonical_markdown_relabelled(
+                        after,
+                        &|destination, label| {
+                            crate::section_links::linear_titled(destination, label, before, titles)
+                        },
+                    )
             }
             (None, None) => true,
             _ => false,

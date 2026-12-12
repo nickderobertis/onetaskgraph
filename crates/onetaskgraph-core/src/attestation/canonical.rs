@@ -39,12 +39,24 @@ use serde_json::{Value, json};
 /// `body`'s canonical form: see the module documentation.
 #[must_use]
 pub fn canonical_markdown(body: &str) -> Value {
+    canonical_markdown_relabelled(body, &|_, _| false)
+}
+
+/// `body`'s canonical form with each untitled link whose destination and plain label
+/// `relabelled` holds of read as its destination's bare text, as [`canonical_markdown`] reads a
+/// self-labelled link: for a body as a tracker stored it, which links some bare addresses it was
+/// written under a label of its own. No digest is taken over this form; a copy compares with it.
+#[must_use]
+pub fn canonical_markdown_relabelled(body: &str, relabelled: &dyn Fn(&str, &str) -> bool) -> Value {
     let events: Vec<Event<'_>> = Parser::new_ext(
         body,
         Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
     )
     .collect();
-    let mut writer = Writer::default();
+    let mut writer = Writer {
+        relabelled: Some(relabelled),
+        ..Writer::default()
+    };
     let mut at = 0;
     while at < events.len() {
         at = writer.event(&events, at);
@@ -92,8 +104,13 @@ enum Block {
     Other,
 }
 
+/// Whether an untitled link, by its destination and plain label, reads as its destination.
+type Relabelled<'a> = dyn Fn(&str, &str) -> bool + 'a;
+
 #[derive(Default)]
-struct Writer {
+struct Writer<'a> {
+    /// Which links, by destination and label, read as their destination's bare text.
+    relabelled: Option<&'a Relabelled<'a>>,
     tokens: Vec<Value>,
     inline: Vec<Inline>,
     style: Style,
@@ -106,7 +123,7 @@ struct Writer {
     html: Option<String>,
 }
 
-impl Writer {
+impl Writer<'_> {
     /// Take the event at `at`, answering where the next one to take is.
     fn event(&mut self, events: &[Event<'_>], at: usize) -> usize {
         let event = &events[at];
@@ -202,13 +219,24 @@ impl Writer {
             } => {
                 if title.is_empty()
                     && let Some((label, after)) = plain_label(events, at + 1)
-                    && self_labelled(&label, dest_url)
                 {
-                    self.open_implicit();
-                    for character in label.chars() {
-                        self.inline.push(Inline::Char(character, self.style));
+                    let text = if self_labelled(&label, dest_url) {
+                        Some(label.as_str())
+                    } else if self
+                        .relabelled
+                        .is_some_and(|relabelled| relabelled(dest_url, &label))
+                    {
+                        Some(dest_url.as_ref())
+                    } else {
+                        None
+                    };
+                    if let Some(text) = text {
+                        self.open_implicit();
+                        for character in text.chars() {
+                            self.inline.push(Inline::Char(character, self.style));
+                        }
+                        return after;
                     }
-                    return after;
                 }
                 self.mark(json!(["link", dest_url.as_ref(), title.as_ref()]));
             }
