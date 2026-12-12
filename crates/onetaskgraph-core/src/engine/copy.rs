@@ -2242,6 +2242,38 @@ fn transfer_attestations(
     }
 }
 
+/// Settle every review valid on `item`'s source over `content`, the body this copy has composed
+/// for `landing` and now holds: the copy's own rewrite of the body — its references pointed at
+/// the destination's records, its section links finished, its assets at the URLs they are served
+/// at — is what such a review is re-keyed over, so a write that lands it as composed owes no
+/// follow-up for it. Every other record is carried as [`transfer_attestations`] carries it.
+fn settle_reviews(landing: &mut Item, attestations: &[CopyAttestation], content: &str) {
+    if !attestations.iter().any(|attestation| {
+        attestation.origin == AttestationOrigin::Source
+            && attestation.state == AttestationValidity::Valid
+    }) {
+        return;
+    }
+    let authored = attestations
+        .iter()
+        .find(|attestation| attestation.origin == AttestationOrigin::Source)
+        .map(|attestation| attestation.edges.clone())
+        .unwrap_or_default();
+    let settled: Vec<CopyAttestation> = attestations
+        .iter()
+        .cloned()
+        .map(|mut attestation| {
+            if attestation.origin == AttestationOrigin::Source
+                && attestation.state == AttestationValidity::Valid
+            {
+                attestation.content = Some(content.to_owned());
+            }
+            attestation
+        })
+        .collect();
+    transfer_attestations(landing, &authored, &settled, &BTreeMap::new());
+}
+
 /// One item, read and resolved, on its way into the destination.
 struct Planned {
     attestations: Vec<CopyAttestation>,
@@ -10643,7 +10675,8 @@ impl Engine {
                     links.finished(&content, &item.pending, &knows, sections::Pass::Provisional);
                 if finished != content {
                     stored::restamp(metadata_of(&mut landing), &[&content], &finished);
-                    set_content(&mut landing, finished);
+                    set_content(&mut landing, finished.clone());
+                    settle_reviews(&mut landing, &item.attestations, &finished);
                 }
                 pending = still;
             }
@@ -10928,6 +10961,7 @@ impl Engine {
                 edges: edges.to_vec(),
                 record: record.clone(),
                 comments: digested.clone(),
+                attestations: item.attestations.clone(),
             });
         }
         if let (Some(record), Some(comments)) = (&record, &digested) {
@@ -11161,6 +11195,7 @@ impl Engine {
             let mut item = held.item;
             stored::restamp(metadata_of(&mut item), &[&sent], &finished);
             set_content(&mut item, finished.clone());
+            settle_reviews(&mut item, &held.attestations, &finished);
             journal.follow_ups.push(FollowUp {
                 at: held.at,
                 id: held.id,
@@ -11248,30 +11283,10 @@ impl Engine {
             metadata_of(landing),
             &uploads,
         );
-        set_content(landing, served.clone());
-        let authored = item
-            .attestations
-            .iter()
-            .find(|attestation| attestation.origin == AttestationOrigin::Source)
-            .map(|attestation| attestation.edges.clone())
-            .unwrap_or_default();
         // The copy's own rewrite of the body's asset references, onto bytes the destination
-        // serves as uploaded, is what a review valid at the source is re-keyed over — as it is
-        // re-keyed over the copy's rewrite of its other references.
-        let attestations: Vec<CopyAttestation> = item
-            .attestations
-            .iter()
-            .cloned()
-            .map(|mut attestation| {
-                if attestation.origin == AttestationOrigin::Source
-                    && attestation.state == AttestationValidity::Valid
-                {
-                    attestation.content = Some(served.clone());
-                }
-                attestation
-            })
-            .collect();
-        transfer_attestations(landing, &authored, &attestations, &BTreeMap::new());
+        // serves as uploaded, is what a review valid at the source is re-keyed over.
+        set_content(landing, served.clone());
+        settle_reviews(landing, &item.attestations, &served);
         Ok(Some(uploads))
     }
 
@@ -13445,6 +13460,8 @@ struct SectionsPending {
     comments: Option<Vec<Value>>,
     /// The item's own counterpart and where its destination says it is.
     own: Option<(NativeId, String)>,
+    /// Its attestation records as the copy read them, settled again over the finished content.
+    attestations: Vec<CopyAttestation>,
 }
 
 /// `content` with each of `assets` pointed where `recorded` says the destination serves it, when

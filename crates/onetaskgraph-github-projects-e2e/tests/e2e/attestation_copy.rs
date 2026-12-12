@@ -273,3 +273,39 @@ fn a_legacy_record_is_checkable_before_and_after_github_copy() {
     landed.insert("content_digest".into(), record["content_digest"].clone());
     assert_eq!(Value::Object(landed.clone()), record);
 }
+
+#[test]
+fn reviews_of_tasks_linking_each_others_headings_read_valid_on_the_board() {
+    // Each body links a heading of the other, so whichever the board takes first is sent with a
+    // link it cannot yet address and has it finished by a later write of the same copy: each
+    // review is settled over the body as finished, not as first sent.
+    let plan = Plan::new(0, Vec::new());
+    plan.write_task(
+        1,
+        "## Scope\n\nThe first task.\n\nIt follows [the second's scope](./T-2.md#scope).\n",
+        true,
+    );
+    plan.write_task(
+        2,
+        "## Scope\n\nThe second task.\n\nIt follows [the first's scope](./T-1.md#scope).\n",
+        true,
+    );
+    for id in ["notes:T-1", "notes:T-2"] {
+        attest(&plan, "task", id, "plan-review", "reviewer", "bar");
+    }
+    let (project, _, _) = plan.copy();
+    for id in ["notes:T-1", "notes:T-2"] {
+        let copy = format!("board:{}", landed(&project, id));
+        let checked = check(&plan, "task", &copy, "plan-review", "bar");
+        assert_eq!(checked["state"], "valid", "{id} at {copy}: {checked}");
+        assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
+        let shown: Value =
+            serde_json::from_slice(&plan.run(&["task", "show", &copy, "--json"]).stdout).unwrap();
+        assert!(
+            shown["items"][0]["item"]["content"]
+                .as_str()
+                .is_some_and(|content| content.contains("#user-content-scope")),
+            "{id}'s link to the other's heading is finished on the board: {shown:#}"
+        );
+    }
+}
