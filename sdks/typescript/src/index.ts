@@ -7,6 +7,6 @@
  */
 
 /** The version this package publishes. `package.json` must agree; see the tests. */
-export const VERSION = "0.19.1";
+export const VERSION = "0.19.2";
 export * from "./client.ts";
 export type * from "./generated/models.ts";

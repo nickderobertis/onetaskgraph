@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.19.1...onetaskgraph-core-v0.19.2) - 2026-12-12
+
+### Added
+
+- *(github-projects)* [**breaking**] screen private issue links on a GitHub installation's own web host ([#4202](https://github.com/nickderobertis/onetaskgraph/pull/4202))
+
+### Fixed
+
+- *(projection)* copy one new human task to a board in the requests a plan copy spends on it ([#4205](https://github.com/nickderobertis/onetaskgraph/pull/4205))
+
 ## [0.19.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.19.0...onetaskgraph-core-v0.19.1) - 2026-12-10
 
 ### Fixed
