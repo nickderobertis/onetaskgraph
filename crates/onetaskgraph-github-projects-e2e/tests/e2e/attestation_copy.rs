@@ -68,19 +68,23 @@ fn copied_reviews_keep_the_existing_record_and_digest_contract() {
         let mut record = checked["record"].clone();
         record["content_digest"] = original["content_digest"].clone();
         assert_eq!(record, original);
+        assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
         if kind == "task" {
-            let digest = success(&plan.run(&[
-                "task",
-                "digest",
-                &destination,
-                "--exclude",
-                "workflow.counter",
-                "--json",
-            ]));
-            assert_eq!(
-                digest["content_digest"],
-                checked["record"]["content_digest"]
-            );
+            // `task digest` answers the version-1 digest it always has, of the copy as of its
+            // source: the record is a version-2 digest, and the two are not the same key.
+            let digest = |id: &str| {
+                success(&plan.run(&[
+                    "task",
+                    "digest",
+                    id,
+                    "--exclude",
+                    "workflow.counter",
+                    "--json",
+                ]))["content_digest"]
+                    .clone()
+            };
+            assert_eq!(digest(&destination), digest(source));
+            assert_ne!(digest(&destination), checked["record"]["content_digest"]);
         }
         let changed_bar = plan.run(&[
             kind,
@@ -135,5 +139,13 @@ fn a_legacy_record_is_checkable_before_and_after_github_copy() {
         "--json",
     ]));
     assert_eq!(checked["state"], "valid");
-    assert_eq!(checked["record"], record);
+    // Valid where it was written, the record lands re-keyed under the canonical digest of what
+    // the board holds, every other member as it was.
+    let mut landed = checked["record"].clone();
+    assert_eq!(landed["digest_version"], 2, "{landed}");
+    assert_ne!(landed["content_digest"], record["content_digest"]);
+    let landed = landed.as_object_mut().expect("a record");
+    landed.remove("digest_version");
+    landed.insert("content_digest".into(), record["content_digest"].clone());
+    assert_eq!(Value::Object(landed.clone()), record);
 }
