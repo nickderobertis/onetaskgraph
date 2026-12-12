@@ -10652,6 +10652,21 @@ impl Engine {
                 SectionLinks::of(links.render(&knows, sections::Pass::Final).sections, 0),
             );
         }
+        // A create carrying a review and assets the destination serves at URLs uploads them first,
+        // so the review is re-keyed over the very content the create sends, and none is owed a
+        // follow-up write.
+        let ahead = if target.is_none() {
+            self.upload_ahead(
+                destination,
+                item,
+                &mut landing,
+                edges,
+                prior.as_ref().and_then(|prior| prior.recorded.clone()),
+            )
+            .await?
+        } else {
+            None
+        };
         // A task lands with the record of this copy — the source's token it read, whether it
         // carried the comments, and the digest of what it leaves here — when `stamping` says
         // this write records it; otherwise with whatever record the destination already holds,
@@ -10730,7 +10745,9 @@ impl Engine {
         // overwrites holds any: what lands then holds exactly the assets this copy carries.
         let held_assets = prior.as_ref().and_then(|prior| prior.assets.clone());
         let carrying = !item.assets.is_empty() || held_assets.is_some();
-        let recorded = prior.as_ref().and_then(|prior| prior.recorded.clone());
+        // What an upload ahead of this create answered is what the create reuses, uploading
+        // nothing again.
+        let recorded = ahead.or_else(|| prior.as_ref().and_then(|prior| prior.recorded.clone()));
         if let (Some(id), Some(mut prior)) = (target.clone(), prior) {
             if carrying && prior.assets.is_none() {
                 // Putting this item back then has to take away the assets this write adds.
@@ -11158,6 +11175,104 @@ impl Engine {
             });
         }
         Ok(())
+    }
+
+    /// Upload the assets of `item`'s create ahead of it, when it carries a review valid on its
+    /// source and the destination serves its assets at URLs, and point `landing`'s references at
+    /// them — re-keying that review over the content the create then sends, and recording what
+    /// was uploaded beside it, exactly as the create would have.
+    ///
+    /// Taken only when every asset the destination answers is the very bytes the item carries,
+    /// by name and SHA-256, and no other: anything else answers `None` with `landing` as it was,
+    /// and the create uploads as it always did — the review then re-keyed by the follow-up over
+    /// what it stored.
+    async fn upload_ahead(
+        &self,
+        destination: &ResolvedSource,
+        item: &Planned,
+        landing: &mut Item,
+        edges: &[DependencyEdge],
+        recorded: Option<AssetUploads>,
+    ) -> Result<Option<AssetUploads>, EngineError> {
+        let reviewed = item.attestations.iter().any(|attestation| {
+            attestation.origin == AttestationOrigin::Source
+                && attestation.state == AttestationValidity::Valid
+        });
+        if item.assets.is_empty() || !reviewed {
+            return Ok(None);
+        }
+        let Some(content) = content_of(landing).map(str::to_owned) else {
+            return Ok(None);
+        };
+        let write = assets::write_of(item.assets.clone(), recorded);
+        let uploads = match landing.clone() {
+            Item::Task(task) => destination
+                .source()
+                .upload_task_assets(
+                    &ItemWrite {
+                        target: None,
+                        item: *task,
+                        depends_on: edges.to_vec(),
+                    },
+                    &write,
+                )
+                .await
+                .map_err(|error| create_refused(destination, Creating::Task, error))?,
+            Item::Document(document) => destination
+                .source()
+                .upload_document_assets(
+                    &ItemWrite {
+                        target: None,
+                        item: *document,
+                        depends_on: Vec::new(),
+                    },
+                    &write,
+                )
+                .await
+                .map_err(|error| create_refused(destination, Creating::Document, error))?,
+            Item::Project(_) => None,
+        };
+        let Some(uploads) = uploads else {
+            return Ok(None);
+        };
+        let verified = uploads.0.len() == item.assets.len()
+            && item
+                .assets
+                .iter()
+                .all(|payload| uploads.reusable(&payload.name, &payload.sha256).is_some());
+        if !verified {
+            return Ok(None);
+        }
+        let served = onetaskgraph_plugin_api::serve_asset_references(
+            &content,
+            metadata_of(landing),
+            &uploads,
+        );
+        set_content(landing, served.clone());
+        let authored = item
+            .attestations
+            .iter()
+            .find(|attestation| attestation.origin == AttestationOrigin::Source)
+            .map(|attestation| attestation.edges.clone())
+            .unwrap_or_default();
+        // The copy's own rewrite of the body's asset references, onto bytes the destination
+        // serves as uploaded, is what a review valid at the source is re-keyed over — as it is
+        // re-keyed over the copy's rewrite of its other references.
+        let attestations: Vec<CopyAttestation> = item
+            .attestations
+            .iter()
+            .cloned()
+            .map(|mut attestation| {
+                if attestation.origin == AttestationOrigin::Source
+                    && attestation.state == AttestationValidity::Valid
+                {
+                    attestation.content = Some(served.clone());
+                }
+                attestation
+            })
+            .collect();
+        transfer_attestations(landing, &authored, &attestations, &BTreeMap::new());
+        Ok(Some(uploads))
     }
 
     /// `item`'s attestation records, each read as valid, stale or malformed against what `item`

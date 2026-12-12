@@ -32,9 +32,11 @@ fn check(plan: &Plan, kind: &str, id: &str, review: &str, bar: &str) -> Value {
     })
 }
 
-/// The requests of a repeat copy of the plan, by operation: of the plan unchanged, and of it
-/// after a reviewed task's content changed.
-fn recopies(reviewed: bool) -> [BTreeMap<String, usize>; 2] {
+/// The requests of each copy of the plan, by operation: its first, a repeat of the plan
+/// unchanged, and one after a reviewed task's content changed — and, of a reviewed plan, that its
+/// design document's review, whose body references an image the board serves at a URL of its
+/// own, reads valid on the board straight after the first copy.
+fn copies(reviewed: bool) -> [BTreeMap<String, usize>; 3] {
     let plan = Plan::new(0, Vec::new());
     if reviewed {
         for (kind, id) in [
@@ -45,20 +47,27 @@ fn recopies(reviewed: bool) -> [BTreeMap<String, usize>; 2] {
             attest(&plan, kind, id, "plan-review", "reviewer", "bar");
         }
     }
-    plan.copy();
+    let (_, document, first) = plan.copy();
+    if reviewed {
+        let design = format!("board:{}", landed(&document, "notes:D"));
+        let checked = check(&plan, "document", &design, "plan-review", "bar");
+        assert_eq!(checked["state"], "valid", "{checked}");
+        assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
+    }
     let (_, _, unchanged) = plan.copy();
     plan.write_task(2, "The second task, revised.\n", true);
     let (_, _, changed) = plan.copy();
-    [tally(&unchanged), tally(&changed)]
+    [tally(&first), tally(&unchanged), tally(&changed)]
 }
 
 #[test]
-fn a_repeat_copy_of_a_reviewed_plan_sends_what_an_unreviewed_one_sends() {
-    // A review the copy carries is settled over what it composed, and the destination's own
-    // record of a kind the source holds is replaced without its edges' far ends being named: so
-    // carrying reviews costs a repeat copy no request at all — nor the copy of a task whose
-    // review its change voided.
-    assert_eq!(recopies(true), recopies(false));
+fn every_copy_of_a_reviewed_plan_sends_what_an_unreviewed_one_sends() {
+    // A review the copy carries is settled over what it composed — a first copy's image uploaded
+    // ahead of its create, so the review is settled over the URL the create sends rather than in
+    // a write after it — and the destination's own record of a kind the source holds is replaced
+    // without its edges' far ends being named: so carrying reviews costs no copy any request at
+    // all — nor the copy of a task whose review its change voided.
+    assert_eq!(copies(true), copies(false));
 }
 
 #[test]

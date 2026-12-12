@@ -9,15 +9,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::{
-    Address, AddressedRecord, Asset, AssetName, AssetWrite, AssetsWritten, Capabilities,
-    Classification, Comment, CommentBody, CommentCopy, DependencyEdge, Direction, Document,
-    DocumentQuery, DocumentVersionCoverage, IssueHolding, IssueRef, ItemKind, ItemWrite, Label,
-    Location, MetadataKey, MetadataRecord, Metering, NativeId, NewComment, Page, PageRequest,
-    Priority, Project, ProjectQuery, ProjectVersionCoverage, QuotaReading, Repository, SharedClock,
-    SourceError, SourceName, Status, StatusCategory, StatusContradiction, StoredFormMigration,
-    Support, Task, TaskDetailRead, TaskQuery, TaskRef, TaskUpdate, TaskUpdateOutcome,
-    VersionCoverage, Visibility, WriteJournal, WriteSupport, WriteTarget, assetless, commentless,
-    documentless, unwritable, unwritable_field, unwritable_metadata,
+    Address, AddressedRecord, Asset, AssetName, AssetUploads, AssetWrite, AssetsWritten,
+    Capabilities, Classification, Comment, CommentBody, CommentCopy, DependencyEdge, Direction,
+    Document, DocumentQuery, DocumentVersionCoverage, IssueHolding, IssueRef, ItemKind, ItemWrite,
+    Label, Location, MetadataKey, MetadataRecord, Metering, NativeId, NewComment, Page,
+    PageRequest, Priority, Project, ProjectQuery, ProjectVersionCoverage, QuotaReading, Repository,
+    SharedClock, SourceError, SourceName, Status, StatusCategory, StatusContradiction,
+    StoredFormMigration, Support, Task, TaskDetailRead, TaskQuery, TaskRef, TaskUpdate,
+    TaskUpdateOutcome, VersionCoverage, Visibility, WriteJournal, WriteSupport, WriteTarget,
+    assetless, commentless, documentless, unwritable, unwritable_field, unwritable_metadata,
 };
 
 /// Whether a source is answering right now.
@@ -2386,6 +2386,45 @@ pub trait TaskSource: Send + Sync {
     ) -> Result<AssetsWritten, SourceError> {
         let _ = (write, answers, assets);
         Err(assetless(self.kind()))
+    }
+
+    /// Upload `assets` ahead of the create `write` names — a write with no target — and answer
+    /// where this source serves each, so the caller can send the create with its references
+    /// already pointed there: the create then reuses each URL through
+    /// [`AssetWrite::recorded_assets`] and uploads nothing again.
+    ///
+    /// Reads only what the create itself would read to place the record, so the create that
+    /// follows reads nothing twice. `None` from a source that uploads nothing ahead of a
+    /// create — one that keeps its assets beside the record, or serves them only once the
+    /// record exists — which is what the default answers; the caller then sends the create as
+    /// it always did.
+    ///
+    /// # Errors
+    ///
+    /// As [`write_task_with_assets`](Self::write_task_with_assets) would refuse the same
+    /// create's upload, before anything is created.
+    async fn upload_task_assets(
+        &self,
+        write: &ItemWrite<Task>,
+        assets: &AssetWrite,
+    ) -> Result<Option<AssetUploads>, SourceError> {
+        let _ = (write, assets);
+        Ok(None)
+    }
+
+    /// Upload `assets` ahead of the create of one document, on exactly the terms of
+    /// [`upload_task_assets`](Self::upload_task_assets).
+    ///
+    /// # Errors
+    ///
+    /// As [`upload_task_assets`](Self::upload_task_assets).
+    async fn upload_document_assets(
+        &self,
+        write: &ItemWrite<Document>,
+        assets: &AssetWrite,
+    ) -> Result<Option<AssetUploads>, SourceError> {
+        let _ = (write, assets);
+        Ok(None)
     }
 
     /// Replace one task's rendering as [`set_task_rendering`](Self::set_task_rendering) does,
