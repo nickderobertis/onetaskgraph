@@ -2103,7 +2103,12 @@ struct CopyAttestation {
     record: crate::attestation::Attestation,
     value: Value,
     title: String,
+    /// The body the record is read against: set through [`CopyAttestation::set_content`],
+    /// which keeps `canonical` its canonical form.
     content: Option<String>,
+    /// `content`'s canonical Markdown form, parsed once at the first record that asks for it and
+    /// kept while a copy sets the same body again, as most of its passes over an item do.
+    canonical: std::sync::OnceLock<Value>,
     repositories: Vec<Repository>,
     metadata: BTreeMap<String, Value>,
     edges: Vec<crate::attestation::AuthoredEdge>,
@@ -2112,20 +2117,49 @@ struct CopyAttestation {
 }
 
 impl CopyAttestation {
-    /// The record's digest of its own item with `content` in place of its body, under the
-    /// digest version the record names — `None` for one this release does not implement.
-    fn digest(&self, content: Option<&str>) -> Option<crate::template::Sha256Digest> {
-        crate::attestation::digest_at(
+    /// The record's digest of its own item, under the digest version the record names — `None`
+    /// for one this release does not implement.
+    fn digest(&self) -> Option<crate::template::Sha256Digest> {
+        crate::attestation::digest_at_reusing(
             self.record.digest_version,
             &crate::attestation::Authored {
                 title: &self.title,
-                content,
+                content: self.content.as_deref(),
                 repositories: &self.repositories,
                 metadata: &self.metadata,
                 depends_on: self.edges.clone(),
             },
             &self.record.excludes,
+            &mut (self.record.digest_version == crate::attestation::CANONICAL_DIGEST)
+                .then(|| self.canonical().clone()),
         )
+    }
+
+    /// Fill `canonical`, the canonical form of `landing`, from this record's own when it is read
+    /// against that very body and nothing has filled it yet.
+    fn lend_canonical(&self, landing: Option<&str>, canonical: &mut Option<Value>) {
+        if canonical.is_none() && self.content.as_deref() == landing {
+            *canonical = Some(self.canonical().clone());
+        }
+    }
+
+    /// `content`'s canonical Markdown form.
+    fn canonical(&self) -> &Value {
+        self.canonical.get_or_init(|| {
+            self.content.as_deref().map_or(
+                Value::Null,
+                crate::attestation::canonical::canonical_markdown,
+            )
+        })
+    }
+
+    /// Read the record against `content` from here on, keeping the canonical form already
+    /// parsed when the body is the same.
+    fn set_content(&mut self, content: Option<String>) {
+        if self.content != content {
+            self.content = content;
+            self.canonical = std::sync::OnceLock::new();
+        }
     }
 }
 
@@ -2159,13 +2193,19 @@ fn transfer_attestations(
     titles: &BTreeMap<String, String>,
 ) {
     let mut entries = crate::attestation::records(described(item).1);
+    let content = content_of(item);
+    // The landing body's canonical form, parsed at most once however many records ask for it.
+    let mut canonical = None;
     for attestation in attestations {
-        let content = content_of(item);
+        if attestation.record.digest_version == crate::attestation::CANONICAL_DIGEST {
+            attestation.lend_canonical(content, &mut canonical);
+        }
         // What the record would read as, left as it came, on what lands.
-        let current = crate::attestation::digest_at(
+        let current = crate::attestation::digest_at_reusing(
             attestation.record.digest_version,
             &here(item, content, edges),
             &attestation.record.excludes,
+            &mut canonical,
         );
         let clears = current.as_ref() == Some(&attestation.record.content_digest);
         entries.remove(attestation.record.kind.as_str());
@@ -2190,6 +2230,9 @@ fn transfer_attestations(
         }
         let source_content = attestation.content.as_deref();
         let says_the_same = match (source_content, content) {
+            // A body landing byte for byte as its source held it — the copy's own composed body,
+            // which a settled review is keyed over — says the same without a parse.
+            (Some(before), Some(after)) if before == after => true,
             (Some(before), Some(after)) => {
                 crate::attestation::canonical::canonical_markdown(before)
                     == crate::attestation::canonical::canonical_markdown_relabelled(
@@ -2223,9 +2266,11 @@ fn transfer_attestations(
             carried(&mut entries);
             continue;
         }
-        let rekeyed = crate::attestation::canonical_content_digest(
+        attestation.lend_canonical(content, &mut canonical);
+        let rekeyed = crate::attestation::canonical_content_digest_reusing(
             &here(item, content, edges),
             &attestation.record.excludes,
+            &mut canonical,
         );
         let mut value = attestation.value.clone();
         value["content_digest"] = Value::String(rekeyed.as_str().to_owned());
@@ -2266,7 +2311,7 @@ fn settle_reviews(landing: &mut Item, attestations: &[CopyAttestation], content:
             if attestation.origin == AttestationOrigin::Source
                 && attestation.state == AttestationValidity::Valid
             {
-                attestation.content = Some(content.to_owned());
+                attestation.set_content(Some(content.to_owned()));
             }
             attestation
         })
@@ -11174,7 +11219,7 @@ impl Engine {
                         if attestation.origin == AttestationOrigin::Source
                             && attestation.state == AttestationValidity::Valid
                         {
-                            attestation.content = Some(finished.clone());
+                            attestation.set_content(Some(finished.clone()));
                         }
                     }
                     follow.stored = finished;
@@ -11325,6 +11370,7 @@ impl Engine {
                 value,
                 title: described(item).0.to_owned(),
                 content: content_of(item).map(str::to_owned),
+                canonical: std::sync::OnceLock::new(),
                 repositories: repositories_of(item).to_vec(),
                 metadata: described(item).1.clone(),
                 edges: authored_edges.clone(),
@@ -11333,9 +11379,7 @@ impl Engine {
             };
             if !attestation.value.is_object() {
                 attestation.state = AttestationValidity::Malformed;
-            } else if attestation.digest(attestation.content.as_deref()).as_ref()
-                != Some(&attestation.record.content_digest)
-            {
+            } else if attestation.digest().as_ref() != Some(&attestation.record.content_digest) {
                 attestation.state = AttestationValidity::Stale;
             }
             if attestation.state == AttestationValidity::Valid
@@ -12626,7 +12670,7 @@ fn outgoing(
             if attestation.origin == AttestationOrigin::Source
                 && attestation.state == AttestationValidity::Valid
             {
-                attestation.content.clone_from(&composed);
+                attestation.set_content(composed.clone());
             }
             attestation
         })
@@ -13579,7 +13623,7 @@ fn follow_up_of(
                 if attestation.origin == AttestationOrigin::Source
                     && attestation.state == AttestationValidity::Valid
                 {
-                    attestation.content.clone_from(&sent_content);
+                    attestation.set_content(sent_content.clone());
                 }
                 attestation
             })

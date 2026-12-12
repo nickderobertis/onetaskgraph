@@ -631,6 +631,39 @@ pub fn digest_at(
     }
 }
 
+/// [`digest_at`], taking the body's canonical form from `canonical` when it holds one and
+/// leaving it there when it did not: a caller digesting one body under several records, or
+/// twice, parses it once. `canonical` is to hold nothing or `authored.content`'s canonical form.
+pub(crate) fn digest_at_reusing(
+    version: u32,
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    canonical: &mut Option<Value>,
+) -> Option<Sha256Digest> {
+    match version {
+        CANONICAL_DIGEST => Some(canonical_content_digest_reusing(
+            authored, excludes, canonical,
+        )),
+        _ => digest_at(version, authored, excludes),
+    }
+}
+
+/// [`canonical_content_digest`], reusing `canonical` as [`digest_at_reusing`] does.
+pub(crate) fn canonical_content_digest_reusing(
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    canonical: &mut Option<Value>,
+) -> Sha256Digest {
+    let content = canonical
+        .get_or_insert_with(|| {
+            authored
+                .content
+                .map_or(Value::Null, canonical::canonical_markdown)
+        })
+        .clone();
+    digest_over(authored, excludes, content)
+}
+
 /// The digest of the document both versions share, its `content` member `content`.
 fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value) -> Sha256Digest {
     let metadata: Map<String, Value> = authored
