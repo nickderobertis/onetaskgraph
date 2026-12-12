@@ -739,9 +739,13 @@ impl Plan {
     }
 
     /// Check every record's copy at `at` on the board, through the binary, holding each to
-    /// `valid` but the task `void` names, which is to be `void` with `content-moved`; answering,
-    /// by the command that wrote each, how many were checked and how many the copy re-keyed —
-    /// carry a digest other than the one `attested` holds for its source.
+    /// `valid` under `digest_version` 2 but the task `void` names, which is to be `void` with
+    /// `content-moved`; answering, by the command that wrote each, how many were checked and how
+    /// many the copy re-keyed — carry a digest other than the one `attested` holds for its source.
+    ///
+    /// Three commands read every record: the project's own check, its tasks' in one
+    /// `project attestation check --tasks`, and the document's — not one per record, because every
+    /// process the journeys spawn is a process an instrumented run writes a profile for.
     fn checked_records(
         &self,
         what: &str,
@@ -749,25 +753,47 @@ impl Plan {
         attested: &BTreeMap<String, Value>,
         void: Option<&str>,
     ) -> Value {
-        let mut by_phase: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
-        for (noun, id, phase) in Self::records() {
-            let copy = format!("board:{}", at[&id]);
-            let (output, _) = self.measured_output(&[
+        let check = |noun: &str, id: &str, tasks: bool| -> Value {
+            let copy = format!("board:{}", at[id]);
+            let mut arguments = vec![
                 noun,
                 "attestation",
                 "check",
-                &copy,
+                copy.as_str(),
                 "--kind",
                 REVIEW,
                 "--bar",
                 REVIEW_BAR,
                 "--json",
-            ]);
-            let checked: Value = serde_json::from_str(&stdout(&output)).unwrap_or_else(|error| {
+            ];
+            if tasks {
+                arguments.push("--tasks");
+            }
+            let (output, _) = self.measured_output(&arguments);
+            serde_json::from_str(&stdout(&output)).unwrap_or_else(|error| {
                 panic!(
-                    "{what}: a check answers JSON ({error}): {}",
+                    "{what}: a check of {copy} answers JSON ({error}): {}",
                     stderr(&output)
                 )
+            })
+        };
+        let mut found: BTreeMap<String, Value> = BTreeMap::new();
+        found.insert("P".to_owned(), check("project", "P", false));
+        let tasks = check("project", "P", true);
+        let by_native: BTreeMap<String, &str> =
+            at.iter().map(|(id, native)| (format!("board:{native}"), id.as_str())).collect();
+        for entry in tasks["tasks"].as_array().into_iter().flatten() {
+            if let Some(id) = entry["id"].as_str().and_then(|id| by_native.get(id)) {
+                found.insert((*id).to_owned(), entry.clone());
+            }
+        }
+        found.insert("D".to_owned(), check("document", "D", false));
+
+        let mut by_phase: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
+        for (_, id, phase) in Self::records() {
+            let copy = format!("board:{}", at[&id]);
+            let checked = found.get(&id).unwrap_or_else(|| {
+                panic!("{what}: {id}'s copy {copy} is not among its project's tasks: {tasks}")
             });
             let expected = if void == Some(id.as_str()) {
                 (json!("void"), json!("content-moved"))
@@ -779,6 +805,12 @@ impl Plan {
                 expected,
                 "{what}: {id}'s review, copied to {copy}: {checked}"
             );
+            if void != Some(id.as_str()) {
+                assert_eq!(
+                    checked["record"]["digest_version"], 2,
+                    "{what}: {id}'s review, copied to {copy}: {checked}"
+                );
+            }
             let counted = by_phase.entry(phase).or_default();
             counted.0 += 1;
             if checked["record"]["content_digest"] != attested[&id] {
