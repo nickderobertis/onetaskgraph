@@ -1491,6 +1491,64 @@ fn a_new_task_is_created_on_the_board_under_its_project_in_four_requests_and_bou
 }
 
 #[test]
+fn a_new_task_naming_three_repositories_is_created_in_its_projects_repository_in_four_requests() {
+    // A project issue in another repository of the same owner than the one the source creates
+    // in: where a task naming several repositories lands is its project's repository, whichever.
+    let elsewhere = "synthco/human-desk";
+    let store = Store::new(vec![project_item("PROJECT-2", elsewhere)]);
+    // The project's repository named second, so neither the first nor the last named decides it.
+    let named = [
+        "synthco/alpha-tools",
+        PUBLIC_REPOSITORY,
+        "synthco/omega-site",
+    ];
+    let open = request("item-three", &named);
+    let before = store.requests();
+    let answer = projected(&store.project(&open));
+    let created = native(&answer);
+    // The board's fields, the configured repository's ids and the project issue in one read;
+    // the create naming the board and the project; the board item; its field values.
+    assert_eq!(store.operations_since(before), created_in_four());
+    let served = store.board.fields.served()[before..].to_vec();
+    let input = &served[1].1["input"];
+    assert_eq!(input["projectV2Ids"], json!(["PVT-board"]), "{input}");
+    assert_eq!(input["parentIssueId"], PROJECT, "{input}");
+    // Filed where the store files a task naming several repositories: its project issue's.
+    assert_eq!(
+        store.board.fields.repository_of(&created).as_deref(),
+        Some(PUBLIC_REPOSITORY)
+    );
+    assert_eq!(store.tickets("item-three"), std::slice::from_ref(&created));
+    assert_eq!(store.board.fields.status(&created).as_deref(), Some("Todo"));
+    assert_eq!(
+        store.board.fields.priority(&created).as_deref(),
+        Some("High")
+    );
+    assert_eq!(journal(&store, "item-three")["kind"], "bound");
+
+    // Under a project whose issue is in another repository, the configured one read beside it
+    // is not where the issue goes: that repository is read for itself, and the issue lands in
+    // it — as many requests as reading the project and then the create's context. A store of
+    // its own, so no placement the first create kept is taken.
+    let store = Store::new(vec![project_item("PROJECT-2", elsewhere)]);
+    let mut open = request("item-three-elsewhere", &named);
+    open["project"] = json!("human:PROJECT-2");
+    let before = store.requests();
+    let answer = projected(&store.project(&open));
+    let created = native(&answer);
+    let mut sent = created_in_four().to_vec();
+    sent.insert(1, super::plan_copy::operation_name(graphql::REPOSITORY));
+    assert_eq!(store.operations_since(before), sent);
+    let served = store.board.fields.served()[before..].to_vec();
+    assert_eq!(served[2].1["input"]["parentIssueId"], "PROJECT-2");
+    assert_eq!(
+        store.board.fields.repository_of(&created).as_deref(),
+        Some(elsewhere)
+    );
+    assert_eq!(store.board.fields.status(&created).as_deref(), Some("Todo"));
+}
+
+#[test]
 fn a_refused_field_write_whose_issue_was_taken_back_lets_the_next_projection_create_it_once() {
     let store = Store::new(Vec::new());
     let open = request("item-taken-back", &[PUBLIC_REPOSITORY]);

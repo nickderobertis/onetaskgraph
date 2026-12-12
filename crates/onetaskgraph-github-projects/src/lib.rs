@@ -330,6 +330,7 @@
 //! | new copy | 4 | ORIGIN_LOOKUPS (the origin, the board's fields and the repository's node and numeric ids together, a page of one carrier for each origin), CREATE_ISSUE filing the issue on the board and under its project, CREATED_BOARD_ITEMS once GitHub has added it, WRITE_FIELD_VALUES |
 //! | copy --create | 4 | CREATION_CONTEXT, CREATE_ISSUE, CREATED_BOARD_ITEMS, WRITE_FIELD_VALUES: the new copy with no origin to ask about |
 //! | new human task, cold | 4 | CREATION_CONTEXT_UNDER_PARENT (the board's fields, the repository's ids and the project issue it is filed under, in one read — crate-private, so not in `DOCUMENTS`), CREATE_ISSUE filing the issue on the board and under its project, CREATED_BOARD_ITEMS, WRITE_FIELD_VALUES: `project-human` held back as a copy holds a create, with no kept placement |
+//! | new human task naming several repositories, cold | 4 | the cold row's four: the issue is filed in its project issue's repository, so CREATION_CONTEXT_UNDER_PARENT reads the source's configured `repository` beside the project; a project issue in another repository adds REPOSITORY for it, as many requests as reading the project and then CREATION_CONTEXT |
 //! | new human task, warm | 4 | ISSUE of the project it is filed under, whose board fields carry the kept placement's token, then CREATE_ISSUE, CREATED_BOARD_ITEMS, WRITE_FIELD_VALUES; a token that moved adds CREATION_CONTEXT |
 //! | new human task, finish refused | + 2 | DELETE_ISSUES taking the issue back, then ISSUE confirming it is gone before the intent is released; a delete that is refused adds DELETE_ISSUE, and the intent stays pending |
 //! | new human task, reconciled after its finish was refused | 5 | ORIGIN_LOOKUP finding nothing — the origin field was among the unwritten values — then SEARCH_ISSUES by the payload digest its body carries, BOARD_FIELDS, UPDATE_FIELDS writing the unwritten values, ISSUE_DEPENDENCIES; then it is bound |
@@ -1886,7 +1887,8 @@ pub mod graphql {
     ///
     /// What a create held back for [`TaskSource::finish_writes`](onetaskgraph_plugin_api::TaskSource::finish_writes)
     /// reads when it would otherwise send [`ISSUE`] for its project and then
-    /// [`CREATION_CONTEXT`]: a create that knows its repository without its project, under a
+    /// [`CREATION_CONTEXT`]: a create that knows its repository without its project — or, naming
+    /// several, is filed in its project's and reads the configured one beside it — under a
     /// project this command has not read, with no kept placement to take. One request in place
     /// of two, and every check either read answers still made.
     pub(crate) const CREATION_CONTEXT_UNDER_PARENT: &str = concat!(
@@ -8144,20 +8146,35 @@ impl GitHubProjectsSource {
     /// [`graphql::CREATION_CONTEXT_UNDER_PARENT`], where [`Self::creation_target`] and
     /// [`Self::creation_context`] would each send a read of their own.
     ///
-    /// Only for a create whose repository its project does not decide — exactly one named, on a
-    /// source not declared private — and with no placement an earlier process kept, which the
-    /// project read alone is what vouches for. Anything else sends nothing here, so each read
-    /// is made where it always was; so does an answer that cannot be read as both halves.
+    /// For a create naming exactly one repository that repository is read, which its project
+    /// does not decide. For one naming several, the rule files the issue in its project issue's
+    /// repository, which is not known until the project is read, so the source's configured
+    /// repository is read beside it — the one a project issue of this board is ordinarily in.
+    /// When the project issue turns out to be in it, every half is answered; when it is in
+    /// another, that repository is read by its own document where the create asks for it, so
+    /// the create costs what it cost before and lands where it always did.
+    ///
+    /// Only on a source not declared private, and with no placement an earlier process kept,
+    /// which the project read alone is what vouches for. Anything else sends nothing here, so
+    /// each read is made where it always was; so does an answer that cannot be read as both
+    /// halves.
     async fn context_under_parent(&self, incoming: &Incoming<'_>) -> Result<(), SourceError> {
-        let (Some(parent), [named]) = (incoming.parent, incoming.repositories) else {
-            return Ok(());
+        let (parent, repository, decided) = match (incoming.parent, incoming.repositories) {
+            (Some(parent), [named]) => {
+                let Ok(repository) = RepositoryTarget::from_origin(named) else {
+                    return Ok(());
+                };
+                (parent, repository, true)
+            }
+            (Some(parent), [_, _, ..]) => match &self.repository {
+                Some(configured) => (parent, configured.clone(), false),
+                None => return Ok(()),
+            },
+            _ => return Ok(()),
         };
         if !self.deferring()? || self.is_declared_private() || self.holds_kept_placement() {
             return Ok(());
         }
-        let Ok(repository) = RepositoryTarget::from_origin(named) else {
-            return Ok(());
-        };
         if self.owner_refusal(&repository).is_some()
             || self.board_cache()?.is_some()
             || self.fields_cache()?.is_some()
@@ -8183,17 +8200,23 @@ impl GitHubProjectsSource {
             // A project id that is no node at all fails the whole document; its own read
             // answers that as the project not being there.
             Err(error) if unresolvable_node(&error) => return Ok(()),
+            // A configured repository the token cannot see refuses only a create filed in it,
+            // which the project issue has not said this one is; its own reads decide.
+            Err(error) if !decided && unresolvable_repository(&error) => return Ok(()),
             Err(error) => return Err(error),
         };
         self.fields_read(&data)?;
-        self.repository_read(&data, &repository, incoming)?;
-        self.note_placed(&repository, parent);
-        match data.get("node").filter(|node| !node.is_null()) {
+        if decided {
+            self.repository_read(&data, &repository, incoming)?;
+            self.note_placed(&repository, parent);
+        }
+        let parents_repository = match data.get("node").filter(|node| !node.is_null()) {
             None => {
                 self.read_ahead()?.insert(parent.clone(), None);
+                None
             }
             // A draft is read by its own document, as an item read by its id reads one.
-            Some(node) if optional_str(node, "__typename")? == Some("DraftIssue") => {}
+            Some(node) if optional_str(node, "__typename")? == Some("DraftIssue") => None,
             Some(node) => {
                 let item = self.resolve_issue(node).await?;
                 if item.as_ref().is_some_and(|item| item.id != *parent) {
@@ -8204,8 +8227,21 @@ impl GitHubProjectsSource {
                         ),
                     });
                 }
+                let parents_repository = item
+                    .as_ref()
+                    .and_then(|item| item.own_repository.as_ref())
+                    .and_then(|origin| RepositoryTarget::from_origin(origin).ok());
                 self.read_ahead()?.insert(parent.clone(), item);
+                parents_repository
             }
+        };
+        // A create naming several repositories is filed in its project issue's: the
+        // repository read beside it is that one's only when the two are the same.
+        if !decided && let Some(parents) = parents_repository {
+            if parents == repository {
+                self.repository_read(&data, &repository, incoming)?;
+            }
+            self.note_placed(&parents, parent);
         }
         Ok(())
     }
@@ -14679,6 +14715,10 @@ enum Reached {
 /// does not define the syntax of a GitHub node id and would be wrong about it.
 const UNRESOLVABLE_NODE: &str = "could not resolve to a node";
 
+/// GitHub's own words for a repository that is not there or not visible to the token, read off
+/// the refusal as [`UNRESOLVABLE_NODE`] is.
+const UNRESOLVABLE_REPOSITORY: &str = "could not resolve to a repository";
+
 /// `error` with `note` added to the end of what it says, its kind and every other member
 /// unchanged — so a caller still branches on the failure that happened, and reads beside it
 /// what that failure left behind.
@@ -14753,6 +14793,14 @@ fn detail_batch(batch: &[NativeId], comments: Option<&PageRequest>) -> Value {
 fn unresolvable_node(error: &SourceError) -> bool {
     matches!(error, SourceError::Refused { message }
         if message.to_ascii_lowercase().contains(UNRESOLVABLE_NODE))
+}
+
+/// Whether `error` is GitHub refusing a whole document because a repository it names is not
+/// there or not visible to the token — which a read of the configured repository on a create's
+/// behalf, before the create has said it is filed there, does not refuse that create for.
+fn unresolvable_repository(error: &SourceError) -> bool {
+    matches!(error, SourceError::Refused { message }
+        if message.to_ascii_lowercase().contains(UNRESOLVABLE_REPOSITORY))
 }
 
 /// One project name, as a search qualifier which filters on it at the server.
