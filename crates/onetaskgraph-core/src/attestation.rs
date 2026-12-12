@@ -15,19 +15,72 @@
 //!
 //! ```json
 //! {"design-approval": {"kind": "design-approval", "by": "<attester label>",
-//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "bar": "<fingerprint>",
-//!   "note": "<optional text>", "excludes": ["<caller key>", "…"]}}
+//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "digest_version": 2,
+//!   "bar": "<fingerprint>", "note": "<optional text>", "excludes": ["<caller key>", "…"]}}
 //! ```
 //!
-//! `note` is left out when none was given, and `excludes` when it is empty.
+//! `note` is left out when none was given, `excludes` when it is empty, and `digest_version`
+//! when it is `1`, so a record of version 1 reads back and serialises again byte for byte.
 //!
 //! # The digest
 //!
 //! `content_digest` is computed by the store, never handed to it: `sha256:` and the lowercase
 //! hex SHA-256 of the canonical JSON (keys sorted at every depth, no insignificant whitespace)
-//! of the item's **authored content**:
+//! of the item's **authored content**. `digest_version` says which of two documents it is taken
+//! over; a check computes the digest under the version the record names, and only that one.
 //!
-//! - `title` and `content` (the body, `null` when it has none);
+//! - **Version 1** ([`RAW_DIGEST`], the record naming none): `content` is the body as it is
+//!   stored, byte for byte. Every release before `digest_version` existed wrote this, and
+//!   [`content_digest`], [`TaskContentDigest`] and `task digest` answer it still and always will:
+//!   a caller recording it beside a decision — onepipeline's settlements among them — keeps
+//!   reading the same bytes for the same item.
+//! - **Version 2** ([`CANONICAL_DIGEST`], [`canonical_content_digest`]): `content` is the body's
+//!   canonical Markdown form ([`canonical::canonical_markdown`]), or `null` for an item with no
+//!   body. `attest`, the three `attest` verbs, the document approval protocol and a copy carrying a
+//!   valid record write this on every record they write, so a tracker that only reformats what
+//!   it stores leaves a review valid while a real change still voids it.
+//!
+//! A record naming any other version checks `void`, `content-moved`; a release predating the
+//! field reads a version-2 record as version 1 and answers the same, so neither ever reads valid
+//! by mistake.
+//!
+//! The canonical form **keeps**, exactly: every word and character of prose after whitespace
+//! runs collapse, image alt text included; which text is emphasized, strong or struck through;
+//! every link's and image's destination and title; every inline code span and every code block
+//! byte for byte, with its info string; heading levels; the kind, order, nesting and start
+//! number of lists and their items; block quotes; tables, their rows and their cells; thematic
+//! breaks; and HTML blocks and inline HTML, compared after each backslash escape of an ASCII
+//! punctuation character is undone.
+//!
+//! It **erases**: the bullet character; blank lines between blocks and the tight or loose
+//! spacing they make; the fence character and length, and whether a code block with no info
+//! string is indented or fenced; the emphasis delimiter; where an emphasis, strong or struck
+//! span is closed and reopened while the same text keeps the same styling — a span split at
+//! each line break, or around an inline code span, which carries no style; soft line breaks and
+//! wrapping; a backslash escape that leaves the same character; a table delimiter row's dashes;
+//! the line breaks ending the body; and a link labelled with its own `http(s)` address — the
+//! scheme a bare domain is linked under and the percent-encoding of the label's non-ASCII
+//! characters aside — against that address as an autolink or as plain text. Two more erasures are
+//! of how Linear reads what it is sent: images standing alone on their lines are one paragraph
+//! each whether or not blank lines set them apart, and an ordered list opening at a number other
+//! than 1 on the line straight after a list item's text, holding nothing but text, is that text
+//! running on — `3. ` read as the words it is, which Linear stores escaped.
+//!
+//! A relabel is not presentation: a bare address stored as a link under an issue's identifier
+//! or a document's title replaces the address's characters with other words, and voids a record
+//! checked directly against it. A copy carries a review across one through its own titles-aware
+//! comparison instead, and re-keys it over the content the destination stored. Nor is Linear's
+//! editor shortcut `>>> <summary>` … `>>>`, which the loopback Linear stores as a `+++` section:
+//! in CommonMark the one is nested block quotes and the other paragraphs, and no copy sends it —
+//! a copy writes a collapsible block as its `+++` section directly
+//! ([`ExpandableForm::Linear`](crate::expandable_blocks::ExpandableForm::Linear)), which the Linear
+//! source reads back as the block it was written from.
+//!
+//! The form is frozen once released: a change to it is a version 3, never an edit of version 2.
+//!
+//! Both documents hold:
+//!
+//! - `title` and `content`, as above;
 //! - `answers_digest`: the `answers_digest` of the item's `onetaskgraph.template` entry — the
 //!   hash of the answers it was rendered from — or `null` for an item rendered from none;
 //! - `repositories`, sorted;
@@ -76,6 +129,27 @@ use crate::template::Sha256Digest;
 
 pub mod approval;
 pub mod approval_comment;
+pub mod canonical;
+
+/// The digest version of the raw body: what a record naming no `digest_version` was taken under.
+pub const RAW_DIGEST: u32 = 1;
+
+/// The digest version of the body's canonical Markdown form, which every record this release
+/// writes is taken under.
+pub const CANONICAL_DIGEST: u32 = 2;
+
+const fn raw_digest() -> u32 {
+    RAW_DIGEST
+}
+
+/// Whether `version` is [`RAW_DIGEST`], which a record leaves unwritten.
+#[expect(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "serde's `skip_serializing_if` hands the field by reference"
+)]
+const fn is_raw_digest(version: &u32) -> bool {
+    *version == RAW_DIGEST
+}
 
 /// What an attestation kind, an attester label or a bar fingerprint may be: a non-empty string
 /// of at most this many characters with no line break, so a record reads back on one line.
@@ -274,6 +348,11 @@ pub struct Attestation {
     /// The digest of the item's authored content when it was recorded, computed by the store
     /// (see the module's documentation).
     pub content_digest: Sha256Digest,
+    /// Which digest `content_digest` is: `1` over the raw body, the version a record naming none
+    /// is, or `2` over its canonical Markdown form. Left out when it is `1`.
+    #[serde(default = "raw_digest", skip_serializing_if = "is_raw_digest")]
+    #[schemars(!skip_serializing_if)]
+    pub digest_version: u32,
     /// The fingerprint of the bar the content was cleared against, as the caller gave it.
     pub bar: AttestationLabel,
     /// What the attester added, when they added anything.
@@ -340,6 +419,12 @@ impl Attestation {
             "content_digest".to_owned(),
             text(self.content_digest.as_str()),
         );
+        if !is_raw_digest(&self.digest_version) {
+            record.insert(
+                "digest_version".to_owned(),
+                Value::from(self.digest_version),
+            );
+        }
         record.insert("bar".to_owned(), text(self.bar.as_str()));
         if let Some(note) = &self.note {
             record.insert("note".to_owned(), text(note.as_str()));
@@ -511,9 +596,40 @@ pub struct Authored<'a> {
     pub depends_on: Vec<AuthoredEdge>,
 }
 
-/// The digest of `authored`, leaving out the caller-owned metadata keys `excludes` names.
+/// The version-1 digest of `authored`, over its raw body, leaving out the caller-owned metadata
+/// keys `excludes` names. It answers the same bytes for the same item in every release.
 #[must_use]
 pub fn content_digest(authored: &Authored<'_>, excludes: &[MetadataKey]) -> Sha256Digest {
+    digest_over(authored, excludes, json!(authored.content))
+}
+
+/// The version-2 digest of `authored`, over its body's canonical Markdown form, leaving out the
+/// caller-owned metadata keys `excludes` names.
+#[must_use]
+pub fn canonical_content_digest(authored: &Authored<'_>, excludes: &[MetadataKey]) -> Sha256Digest {
+    let content = authored
+        .content
+        .map_or(Value::Null, canonical::canonical_markdown);
+    digest_over(authored, excludes, content)
+}
+
+/// The digest of `authored` under digest `version`, or `None` for a version this release does
+/// not implement.
+#[must_use]
+pub fn digest_at(
+    version: u32,
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+) -> Option<Sha256Digest> {
+    match version {
+        RAW_DIGEST => Some(content_digest(authored, excludes)),
+        CANONICAL_DIGEST => Some(canonical_content_digest(authored, excludes)),
+        _ => None,
+    }
+}
+
+/// The digest of the document both versions share, its `content` member `content`.
+fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value) -> Sha256Digest {
     let metadata: Map<String, Value> = authored
         .metadata
         .iter()
@@ -546,7 +662,7 @@ pub fn content_digest(authored: &Authored<'_>, excludes: &[MetadataKey]) -> Sha2
     edges.dedup();
     let document = json!({
         "title": authored.title,
-        "content": authored.content,
+        "content": content,
         "answers_digest": answers,
         "repositories": repositories,
         "depends_on": edges,
@@ -600,12 +716,14 @@ pub fn record_of(
         .filter(|record| record.kind == *kind)
 }
 
-/// Hold `record` to the item's current `digest` and, when one is asked about, to `bar`.
+/// Hold `record` to the item's current `digest` under the digest version the record names and,
+/// when one is asked about, to `bar`. `digest` answers `None` for a version this release does
+/// not implement, which checks `void`, `content-moved`.
 #[must_use]
 pub fn check(
     kind: &AttestationKind,
     record: Option<Attestation>,
-    digest: impl FnOnce(&[MetadataKey]) -> Sha256Digest,
+    digest: impl FnOnce(u32, &[MetadataKey]) -> Option<Sha256Digest>,
     bar: Option<&AttestationLabel>,
 ) -> AttestationCheck {
     let Some(record) = record else {
@@ -616,7 +734,9 @@ pub fn check(
             record: None,
         };
     };
-    let reason = if digest(&record.excludes) != record.content_digest {
+    let reason = if digest(record.digest_version, &record.excludes).as_ref()
+        != Some(&record.content_digest)
+    {
         Some(VoidReason::ContentMoved)
     } else if bar.is_some_and(|bar| *bar != record.bar) {
         Some(VoidReason::BarMoved)
@@ -716,29 +836,439 @@ mod tests {
             by: AttestationLabel::new("--by", "ada").expect("a label"),
             at: DateTime::UNIX_EPOCH,
             content_digest: Sha256Digest::of(b"x"),
+            digest_version: CANONICAL_DIGEST,
             bar: AttestationLabel::new("--bar", "bar-1").expect("a label"),
             note: None,
             excludes: Vec::new(),
         }
     }
 
+    /// The three kinds of item a record is held on, each with what it holds beside its body: a
+    /// task and a project an edge, a document none.
+    const KINDS: [MetadataRecordKind; 3] = [
+        MetadataRecordKind::Task,
+        MetadataRecordKind::Project,
+        MetadataRecordKind::Document,
+    ];
+
+    #[derive(Debug, Clone, Copy)]
+    enum MetadataRecordKind {
+        Task,
+        Project,
+        Document,
+    }
+
+    fn item<'a>(
+        kind: MetadataRecordKind,
+        body: &'a str,
+        metadata: &'a BTreeMap<String, Value>,
+    ) -> Authored<'a> {
+        let edge = |far| AuthoredEdge {
+            kind: DependencyKind::Blocks,
+            far,
+            end: FarEnd::Lineage("authoring:other".parse().expect("a qualified id")),
+        };
+        Authored {
+            title: "Copied plan reviews survive a tracker's rewrites",
+            content: Some(body),
+            repositories: &[],
+            metadata,
+            depends_on: match kind {
+                MetadataRecordKind::Task => vec![edge(ItemKind::Task)],
+                MetadataRecordKind::Project => vec![edge(ItemKind::Project)],
+                MetadataRecordKind::Document => Vec::new(),
+            },
+        }
+    }
+
+    /// A version-2 record taken over `original`, held to `now` as `attestation check` holds it.
+    fn checked(kind: MetadataRecordKind, original: &str, now: &str) -> AttestationCheck {
+        let metadata = BTreeMap::new();
+        let attested = AttestationKind::new("plan-review").expect("a kind");
+        let recorded = Attestation {
+            content_digest: canonical_content_digest(&item(kind, original, &metadata), &[]),
+            ..record(&attested)
+        };
+        check(
+            &attested,
+            Some(recorded),
+            |version, excludes| digest_at(version, &item(kind, now, &metadata), excludes),
+            None,
+        )
+    }
+
+    /// Each sample of `fixtures/linear_rewrites.json` is one rewrite the loopback Linear applies,
+    /// as it stores it: the engine's e2e suite holds the file to the double, both ways.
+    fn linear_rewrites() -> Vec<(String, String, String)> {
+        let cases: Vec<Value> =
+            serde_json::from_str(include_str!("attestation/fixtures/linear_rewrites.json"))
+                .expect("the rewrites fixture is JSON");
+        cases
+            .into_iter()
+            .map(|case| {
+                let text = |key: &str| case[key].as_str().expect("a string").to_owned();
+                (text("rewrite"), text("sent"), text("stored"))
+            })
+            .collect()
+    }
+
+    /// The plan-shaped corpus, each body beside the loopback Linear's stored form of it.
+    const CORPUS: [(&str, &str, &str); 3] = [
+        (
+            "task",
+            include_str!("attestation/fixtures/task.md"),
+            include_str!("attestation/fixtures/task.linear.md"),
+        ),
+        (
+            "project",
+            include_str!("attestation/fixtures/project.md"),
+            include_str!("attestation/fixtures/project.linear.md"),
+        ),
+        (
+            "document",
+            include_str!("attestation/fixtures/document.md"),
+            include_str!("attestation/fixtures/document.linear.md"),
+        ),
+    ];
+
+    #[test]
+    fn a_record_stays_valid_across_every_rewrite_the_linear_double_applies() {
+        let rewrites = linear_rewrites();
+        let measured = rewrites
+            .iter()
+            .filter(|(name, ..)| name.starts_with("measured "))
+            .count();
+        assert_eq!(measured, 7, "the seven measured rewrites are each a sample");
+        assert!(
+            rewrites
+                .iter()
+                .any(|(name, ..)| name == "all of them together")
+        );
+        let cases = rewrites
+            .iter()
+            .map(|(name, sent, stored)| (name.as_str(), sent.as_str(), stored.as_str()))
+            .chain(CORPUS);
+        for (name, sent, stored) in cases {
+            assert_ne!(sent, stored, "{name}: the sample is rewritten");
+            for kind in KINDS {
+                let held = checked(kind, sent, stored);
+                assert_eq!(
+                    (held.state, held.reason),
+                    (AttestationState::Valid, None),
+                    "{kind:?} {name}: {sent:?} against {stored:?}"
+                );
+                // And raw, the same rewrite moves the version-1 digest: it is presentation the
+                // canonical form erases, not bytes that happened to be equal.
+                let metadata = BTreeMap::new();
+                assert_ne!(
+                    content_digest(&item(kind, sent, &metadata), &[]),
+                    content_digest(&item(kind, stored, &metadata), &[]),
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_stays_valid_across_each_other_presentation_change_the_form_erases() {
+        for (change, original, now) in [
+            ("a `+` bullet", "- one\n- two\n", "+ one\n+ two\n"),
+            (
+                "an `_` emphasis delimiter",
+                "A *word* here.",
+                "A _word_ here.",
+            ),
+            (
+                "a paragraph re-wrapped",
+                "One two three\nfour five six.",
+                "One two\nthree four five\nsix.",
+            ),
+            (
+                "a backslash escape leaving the same character",
+                "Price: 5 dollars! See #3.",
+                "Price: 5 dollars\\! See \\#3.",
+            ),
+            (
+                "an indented code block written fenced",
+                "Before.\n\n    let x = 1;\n      indented();\n\nAfter.",
+                "Before.\n\n```\nlet x = 1;\n  indented();\n```\n\nAfter.",
+            ),
+            (
+                "a table delimiter row's dash count",
+                "| A | B |\n| --- | :--- |\n| x | y |",
+                "| A | B |\n| - | :------ |\n| x | y |",
+            ),
+            (
+                "an autolink as a link labelled with its own destination",
+                "See <https://example.com/a> now.",
+                "See [https://example.com/a](https://example.com/a) now.",
+            ),
+            (
+                "a bare non-ASCII address as a link labelled with itself",
+                "See https://example.com/日本語-é now.",
+                "See [https://example.com/日本語-é](https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E-%C3%A9) now.",
+            ),
+        ] {
+            for kind in KINDS {
+                let held = checked(kind, original, now);
+                assert_eq!(
+                    (held.state, held.reason),
+                    (AttestationState::Valid, None),
+                    "{kind:?}: {change}"
+                );
+            }
+        }
+    }
+
+    /// One body holding every property the form keeps, which each case below changes once.
+    const KEPT: &str = "\
+# Title
+
+## Section
+
+Some prose with a word here.
+
+![alt text](https://example.com/i.png \"image title\")
+
+See [a link](https://example.com/l \"link title\") and `code` inline.
+
+```rust
+let x = 1;
+```
+
+Then:
+
+    indented code
+
+- a
+- b
+- c
+  - nested
+
+3. three
+4. four
+
+> quoted paragraph
+
+| H |
+| - |
+| cell |
+
+---
+
+<div>
+<!-- a comment [x] -->
+</div>
+
+Some <span>inline</span> HTML.
+
+https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
+";
+
+    #[test]
+    fn a_record_is_void_after_one_change_to_any_property_the_form_keeps() {
+        for (change, from, to) in [
+            ("a word of prose", "a word here", "a term here"),
+            ("an image's alt text", "alt text", "alt words"),
+            ("a word made strong", "a word here", "a **word** here"),
+            ("a word emphasized", "a word here", "a *word* here"),
+            ("a word struck through", "a word here", "a ~~word~~ here"),
+            ("a link destination", "example.com/l", "example.com/m"),
+            ("a link title", "link title", "link name"),
+            (
+                "an image destination",
+                "example.com/i.png",
+                "example.com/j.png",
+            ),
+            ("an image title", "image title", "image name"),
+            ("a byte of an inline code span", "`code`", "`code `"),
+            (
+                "a byte of a fenced block's code",
+                "let x = 1;",
+                "let x =  1;",
+            ),
+            ("a fenced block's info string", "```rust", "```text"),
+            (
+                "a byte of an indented code block",
+                "    indented code",
+                "    indented-code",
+            ),
+            ("a heading level", "## Section", "### Section"),
+            (
+                "a bullet list made ordered",
+                "- a\n- b\n- c\n  - nested",
+                "1. a\n2. b\n3. c\n   - nested",
+            ),
+            (
+                "an ordered list's start number",
+                "3. three\n4. four",
+                "5. three\n6. four",
+            ),
+            ("two list items swapped", "- a\n- b\n", "- b\n- a\n"),
+            ("an item moved one nesting level", "  - nested", "- nested"),
+            (
+                "a paragraph moved into a block quote",
+                "Some prose with a word here.",
+                "> Some prose with a word here.",
+            ),
+            (
+                "a paragraph moved out of a block quote",
+                "> quoted paragraph",
+                "quoted paragraph",
+            ),
+            ("a table cell's text", "| cell |", "| cells |"),
+            ("a table row added", "| cell |", "| cell |\n| another |"),
+            ("a thematic break removed", "---\n\n", ""),
+            ("a byte of an HTML block", "<div>", "<div >"),
+            ("a bracket inside an HTML comment", "[x]", "[y]"),
+            ("a byte of inline HTML", "<span>", "<span >"),
+            (
+                "a bare Linear issue address relabelled under its identifier",
+                "https://linear.app/w/issue/TES2-1",
+                "[TES2-1](https://linear.app/w/issue/TES2-1)",
+            ),
+            (
+                "a bare Linear document address relabelled under its title",
+                "https://linear.app/w/document/design-abc",
+                "[The design](https://linear.app/w/document/design-abc)",
+            ),
+        ] {
+            assert_eq!(
+                KEPT.matches(from).count(),
+                1,
+                "{change}: {from:?} is in the body once"
+            );
+            let changed = KEPT.replace(from, to);
+            for kind in KINDS {
+                let held = checked(kind, KEPT, &changed);
+                assert_eq!(
+                    (held.state, held.reason),
+                    (AttestationState::Void, Some(VoidReason::ContentMoved)),
+                    "{kind:?}: {change}"
+                );
+            }
+        }
+        for kind in KINDS {
+            assert!(checked(kind, KEPT, KEPT).is_valid(), "{kind:?}");
+        }
+    }
+
+    /// The version-2 digest of each corpus body, as a task, pinned: a change to the form, or to
+    /// the parser beneath it, that moves any of them is a version 3, not an edit of version 2.
+    #[test]
+    fn the_canonical_digests_of_the_corpus_are_pinned() {
+        let metadata = BTreeMap::new();
+        let pinned = [
+            (
+                "task",
+                "sha256:376e5c8b663a5b9452b725f59a96d87ea190c11c8872c23d72a5ca7dac4a5ffd",
+            ),
+            (
+                "project",
+                "sha256:23fa80f69c347fa16bf6ff9af4f68a086c5cf5881b71111dda11adaf7d394fc0",
+            ),
+            (
+                "document",
+                "sha256:f006cc0fb3b9f955cd34faf102cebbc9ce096d9cb2f1c81fac51c89f0c5120e9",
+            ),
+        ];
+        for ((name, sent, stored), (pinned_name, digest)) in CORPUS.into_iter().zip(pinned) {
+            assert_eq!(name, pinned_name);
+            for body in [sent, stored] {
+                assert_eq!(
+                    canonical_content_digest(&item(MetadataRecordKind::Task, body, &metadata), &[])
+                        .as_str(),
+                    digest,
+                    "{name}"
+                );
+            }
+        }
+        let empty = Authored {
+            content: None,
+            ..item(MetadataRecordKind::Document, "", &metadata)
+        };
+        assert_eq!(
+            canonical_content_digest(&empty, &[]).as_str(),
+            "sha256:8609d91c4662f4fc2e73593934827a12b2d7a91c084a05c89f8180373a061e3f",
+            "a body-less item's content is `null`"
+        );
+        assert_eq!(
+            canonical_content_digest(&empty, &[]),
+            content_digest(&empty, &[]),
+            "the two documents agree on an item with no body"
+        );
+    }
+
+    #[test]
+    fn a_record_checks_under_the_version_it_names_and_no_other() {
+        let metadata = BTreeMap::new();
+        let attested = AttestationKind::new("plan-review").expect("a kind");
+        let kind = MetadataRecordKind::Task;
+        let raw = Attestation {
+            content_digest: content_digest(&item(kind, "- one\n", &metadata), &[]),
+            digest_version: RAW_DIGEST,
+            ..record(&attested)
+        };
+        let against = |record: &Attestation, body: &str| {
+            check(
+                &attested,
+                Some(record.clone()),
+                |version, excludes| digest_at(version, &item(kind, body, &metadata), excludes),
+                None,
+            )
+        };
+        assert!(against(&raw, "- one\n").is_valid());
+        // Held to the raw body, a bullet character moves it.
+        assert_eq!(
+            against(&raw, "* one\n").reason,
+            Some(VoidReason::ContentMoved)
+        );
+        // A version this release does not implement never reads valid.
+        let unknown = Attestation {
+            digest_version: 3,
+            ..raw.clone()
+        };
+        assert_eq!(
+            against(&unknown, "- one\n").reason,
+            Some(VoidReason::ContentMoved)
+        );
+        // A version-1 record writes no `digest_version`, and reads back as version 1.
+        let value = raw.to_value();
+        assert!(value.get("digest_version").is_none(), "{value}");
+        let read: Attestation = serde_json::from_value(value.clone()).expect("a record");
+        assert_eq!(read.digest_version, RAW_DIGEST);
+        assert_eq!(serde_json::to_value(&read).expect("JSON"), value);
+        let canonical = record(&attested);
+        assert_eq!(canonical.to_value()["digest_version"], 2);
+    }
+
     #[test]
     fn a_check_says_content_before_bar() {
         let kind = AttestationKind::new("design-approval").expect("a kind");
-        let held = || Sha256Digest::of(b"x");
+        let held = || Some(Sha256Digest::of(b"x"));
         let bar = |text: &str| AttestationLabel::new("--bar", text).expect("a bar");
-        let valid = check(&kind, Some(record(&kind)), |_| held(), Some(&bar("bar-1")));
+        let valid = check(
+            &kind,
+            Some(record(&kind)),
+            |_, _| held(),
+            Some(&bar("bar-1")),
+        );
         assert_eq!((valid.state, valid.reason), (AttestationState::Valid, None));
-        let other = check(&kind, Some(record(&kind)), |_| held(), Some(&bar("bar-2")));
+        let other = check(
+            &kind,
+            Some(record(&kind)),
+            |_, _| held(),
+            Some(&bar("bar-2")),
+        );
         assert_eq!(other.reason, Some(VoidReason::BarMoved));
         let moved = check(
             &kind,
             Some(record(&kind)),
-            |_| Sha256Digest::of(b"y"),
+            |_, _| Some(Sha256Digest::of(b"y")),
             Some(&bar("bar-2")),
         );
         assert_eq!(moved.reason, Some(VoidReason::ContentMoved));
-        let absent = check(&kind, None, |_| unreachable!(), None);
+        let absent = check(&kind, None, |_, _| unreachable!(), None);
         assert_eq!(
             (absent.state, absent.record),
             (AttestationState::Absent, None)

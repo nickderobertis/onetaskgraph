@@ -16,7 +16,12 @@
 //!   inside a list item escaped (`3\. `), a blank line set before a list after a heading or a
 //!   paragraph line, an inline code span wrapped across two lines joined, `**bold**` spanning a
 //!   line break split into one run per line, and an indented code block turned into a fenced
-//!   one.
+//!   one;
+//! - and two measured of plan content copied to Linear on 2026-12-10, which spike's samples did
+//!   not hold: a `~~~` fence stored as a backtick fence, and an italic span holding an inline
+//!   code span split around it, `*run `x` now*` stored as `*run* `x` *now*` — Linear's editor
+//!   gives a code span no other style. A bold span wrapped in a list item is split per line as
+//!   one in a paragraph is, and `[` in an HTML comment is escaped as everywhere outside code.
 //!
 //! Applying it to its own output changes nothing, which is what the spike measured of Linear: a
 //! follow-up write of what Linear stored is stored as it was sent. The samples each rewrite is
@@ -49,7 +54,9 @@ pub const AUTOLINKED_TOP_LEVEL_DOMAINS: &[&str] = &[
 /// Applying it to its own output changes nothing.
 #[must_use]
 pub fn stored(content: &str) -> String {
-    let content = indented_code_fenced(&bold_split(&code_spans_joined(&arrow_sections(content))));
+    let content = indented_code_fenced(&bold_split(&italic_code_split(&code_spans_joined(
+        &arrow_sections(&tilde_fences(content)),
+    ))));
     let content = content.as_str();
     let mut stored = String::with_capacity(content.len());
     let mut fence: Option<(char, usize)> = None;
@@ -660,6 +667,119 @@ fn code_spans_joined(content: &str) -> String {
     })
 }
 
+/// `content` with each `~~~` fence stored as a backtick fence, its info string and its code
+/// kept: the fence is one backtick longer than any run of backticks opening a line inside it, and
+/// three at least.
+fn tilde_fences(content: &str) -> String {
+    let mut lines: Vec<String> = content.split('\n').map(str::to_owned).collect();
+    let mut at = 0;
+    while at < lines.len() {
+        let Some((mark, run, _)) = fence_mark(&lines[at]) else {
+            at += 1;
+            continue;
+        };
+        let close = (at + 1..lines.len()).find(|&next| {
+            fence_mark(&lines[next]).is_some_and(|(closing, length, rest)| {
+                closing == mark && length >= run && rest.trim().is_empty()
+            })
+        });
+        if mark == '~' {
+            let inner = &lines[at + 1..close.unwrap_or(lines.len())];
+            let longest = inner
+                .iter()
+                .map(|line| {
+                    let text = line.trim_start();
+                    text.len() - text.trim_start_matches('`').len()
+                })
+                .max()
+                .unwrap_or(0);
+            let fence = "`".repeat((longest + 1).max(3));
+            for line in std::iter::once(at).chain(close) {
+                let indent = lines[line].len() - lines[line].trim_start_matches(' ').len();
+                let rest = lines[line][indent..].trim_start_matches('~').to_owned();
+                lines[line] = format!("{}{fence}{rest}", &lines[line][..indent]);
+            }
+        }
+        at = close.map_or(lines.len(), |close| close + 1);
+    }
+    lines.join("\n")
+}
+
+/// `content` with each italic span holding an inline code span split around it, outside fences:
+/// `*run `x` now*` and `_run `x` now_` stored as `*run* `x` *now*`, each stretch of text italic
+/// on its own and the code span, which Linear's editor styles no further, between them.
+fn italic_code_split(content: &str) -> String {
+    outside_fences(content, |lines, at| {
+        let mut line = std::mem::take(&mut lines[at]);
+        let mut from = 0;
+        while let Some((open, close)) = italic_around_code(&line, from) {
+            let inner = line[open + 1..close].to_owned();
+            let spans = code_spans(&inner);
+            let mut split = String::new();
+            let mut text_from = 0;
+            let stretch = |text: &str, split: &mut String| {
+                let trimmed = text.trim();
+                if trimmed.is_empty() {
+                    split.push_str(text);
+                    return;
+                }
+                let lead = &text[..text.len() - text.trim_start().len()];
+                let trail = &text[text.trim_end().len()..];
+                split.push_str(&format!("{lead}*{trimmed}*{trail}"));
+            };
+            for span in &spans {
+                stretch(&inner[text_from..span.start], &mut split);
+                split.push_str(&inner[span.clone()]);
+                text_from = span.end;
+            }
+            stretch(&inner[text_from..], &mut split);
+            line.replace_range(open..=close, &split);
+            from = open + split.len();
+        }
+        lines[at] = line;
+    })
+}
+
+/// The `*` or `_` opening an italic span at or after `from` on `line` that holds an inline code
+/// span, and the one closing it — a single delimiter each, outside code spans, the opener
+/// followed and the closer preceded by something other than whitespace.
+fn italic_around_code(line: &str, from: usize) -> Option<(usize, usize)> {
+    let spans = code_spans(line);
+    let in_span = |at: usize| spans.iter().any(|span| span.contains(&at));
+    let single = |at: usize, mark: u8| {
+        let bytes = line.as_bytes();
+        bytes[at] == mark && (at == 0 || bytes[at - 1] != mark) && bytes.get(at + 1) != Some(&mark)
+    };
+    let bytes = line.as_bytes();
+    for open in from..bytes.len() {
+        let mark = bytes[open];
+        if !matches!(mark, b'*' | b'_') || in_span(open) || !single(open, mark) {
+            continue;
+        }
+        let before = line[..open].chars().next_back();
+        if before.is_some_and(|c| c.is_alphanumeric()) {
+            continue;
+        }
+        if line[open + 1..]
+            .chars()
+            .next()
+            .is_none_or(char::is_whitespace)
+        {
+            continue;
+        }
+        let close = (open + 1..bytes.len()).find(|&close| {
+            !in_span(close) && single(close, mark) && !line[..close].ends_with(char::is_whitespace)
+        })?;
+        if spans
+            .iter()
+            .any(|span| span.start > open && span.end <= close)
+        {
+            return Some((open, close));
+        }
+    }
+    None
+}
+
 /// How many `**` runs `line` holds outside its code spans.
 fn bold_runs(line: &str) -> usize {
     let spans = code_spans(line);
@@ -837,6 +957,25 @@ mod tests {
             (
                 "| a |\n| -- |\n\n\n+++ onetaskgraph metadata\n\n`{}`\n\n+++",
                 "| a |\n| -- |\n\n+++ onetaskgraph metadata\n\n`{}`\n\n+++",
+            ),
+            // The two measured of plan content beyond the spike's samples, and the measured
+            // rewrites the spike's samples held only in a paragraph, in a wrapped list item.
+            (
+                "~~~rust\nfn a() {}\n~~~\n\nAfter.",
+                "```rust\nfn a() {}\n```\n\nAfter.",
+            ),
+            ("~~~\n```\nnested\n```\n~~~", "````\n```\nnested\n```\n````"),
+            (
+                "Run *the `copy` verb* first, _then `check` it_.",
+                "Run *the* `copy` *verb* first, *then* `check` *it*.",
+            ),
+            (
+                "- an item whose **bold text\n  wraps onto** the next line",
+                "* an item whose **bold text**\n  **wraps onto** the next line",
+            ),
+            (
+                "<!-- a [bracket] in a comment -->",
+                "<!-- a \\[bracket\\] in a comment -->",
             ),
             // A `Fields` section's `- ` bullets stored as `* `, which is why the source writes `* `.
             (
