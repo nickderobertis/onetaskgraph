@@ -250,6 +250,19 @@ impl Shared {
     }
 }
 
+/// The last handle to a client dropped is its process done with the clock: the connection is
+/// shut down, so the coordinator reads it detaching exactly as it reads a process exiting, and the
+/// listening thread — whose hold on the connection would otherwise keep it open for as long as
+/// the process lives — ends. Without it a client a linking caller attached and dropped stays
+/// attached, and a coordinator waiting for it to detach waits forever.
+impl Drop for SimulatedClient {
+    fn drop(&mut self) {
+        if let Ok(writer) = self.shared.writer.lock() {
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 impl Clock for SimulatedClient {
     fn now(&self) -> Duration {
         let seq = self.shared.next();
@@ -434,6 +447,38 @@ mod tests {
                 format!("sleep 2 {nanos} board-filing"),
             ]
         );
+    }
+
+    #[test]
+    fn a_client_dropped_in_a_living_process_detaches() {
+        // A stand-in coordinator that answers the attach and then reads to the end of the
+        // connection: it ends only once the client's last handle is dropped, with this process
+        // still running.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let address = listener.local_addr().expect("its address");
+        let (ended, detached) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("the client connects");
+            let mut writer = stream.try_clone().expect("a second handle");
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                if line.starts_with("attach") {
+                    writeln!(writer, "attached").expect("answered");
+                }
+            }
+            let _ = ended.send(());
+        });
+        let clock = attach(address, 0).expect("attached");
+        let held = Arc::clone(&clock);
+        drop(clock);
+        assert!(
+            detached.recv_timeout(Duration::from_millis(200)).is_err(),
+            "a client still held detached"
+        );
+        drop(held);
+        detached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the coordinator reads the dropped client's connection end");
     }
 
     #[tokio::test]
