@@ -60,6 +60,19 @@ write carries those keys in the issue's own metadata (`human.item_id`, `human.ow
 `human.payload_digest`, `human.host`, `onetaskgraph.origin`), so recovery does not depend on a
 second mutation landing.
 
+The create is sent as a copy sends one: inside `begin_deferred_writes`, finished by
+`finish_writes` before anything is bound. On a GitHub board that is four requests — one read of
+the board's fields, the repository's ids and the project issue (or, with a kept placement, the
+project issue alone), `createIssue` naming the board and the project, a read of the board item
+GitHub filed, and its field values. A finish the tracker refuses takes the issue back; only the
+source's own `delete_task` answering that it is gone releases the intent to `ready`, so the next
+projection creates once more. Otherwise the intent stays pending and the next projection
+reconciles the issue, writing the field values the finish left unwritten before it binds. A
+GitHub board keeps the origin among those field values, so an issue whose field write never
+landed holds none: when the origin finds nothing, the one issue whose content carries the
+payload digest and which holds no origin is the match, verified as above but for its origin and
+priority, which that write supplies.
+
 `bind` commits the source-qualified task ID and canonical HTTPS URL before they can be
 acknowledged. The source is derived from the qualified identity and a contradictory response
 refuses deserialization. An identical binding is a no-op; another ticket cannot replace it. A

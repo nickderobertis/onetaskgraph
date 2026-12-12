@@ -190,8 +190,10 @@ defines its contents. Supply the existing cache's source identity digest, not a 
 identity scheme. This journal authorizes a write; it never answers a work query and holds
 no task title or body. OS locks serialize local owners, a create claim must be committed
 before a create is sent, and a failed commit requires reopening the claim. A pending create is
-bound only by one verified origin match; zero, multiple or unindexed matches refuse,
-never authorize another create. Never use stored work content as current terminal-write
+bound only by one verified origin match — or, when its origin finds nothing, by the one
+origin-less issue carrying its payload digest, whose unwritten fields are written before it is
+bound; zero, multiple or unindexed matches refuse, never authorize another create. Only the
+source's own confirmed take-back of a refused create releases its intent. Never use stored work content as current terminal-write
 authority. The placement a projection keeps between processes — ids under a plugin-owned
 setup-context token, never work content — sits beside `designator.json` in the source's cache
 directory on the same terms. See [the projection intent API](docs/task-projection.md).
