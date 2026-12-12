@@ -10927,7 +10927,14 @@ impl Engine {
         }
         if let Some(stored) =
             stored::rewritten(destination, created_kind.record(), &landed, sent.as_deref()).or_else(
-                || (!item.attestations.is_empty()).then(|| sent.clone().unwrap_or_default()),
+                // A record is re-keyed over the composed content before it is sent, so only a
+                // write that sent something else leaves one for a follow-up to re-key.
+                || {
+                    let resent = content_of(&composed).unwrap_or_default()
+                        != sent.as_deref().unwrap_or_default();
+                    (!item.attestations.is_empty() && resent)
+                        .then(|| sent.clone().unwrap_or_default())
+                },
             )
             && let Some(follow) = follow_up_of(
                 item,
@@ -12477,7 +12484,24 @@ fn outgoing(
     if let Some(value) = described(&item.item).1.get(MetadataKey::ATTESTATIONS_KEY) {
         metadata_of(&mut outgoing).insert(MetadataKey::ATTESTATIONS_KEY.to_owned(), value.clone());
     }
-    transfer_attestations(&mut outgoing, &edges, &item.attestations, &BTreeMap::new());
+    // The content the copy composed is the content it sends: its own rewrite of the body's
+    // references is what a record valid at the source is re-keyed over, as the follow-up re-keys
+    // it over what it sent, so a write the destination stores as sent needs no follow-up for it.
+    let composed = content_of(&outgoing).map(str::to_owned);
+    let attestations: Vec<CopyAttestation> = item
+        .attestations
+        .iter()
+        .cloned()
+        .map(|mut attestation| {
+            if attestation.origin == AttestationOrigin::Source
+                && attestation.state == AttestationValidity::Valid
+            {
+                attestation.content.clone_from(&composed);
+            }
+            attestation
+        })
+        .collect();
+    transfer_attestations(&mut outgoing, &edges, &attestations, &BTreeMap::new());
     outgoing
 }
 
@@ -13382,7 +13406,10 @@ fn follow_up_of(
         }
     }
     let restamped = stored::restamp(metadata, &[&before, sent], &stored);
-    if record.is_none() && !restamped && item.attestations.is_empty() {
+    // Records were settled over the composed content as it was written; where the destination
+    // stores exactly that, nothing is left for a follow-up to re-key.
+    let settled = item.attestations.is_empty() || (before == sent && sent == stored);
+    if record.is_none() && !restamped && settled {
         return None;
     }
     if content_of(&composed).is_some() || !stored.is_empty() {
@@ -13404,9 +13431,12 @@ fn follow_up_of(
         record,
         comments,
         stored,
+        // Settled records are already on `composed` as they are to stay; transferring them again
+        // would only read their edges' far ends for nothing.
         attestations: item
             .attestations
             .iter()
+            .filter(|_| !settled)
             .filter(|attestation| {
                 attestation.origin != AttestationOrigin::Source
                     || attestation.state != AttestationValidity::Valid

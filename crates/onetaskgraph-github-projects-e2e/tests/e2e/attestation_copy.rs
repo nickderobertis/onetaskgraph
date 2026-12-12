@@ -1,6 +1,7 @@
-use super::plan_copy::{Plan, landed, success};
+use super::plan_copy::{Plan, landed, success, tally};
 use onetaskgraph_e2e_support::images;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// Record a `kind` attestation of `id` by `by` against `bar`.
 fn attest(plan: &Plan, kind: &str, id: &str, review: &str, by: &str, bar: &str) {
@@ -29,6 +30,35 @@ fn check(plan: &Plan, kind: &str, id: &str, review: &str, bar: &str) -> Value {
             String::from_utf8_lossy(&output.stderr)
         )
     })
+}
+
+/// The requests of a repeat copy of the plan, by operation: of the plan unchanged, and of it
+/// after a reviewed task's content changed.
+fn recopies(reviewed: bool) -> [BTreeMap<String, usize>; 2] {
+    let plan = Plan::new(0, Vec::new());
+    if reviewed {
+        for (kind, id) in [
+            ("project", "notes:P"),
+            ("task", "notes:T-2"),
+            ("document", "notes:D"),
+        ] {
+            attest(&plan, kind, id, "plan-review", "reviewer", "bar");
+        }
+    }
+    plan.copy();
+    let (_, _, unchanged) = plan.copy();
+    plan.write_task(2, "The second task, revised.\n", true);
+    let (_, _, changed) = plan.copy();
+    [tally(&unchanged), tally(&changed)]
+}
+
+#[test]
+fn a_repeat_copy_of_a_reviewed_plan_sends_what_an_unreviewed_one_sends() {
+    // A review the copy carries is settled over what it composed, and the destination's own
+    // record of a kind the source holds is replaced without its edges' far ends being named: so
+    // carrying reviews costs a repeat copy no request at all — nor the copy of a task whose
+    // review its change voided.
+    assert_eq!(recopies(true), recopies(false));
 }
 
 #[test]
