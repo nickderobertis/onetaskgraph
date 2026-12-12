@@ -780,8 +780,10 @@ impl Plan {
         let mut found: BTreeMap<String, Value> = BTreeMap::new();
         found.insert("P".to_owned(), check("project", "P", false));
         let tasks = check("project", "P", true);
-        let by_native: BTreeMap<String, &str> =
-            at.iter().map(|(id, native)| (format!("board:{native}"), id.as_str())).collect();
+        let by_native: BTreeMap<String, &str> = at
+            .iter()
+            .map(|(id, native)| (format!("board:{native}"), id.as_str()))
+            .collect();
         for entry in tasks["tasks"].as_array().into_iter().flatten() {
             if let Some(id) = entry["id"].as_str().and_then(|id| by_native.get(id)) {
                 found.insert((*id).to_owned(), entry.clone());

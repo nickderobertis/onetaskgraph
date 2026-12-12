@@ -85,9 +85,7 @@ test("a review's open tasks, a not-status list and a task's digest", async () =>
     const digest = await client.taskDigest(ids.reviewed ?? "", { exclude: ["myapp.x"] });
     expect(digest.excludes).toEqual(["myapp.x"]);
     expect("record" in attested && attested.record.digest_version).toBe(2);
-    expect("record" in attested && attested.record.content_digest).not.toBe(
-      digest.content_digest,
-    );
+    expect("record" in attested && attested.record.content_digest).not.toBe(digest.content_digest);
     const again = await client.taskDigest(ids.reviewed ?? "", { exclude: ["myapp.x"] });
     expect(again.content_digest).toBe(digest.content_digest);
     await expect(client.taskDigest("notes:missing")).rejects.toThrow(OnetaskgraphExecutionError);
