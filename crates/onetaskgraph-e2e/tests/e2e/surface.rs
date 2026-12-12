@@ -335,7 +335,13 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 79);
+    assert_eq!(bundle["version"], 80);
+    // Version 80: an attestation's `digest_version`, the digest its `content_digest` is.
+    let attestation = &bundle["roots"]["Attestation"];
+    assert!(
+        attestation["properties"]["digest_version"].is_object(),
+        "{attestation:#}"
+    );
     // Version 79: a `github-projects` source's `web_origin`, the web host its issue links use.
     let github = &bundle["plugin_config"]["github-projects"];
     assert!(github["properties"]["web_origin"].is_object(), "{github:#}");

@@ -667,8 +667,8 @@ fn code_spans_joined(content: &str) -> String {
     })
 }
 
-/// `content` with each `~~~` fence stored as a backtick fence, its info string and its code
-/// kept: the fence is one backtick longer than any run of backticks opening a line inside it, and
+/// `content` with each closed `~~~` fence stored as a backtick fence, its info string and its
+/// code kept: the fence is one backtick longer than any run of backticks opening a line inside it, and
 /// three at least.
 fn tilde_fences(content: &str) -> String {
     let mut lines: Vec<String> = content.split('\n').map(str::to_owned).collect();
@@ -683,8 +683,11 @@ fn tilde_fences(content: &str) -> String {
                 closing == mark && length >= run && rest.trim().is_empty()
             })
         });
-        if mark == '~' {
-            let inner = &lines[at + 1..close.unwrap_or(lines.len())];
+        // A fence the content leaves open is kept as written: only a closed one was observed.
+        if mark == '~'
+            && let Some(close) = close
+        {
+            let inner = &lines[at + 1..close];
             let longest = inner
                 .iter()
                 .map(|line| {
@@ -694,7 +697,7 @@ fn tilde_fences(content: &str) -> String {
                 .max()
                 .unwrap_or(0);
             let fence = "`".repeat((longest + 1).max(3));
-            for line in std::iter::once(at).chain(close) {
+            for line in [at, close] {
                 let indent = lines[line].len() - lines[line].trim_start_matches(' ').len();
                 let rest = lines[line][indent..].trim_start_matches('~').to_owned();
                 lines[line] = format!("{}{fence}{rest}", &lines[line][..indent]);
@@ -965,6 +968,10 @@ mod tests {
                 "```rust\nfn a() {}\n```\n\nAfter.",
             ),
             ("~~~\n```\nnested\n```\n~~~", "````\n```\nnested\n```\n````"),
+            (
+                "Before.\n\n~~~text\nlet x = 1;",
+                "Before.\n\n~~~text\nlet x = 1;",
+            ),
             (
                 "Run *the `copy` verb* first, _then `check` it_.",
                 "Run *the* `copy` *verb* first, *then* `check` *it*.",
