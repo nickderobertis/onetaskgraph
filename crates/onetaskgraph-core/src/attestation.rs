@@ -1181,8 +1181,6 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
         assert!(checked(KINDS[0], escaped, respelled).is_valid());
     }
 
-    /// The version-2 digest of each corpus body, as a task, pinned: a change to the form, or to
-    /// the parser beneath it, that moves any of them is a version 3, not an edit of version 2.
     #[test]
     fn a_copy_reads_an_address_linear_labelled_by_what_it_reported_as_the_bare_address_sent() {
         let sent = "See https://linear.app/w/issue/TES2-7, https://linear.app/w/document/d-1a2b \
@@ -1267,6 +1265,8 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
         );
     }
 
+    /// The version-2 digest of each corpus body, as a task, pinned: a change to the form, or to
+    /// the parser beneath it, that moves any of them is a version 3, not an edit of version 2.
     #[test]
     fn the_canonical_digests_of_the_corpus_are_pinned() {
         let metadata = BTreeMap::new();
