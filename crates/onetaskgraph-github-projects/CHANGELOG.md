@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.19.3](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.19.2...onetaskgraph-github-projects-v0.19.3) - 2026-12-12
+
+### Performance
+
+- *(projection)* copy a new human task naming several repositories in one creation read ([#4209](https://github.com/nickderobertis/onetaskgraph/pull/4209))
+
 ## [0.19.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.19.1...onetaskgraph-github-projects-v0.19.2) - 2026-12-12
 
 ### Added
