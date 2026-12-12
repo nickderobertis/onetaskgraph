@@ -129,7 +129,7 @@ onetaskgraph task assignee set <ID> [<PERSON>] [--if-version VERSION]
                                # replaces every assignee; no PERSON unassigns — see "Assignees"
 onetaskgraph task content set <ID> --file PATH [--expect VERSION] [--if-version VERSION]
 onetaskgraph task metadata set <ID> <KEY> <VALUE> [--expect VERSION] [--if-version VERSION]
-onetaskgraph task digest <ID> [--exclude KEY]...  # the content digest an attestation records
+onetaskgraph task digest <ID> [--exclude KEY]...  # the version-1 content digest
 onetaskgraph task update <ID> [--title TITLE] [--body-file PATH]
                          [--status CATEGORY [--status-name NAME]] [--priority PRIORITY]
                          [--metadata KEY=JSON]... [--remove-metadata KEY]...

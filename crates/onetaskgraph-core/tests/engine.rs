@@ -10598,6 +10598,8 @@ const SEVENTY_EIGHTH_BUNDLE_SHAPE: [(&str, u64); 179] = [
 
 /// Version 80 adds `digest_version` to `Attestation`, so every root carrying a record names the
 /// digest it was taken under.
+/// `TaskContentDigest` says it is the version-1 digest, which a record this release writes no
+/// longer holds.
 const EIGHTIETH_BUNDLE_SHAPE: [(&str, u64); 179] = [
     ("ApprovalNote", 0x2e0454bcddc05009),
     ("Asset", 0xbdef6496099dd6d2),
@@ -10752,7 +10754,7 @@ const EIGHTIETH_BUNDLE_SHAPE: [(&str, u64); 179] = [
     ("Task", 0xbf78ece1b17df637),
     ("TaskAssetNames", 0xe82e7139b75b5863),
     ("TaskAssigneeSet", 0x24d9f209af8b76fe),
-    ("TaskContentDigest", 0x1fb89d3d52a85cca),
+    ("TaskContentDigest", 0x893f2b178757f503),
     ("TaskContentSet", 0xf05357368706859c),
     ("TaskDetail", 0xe8b4215e45d7eb5b),
     ("TaskDetails", 0x62926da16904275d),

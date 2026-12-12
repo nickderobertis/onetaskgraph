@@ -506,8 +506,9 @@ impl TaskCheckFilter {
     }
 }
 
-/// What `task digest` answers: the digest of one task's authored content, the one an
-/// attestation records as its `content_digest` for the same content and the same `excludes`.
+/// What `task digest` answers: the version-1 digest of one task's authored content, the one a
+/// `digest_version` 1 attestation records as its `content_digest` for the same content and the
+/// same `excludes`, the same bytes in every release; a record this release writes is version 2.
 ///
 /// A caller holding a settlement, a review or any other decision taken against a task's
 /// content records this, and a later read of it says whether the content is still the one the

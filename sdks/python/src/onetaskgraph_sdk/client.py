@@ -172,7 +172,7 @@ NOT_PARTIAL_WRITE_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
         ("document", "attestation", "check"),
         # A read of the key an approval is recorded by, writing nothing.
         ("document", "approval", "snapshot"),
-        # A read of the digest an attestation records, writing nothing.
+        # A read of the version-1 content digest, writing nothing.
         ("task", "digest"),
         ("label", "list"),
         ("search",),

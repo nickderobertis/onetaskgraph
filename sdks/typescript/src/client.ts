@@ -2115,8 +2115,9 @@ export class OnetaskgraphClient {
       ...checkFlags("taskAttestationCheck", kind, options),
     ]);
   }
-  // The digest of one task's authored content: the `content_digest` an attestation records for
-  // the same content and the same `exclude` keys. Reads, writes nothing.
+  // The version-1 digest of one task's authored content: the `content_digest` a `digest_version`
+  // 1 attestation records for the same content and the same `exclude` keys, the same bytes in
+  // every release; a record this release writes is version 2. Reads, writes nothing.
   taskDigest(id: string, options: { exclude?: string[] } = {}): Promise<TaskContentDigest> {
     if (!isPlainObject(options)) {
       throw new TypeError(

@@ -64,7 +64,12 @@ def created(report: CopyReport, source: str) -> str:
 
 
 def test_a_review_s_open_tasks_and_a_task_s_digest(binary: Path, tmp_path: Path) -> None:
-    """The filters keep exactly the open tasks owing a review; the digest is the record's."""
+    """The filters keep exactly the open tasks owing a review; the digest is version 1's.
+
+    A review this release records is taken under `digest_version` 2, the body's canonical
+    Markdown, while `task digest` answers the version-1 digest every release answers, so the
+    two name different bytes for the same task.
+    """
     (tmp_path / "notes").mkdir()
     (tmp_path / "onetaskgraph.yaml").write_text(
         json.dumps({"sources": {"notes": {"plugin": "local-md", "config": {"root": "notes"}}}}),
@@ -104,7 +109,11 @@ def test_a_review_s_open_tasks_and_a_task_s_digest(binary: Path, tmp_path: Path)
 
     digest = run(client.task_digest(ids["reviewed"], exclude=["myapp.x"]))
     assert isinstance(digest, TaskContentDigest)
-    assert digest.content_digest.root == record.content_digest.root
+    assert [key.root for key in digest.excludes] == ["myapp.x"]
+    assert record.digest_version == 2
+    assert digest.content_digest.root != record.content_digest.root
+    again = run(client.task_digest(ids["reviewed"], exclude=["myapp.x"]))
+    assert again.content_digest.root == digest.content_digest.root
 
 
 def test_a_copy_back_writes_the_status_alone_and_overrides_a_key(

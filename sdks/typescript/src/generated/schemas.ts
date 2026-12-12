@@ -28418,7 +28418,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
   "TaskContentDigest": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "TaskContentDigest",
-    "description": "What `task digest` answers: the digest of one task's authored content, the one an\nattestation records as its `content_digest` for the same content and the same `excludes`.\n\nA caller holding a settlement, a review or any other decision taken against a task's\ncontent records this, and a later read of it says whether the content is still the one the\ndecision was taken against, without reaching into the attestation record.",
+    "description": "What `task digest` answers: the version-1 digest of one task's authored content, the one a\n`digest_version` 1 attestation records as its `content_digest` for the same content and the\nsame `excludes`, the same bytes in every release; a record this release writes is version 2.\n\nA caller holding a settlement, a review or any other decision taken against a task's\ncontent records this, and a later read of it says whether the content is still the one the\ndecision was taken against, without reaching into the attestation record.",
     "type": "object",
     "properties": {
       "id": {

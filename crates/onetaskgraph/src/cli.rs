@@ -636,8 +636,9 @@ pub enum TaskCommand {
         #[command(subcommand)]
         command: AttestationCommand,
     },
-    /// Print the digest of one task's authored content: the `content_digest` an attestation
-    /// records for the same content and the same --exclude keys. Reads, writes nothing.
+    /// Print the version-1 digest of one task's authored content: the `content_digest` a
+    /// `digest_version` 1 attestation records for the same content and the same --exclude keys,
+    /// the same bytes in every release. Reads, writes nothing.
     Digest(TaskDigestArgs),
     /// Update one task: every field named, and nothing else.
     ///
