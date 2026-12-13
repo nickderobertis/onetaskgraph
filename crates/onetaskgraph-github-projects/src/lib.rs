@@ -17347,6 +17347,34 @@ impl TaskSource for GitHubProjectsSource {
         self.write_document_assets(write, Some(assets)).await
     }
 
+    /// The assets of a create uploaded ahead of it, into the repository the create files in;
+    /// `None` for a write over an existing item, which uploads as it writes.
+    async fn upload_task_assets(
+        &self,
+        write: &ItemWrite<Task>,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
+        if write.target.is_some() {
+            return Ok(None);
+        }
+        let incoming = self.task_incoming(write, Some(assets))?;
+        self.upload_ahead(&incoming, assets).await.map(Some)
+    }
+
+    /// As [`TaskSource::upload_task_assets`], for a document.
+    async fn upload_document_assets(
+        &self,
+        write: &ItemWrite<Document>,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
+        if write.target.is_some() {
+            return Ok(None);
+        }
+        self.upload_ahead(&document_incoming(write, Some(assets)), assets)
+            .await
+            .map(Some)
+    }
+
     /// Refused exactly as the write refuses it, from what the write reads: the mapping first,
     /// which reads nothing; then the board's `Status` option. Over an existing item that is
     /// read off the item, as the write reads it, and the item is held among this command's
@@ -19461,25 +19489,49 @@ impl GitHubProjectsSource {
             });
         }
         self.write_item(
-            &Incoming {
-                written: Written::Document,
-                title: &write.item.title,
-                content: write.item.content.as_deref(),
-                assets,
-                labels: &write.item.labels,
-                metadata: &write.item.metadata,
-                repositories: &write.item.repositories,
-                classification: write.item.classification,
-                parent: write.item.project.as_ref(),
-                delivers: &[],
-                delivered_by: &[],
-                priority: None,
-                assignees: None,
-            },
+            &document_incoming(write, assets),
             write.target.as_ref(),
             &[],
         )
         .await
+    }
+
+    /// Upload `assets` ahead of the create of `incoming`, into the repository the create files
+    /// its issue in — placed by exactly the reads [`Self::prepare_write`] makes for that create,
+    /// which this process then holds, so the create reads none of them again.
+    async fn upload_ahead(
+        &self,
+        incoming: &Incoming<'_>,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<onetaskgraph_plugin_api::AssetUploads, SourceError> {
+        self.context_under_parent(incoming).await?;
+        let target = self.creation_target(incoming).await?;
+        self.creation_context(&target, incoming).await?;
+        let repository = Repository::try_from(target.origin())
+            .map_err(|message| SourceError::Config { message })?;
+        self.upload_assets(Some(&repository), assets).await
+    }
+}
+
+/// One document write as [`GitHubProjectsSource::write_item`] takes it.
+fn document_incoming<'a>(
+    write: &'a ItemWrite<Document>,
+    assets: Option<&'a onetaskgraph_plugin_api::AssetWrite>,
+) -> Incoming<'a> {
+    Incoming {
+        written: Written::Document,
+        title: &write.item.title,
+        content: write.item.content.as_deref(),
+        assets,
+        labels: &write.item.labels,
+        metadata: &write.item.metadata,
+        repositories: &write.item.repositories,
+        classification: write.item.classification,
+        parent: write.item.project.as_ref(),
+        delivers: &[],
+        delivered_by: &[],
+        priority: None,
+        assignees: None,
     }
 }
 

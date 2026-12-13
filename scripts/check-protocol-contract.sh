@@ -312,6 +312,14 @@ NOT_METHODS = {
         "not a message of its own: the paragraph after §4's method table says it crosses as "
         "`write_document` carrying the `assets` member §4.9a specifies"
     ),
+    "upload_task_assets": (
+        "not carried: the paragraph after §4's method table says a source over this protocol "
+        "uploads nothing ahead of a create"
+    ),
+    "upload_document_assets": (
+        "not carried: the paragraph after §4's method table says a source over this protocol "
+        "uploads nothing ahead of a create"
+    ),
     "task_assets": (
         "not carried: the paragraph after §4's method table says a source over this protocol "
         "reports every record as holding no asset"

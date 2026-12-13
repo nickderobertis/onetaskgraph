@@ -74,6 +74,14 @@ pub struct ApprovalComment {
     pub label: AttestationLabel,
     /// The digest of the document's content when it was approved.
     pub content_digest: Sha256Digest,
+    /// Which digest `content_digest` is, as [`Attestation::digest_version`] says: left out when
+    /// it is `1`, so a comment an earlier release wrote, naming none, reads back as version 1
+    /// and renders again byte for byte.
+    #[serde(
+        default = "super::raw_digest",
+        skip_serializing_if = "super::is_raw_digest"
+    )]
+    pub digest_version: u32,
     /// The bar the content was cleared against.
     pub bar: AttestationLabel,
     /// The document approved, by qualified id.
@@ -200,6 +208,7 @@ impl ApprovalComment {
             by: self.actor.clone(),
             at: self.at,
             content_digest: self.content_digest.clone(),
+            digest_version: self.digest_version,
             bar: self.bar.clone(),
             // An actor is never blank, so neither is the note naming them.
             note: AttestationNote::new(note.text()).ok(),
@@ -265,6 +274,7 @@ mod tests {
             kind: AttestationKind::new("design-approval").expect("a kind"),
             label: label("Design"),
             content_digest: Sha256Digest::of(b"content"),
+            digest_version: super::super::CANONICAL_DIGEST,
             bar: label("bar-1"),
             board_copy: "board:D-1".parse().expect("an id"),
             actor: label("user:ada"),
@@ -310,6 +320,65 @@ mod tests {
         let unclosed = &authored[..authored.rfind("```").expect("a closing fence")];
         assert!(unclosed.contains(BLOCK_INFO), "{unclosed}");
         assert_eq!(ApprovalComment::read(unclosed), None);
+    }
+
+    /// A comment as the release before `digest_version` wrote it, byte for byte.
+    const VERSION_ONE: &str = "✅ Design approved by grace · 9 Dec 2026, 14:02 UTC\n\
+        \n\
+        <details>\n\
+        <summary>Approval details</summary>\n\
+        \n\
+        - Approved content: `sha256:ed7002b439e9ac845f22357d822bac1444730fbdb6016d3ec9432297b9ec9f73`\n\
+        - Approved on: `board:D-1`\n\
+        - Recorded by: `user:ada` on behalf of `grace`\n\
+        - Review bar: `bar-1`\n\
+        - Editing the document after this approval stops it counting; approve it again to record \
+        the new version.\n\
+        \n\
+        ```json onetaskgraph-approval\n\
+        {\"schema\":1,\"kind\":\"design-approval\",\"label\":\"Design\",\
+        \"content_digest\":\"sha256:ed7002b439e9ac845f22357d822bac1444730fbdb6016d3ec9432297b9ec9f73\",\
+        \"bar\":\"bar-1\",\"board_copy\":\"board:D-1\",\"actor\":\"user:ada\",\
+        \"on_behalf_of\":\"grace\",\"at\":\"2026-12-09T14:02:00Z\"}\n\
+        ```\n\
+        \n\
+        </details>\n";
+
+    #[test]
+    fn a_record_names_its_digest_version_and_an_earlier_one_reads_as_version_one() {
+        let written = approval(Some("grace"));
+        assert_eq!(written.digest_version, 2);
+        assert!(
+            written
+                .authored()
+                .contains("\"content_digest\":\"sha256:ed7002b439e9ac845f22357d822bac1444730fbdb6016d3ec9432297b9ec9f73\",\"digest_version\":2,"),
+            "{}",
+            written.authored()
+        );
+        for kind in ["github-projects", "linear"] {
+            let read = ApprovalComment::read(&written.body(kind)).expect("a record");
+            assert_eq!(read.digest_version, 2, "{kind}");
+            assert_eq!(read.attestation().digest_version, 2, "{kind}");
+        }
+        let earlier = ApprovalComment::read(VERSION_ONE).expect("an earlier release's record");
+        assert_eq!(earlier.digest_version, 1);
+        assert_eq!(earlier.attestation().digest_version, 1);
+        assert_eq!(
+            earlier,
+            ApprovalComment {
+                digest_version: 1,
+                ..written
+            }
+        );
+        assert_eq!(
+            earlier.authored(),
+            VERSION_ONE,
+            "it renders again byte for byte"
+        );
+        assert!(!earlier.authored().contains("digest_version"));
+        let linear = earlier.body("linear");
+        assert!(!linear.contains("digest_version"), "{linear}");
+        assert_eq!(ApprovalComment::read(&linear), Some(earlier));
     }
 
     #[test]

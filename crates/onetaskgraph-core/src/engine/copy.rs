@@ -2103,7 +2103,12 @@ struct CopyAttestation {
     record: crate::attestation::Attestation,
     value: Value,
     title: String,
+    /// The body the record is read against: set through [`CopyAttestation::set_content`],
+    /// which keeps `canonical` its canonical form.
     content: Option<String>,
+    /// `content`'s canonical Markdown form, parsed once at the first record that asks for it and
+    /// kept while a copy sets the same body again, as most of its passes over an item do.
+    canonical: std::sync::OnceLock<Value>,
     repositories: Vec<Repository>,
     metadata: BTreeMap<String, Value>,
     edges: Vec<crate::attestation::AuthoredEdge>,
@@ -2112,20 +2117,75 @@ struct CopyAttestation {
 }
 
 impl CopyAttestation {
-    fn digest(&self, content: Option<&str>) -> crate::template::Sha256Digest {
-        crate::attestation::content_digest(
+    /// The record's digest of its own item, under the digest version the record names — `None`
+    /// for one this release does not implement.
+    fn digest(&self) -> Option<crate::template::Sha256Digest> {
+        crate::attestation::digest_at_reusing(
+            self.record.digest_version,
             &crate::attestation::Authored {
                 title: &self.title,
-                content,
+                content: self.content.as_deref(),
                 repositories: &self.repositories,
                 metadata: &self.metadata,
                 depends_on: self.edges.clone(),
             },
             &self.record.excludes,
+            &mut (self.record.digest_version == crate::attestation::CANONICAL_DIGEST)
+                .then(|| self.canonical().clone()),
         )
+    }
+
+    /// Fill `canonical`, the canonical form of `landing`, from this record's own when it is read
+    /// against that very body and nothing has filled it yet.
+    fn lend_canonical(&self, landing: Option<&str>, canonical: &mut Option<Value>) {
+        if canonical.is_none() && self.content.as_deref() == landing {
+            *canonical = Some(self.canonical().clone());
+        }
+    }
+
+    /// `content`'s canonical Markdown form.
+    fn canonical(&self) -> &Value {
+        self.canonical.get_or_init(|| {
+            self.content.as_deref().map_or(
+                Value::Null,
+                crate::attestation::canonical::canonical_markdown,
+            )
+        })
+    }
+
+    /// Read the record against `content` from here on, keeping the canonical form already
+    /// parsed when the body is the same.
+    fn set_content(&mut self, content: Option<String>) {
+        if self.content != content {
+            self.content = content;
+            self.canonical = std::sync::OnceLock::new();
+        }
     }
 }
 
+/// `item`'s authored content as it is about to land, with `content` as its body.
+fn here<'a>(
+    item: &'a Item,
+    content: Option<&'a str>,
+    edges: &[crate::attestation::AuthoredEdge],
+) -> crate::attestation::Authored<'a> {
+    crate::attestation::Authored {
+        title: described(item).0,
+        content,
+        repositories: repositories_of(item),
+        metadata: described(item).1,
+        depends_on: edges.to_vec(),
+    }
+}
+
+/// Write `attestations` onto `item` as it is about to land.
+///
+/// A record valid on its source is written as a version-2 record over `item`'s content, keeping
+/// every other member, wherever that content says what the source's did — canonically equal, each
+/// bare address the destination stored under a label of its own read as that address, or
+/// equivalent under the copy's titles-aware comparison — and
+/// every other authored member is the source's. Any other record is carried as it came, unless
+/// `item`'s content would turn it valid.
 fn transfer_attestations(
     item: &mut Item,
     edges: &[crate::attestation::AuthoredEdge],
@@ -2133,63 +2193,88 @@ fn transfer_attestations(
     titles: &BTreeMap<String, String>,
 ) {
     let mut entries = crate::attestation::records(described(item).1);
+    let content = content_of(item);
+    // The landing body's canonical form, parsed at most once however many records ask for it.
+    let mut canonical = None;
     for attestation in attestations {
-        let content = content_of(item);
-        let current = crate::attestation::content_digest(
+        if attestation.record.digest_version == crate::attestation::CANONICAL_DIGEST {
+            attestation.lend_canonical(content, &mut canonical);
+        }
+        // What the record would read as, left as it came, on what lands.
+        let current = crate::attestation::digest_at_reusing(
+            attestation.record.digest_version,
+            &here(item, content, edges),
+            &attestation.record.excludes,
+            &mut canonical,
+        );
+        let clears = current.as_ref() == Some(&attestation.record.content_digest);
+        entries.remove(attestation.record.kind.as_str());
+        let carried = |entries: &mut BTreeMap<String, Value>| {
+            // Carry an ineligible record verbatim, unless destination formatting would
+            // accidentally turn that old decision into clearance.
+            if attestation.origin == AttestationOrigin::Source && !clears {
+                entries.insert(
+                    attestation.record.kind.to_string(),
+                    attestation.value.clone(),
+                );
+            }
+        };
+        if attestation.state != AttestationValidity::Valid {
+            if !clears {
+                entries.insert(
+                    attestation.record.kind.to_string(),
+                    attestation.value.clone(),
+                );
+            }
+            continue;
+        }
+        let source_content = attestation.content.as_deref();
+        let says_the_same = match (source_content, content) {
+            // A body landing byte for byte as its source held it — the copy's own composed body,
+            // which a settled review is keyed over — says the same without a parse.
+            (Some(before), Some(after)) if before == after => true,
+            (Some(before), Some(after)) => {
+                crate::attestation::canonical::canonical_markdown(before)
+                    == crate::attestation::canonical::canonical_markdown_relabelled(
+                        after,
+                        &|destination, label| {
+                            crate::section_links::linear_titled(destination, label, before, titles)
+                        },
+                    )
+            }
+            (None, None) => true,
+            _ => false,
+        } || stored::equivalent_with_titles(source_content, content, titles);
+        if !says_the_same {
+            carried(&mut entries);
+            continue;
+        }
+        // Every authored member but the body is the source's.
+        if crate::attestation::content_digest(
+            &here(item, source_content, edges),
+            &attestation.record.excludes,
+        ) != crate::attestation::content_digest(
             &crate::attestation::Authored {
-                title: described(item).0,
-                content,
-                repositories: repositories_of(item),
-                metadata: described(item).1,
-                depends_on: edges.to_vec(),
+                title: &attestation.title,
+                content: source_content,
+                repositories: &attestation.repositories,
+                metadata: &attestation.metadata,
+                depends_on: attestation.edges.clone(),
             },
             &attestation.record.excludes,
+        ) {
+            carried(&mut entries);
+            continue;
+        }
+        attestation.lend_canonical(content, &mut canonical);
+        let rekeyed = crate::attestation::canonical_content_digest_reusing(
+            &here(item, content, edges),
+            &attestation.record.excludes,
+            &mut canonical,
         );
-        entries.remove(attestation.record.kind.as_str());
-        if attestation.state != AttestationValidity::Valid {
-            // Carry an ineligible source record verbatim, unless destination formatting
-            // would accidentally turn that old decision into clearance.
-            if current != attestation.record.content_digest {
-                entries.insert(
-                    attestation.record.kind.to_string(),
-                    attestation.value.clone(),
-                );
-            }
-            continue;
-        }
-        if !stored::equivalent_with_titles(attestation.content.as_deref(), content, titles) {
-            if attestation.origin == AttestationOrigin::Source
-                && current != attestation.record.content_digest
-            {
-                entries.insert(
-                    attestation.record.kind.to_string(),
-                    attestation.value.clone(),
-                );
-            }
-            continue;
-        }
-        let authored = crate::attestation::Authored {
-            title: described(item).0,
-            content: attestation.content.as_deref(),
-            repositories: repositories_of(item),
-            metadata: described(item).1,
-            depends_on: edges.to_vec(),
-        };
-        if crate::attestation::content_digest(&authored, &attestation.record.excludes)
-            != attestation.digest(attestation.content.as_deref())
-        {
-            if attestation.origin == AttestationOrigin::Source
-                && current != attestation.record.content_digest
-            {
-                entries.insert(
-                    attestation.record.kind.to_string(),
-                    attestation.value.clone(),
-                );
-            }
-            continue;
-        }
         let mut value = attestation.value.clone();
-        value["content_digest"] = Value::String(current.as_str().to_owned());
+        value["content_digest"] = Value::String(rekeyed.as_str().to_owned());
+        value["digest_version"] = Value::from(crate::attestation::CANONICAL_DIGEST);
         entries.insert(attestation.record.kind.to_string(), value);
     }
     let metadata = metadata_of(item);
@@ -2200,6 +2285,38 @@ fn transfer_attestations(
             Value::Object(entries.into_iter().collect()),
         );
     }
+}
+
+/// Settle every review valid on `item`'s source over `content`, the body this copy has composed
+/// for `landing` and now holds: the copy's own rewrite of the body — its references pointed at
+/// the destination's records, its section links finished, its assets at the URLs they are served
+/// at — is what such a review is re-keyed over, so a write that lands it as composed owes no
+/// follow-up for it. Every other record is carried as [`transfer_attestations`] carries it.
+fn settle_reviews(landing: &mut Item, attestations: &[CopyAttestation], content: &str) {
+    if !attestations.iter().any(|attestation| {
+        attestation.origin == AttestationOrigin::Source
+            && attestation.state == AttestationValidity::Valid
+    }) {
+        return;
+    }
+    let authored = attestations
+        .iter()
+        .find(|attestation| attestation.origin == AttestationOrigin::Source)
+        .map(|attestation| attestation.edges.clone())
+        .unwrap_or_default();
+    let settled: Vec<CopyAttestation> = attestations
+        .iter()
+        .cloned()
+        .map(|mut attestation| {
+            if attestation.origin == AttestationOrigin::Source
+                && attestation.state == AttestationValidity::Valid
+            {
+                attestation.set_content(Some(content.to_owned()));
+            }
+            attestation
+        })
+        .collect();
+    transfer_attestations(landing, &authored, &settled, &BTreeMap::new());
 }
 
 /// One item, read and resolved, on its way into the destination.
@@ -8069,22 +8186,26 @@ impl Engine {
             });
         }
         let mut attestations = self
-            .copy_attestations(&item, &edges, source.name(), AttestationOrigin::Source)
+            .copy_attestations(
+                &item,
+                &edges,
+                source.name(),
+                AttestationOrigin::Source,
+                &BTreeMap::new(),
+            )
             .await?;
         if let Some(prior) = &held {
+            // A record of a kind the source holds is replaced by the source's, so only the
+            // destination's others are read — and only they cost a read of their far ends.
             attestations.extend(
                 self.copy_attestations(
                     &prior.item,
                     &prior.edges,
                     destination.name(),
                     AttestationOrigin::Destination,
+                    &crate::attestation::records(described(&item).1),
                 )
-                .await?
-                .into_iter()
-                .filter(|attestation| {
-                    !crate::attestation::records(described(&item).1)
-                        .contains_key(attestation.record.kind.as_str())
-                }),
+                .await?,
             );
         }
         let writes = self.held_copy_writes();
@@ -10599,7 +10720,8 @@ impl Engine {
                     links.finished(&content, &item.pending, &knows, sections::Pass::Provisional);
                 if finished != content {
                     stored::restamp(metadata_of(&mut landing), &[&content], &finished);
-                    set_content(&mut landing, finished);
+                    set_content(&mut landing, finished.clone());
+                    settle_reviews(&mut landing, &item.attestations, &finished);
                 }
                 pending = still;
             }
@@ -10608,6 +10730,21 @@ impl Engine {
                 SectionLinks::of(links.render(&knows, sections::Pass::Final).sections, 0),
             );
         }
+        // A create carrying a review and assets the destination serves at URLs uploads them first,
+        // so the review is re-keyed over the very content the create sends, and none is owed a
+        // follow-up write.
+        let ahead = if target.is_none() {
+            self.upload_ahead(
+                destination,
+                item,
+                &mut landing,
+                edges,
+                prior.as_ref().and_then(|prior| prior.recorded.clone()),
+            )
+            .await?
+        } else {
+            None
+        };
         // A task lands with the record of this copy — the source's token it read, whether it
         // carried the comments, and the digest of what it leaves here — when `stamping` says
         // this write records it; otherwise with whatever record the destination already holds,
@@ -10686,7 +10823,9 @@ impl Engine {
         // overwrites holds any: what lands then holds exactly the assets this copy carries.
         let held_assets = prior.as_ref().and_then(|prior| prior.assets.clone());
         let carrying = !item.assets.is_empty() || held_assets.is_some();
-        let recorded = prior.as_ref().and_then(|prior| prior.recorded.clone());
+        // What an upload ahead of this create answered is what the create reuses, uploading
+        // nothing again.
+        let recorded = ahead.or_else(|| prior.as_ref().and_then(|prior| prior.recorded.clone()));
         if let (Some(id), Some(mut prior)) = (target.clone(), prior) {
             if carrying && prior.assets.is_none() {
                 // Putting this item back then has to take away the assets this write adds.
@@ -10867,6 +11006,7 @@ impl Engine {
                 edges: edges.to_vec(),
                 record: record.clone(),
                 comments: digested.clone(),
+                attestations: item.attestations.clone(),
             });
         }
         if let (Some(record), Some(comments)) = (&record, &digested) {
@@ -10883,7 +11023,14 @@ impl Engine {
         }
         if let Some(stored) =
             stored::rewritten(destination, created_kind.record(), &landed, sent.as_deref()).or_else(
-                || (!item.attestations.is_empty()).then(|| sent.clone().unwrap_or_default()),
+                // A record is re-keyed over the composed content before it is sent, so only a
+                // write that sent something else leaves one for a follow-up to re-key.
+                || {
+                    let resent = content_of(&composed).unwrap_or_default()
+                        != sent.as_deref().unwrap_or_default();
+                    (!item.attestations.is_empty() && resent)
+                        .then(|| sent.clone().unwrap_or_default())
+                },
             )
             && let Some(follow) = follow_up_of(
                 item,
@@ -11072,7 +11219,7 @@ impl Engine {
                         if attestation.origin == AttestationOrigin::Source
                             && attestation.state == AttestationValidity::Valid
                         {
-                            attestation.content = Some(finished.clone());
+                            attestation.set_content(Some(finished.clone()));
                         }
                     }
                     follow.stored = finished;
@@ -11093,6 +11240,7 @@ impl Engine {
             let mut item = held.item;
             stored::restamp(metadata_of(&mut item), &[&sent], &finished);
             set_content(&mut item, finished.clone());
+            settle_reviews(&mut item, &held.attestations, &finished);
             journal.follow_ups.push(FollowUp {
                 at: held.at,
                 id: held.id,
@@ -11109,14 +11257,98 @@ impl Engine {
         Ok(())
     }
 
+    /// Upload the assets of `item`'s create ahead of it, when it carries a review valid on its
+    /// source and the destination serves its assets at URLs, and point `landing`'s references at
+    /// them — re-keying that review over the content the create then sends, and recording what
+    /// was uploaded beside it, exactly as the create would have.
+    ///
+    /// Taken only when every asset the destination answers is the very bytes the item carries,
+    /// by name and SHA-256, served at a URL that is not empty, and no other: anything else answers `None` with `landing` as it was,
+    /// and the create uploads as it always did — the review then re-keyed by the follow-up over
+    /// what it stored.
+    async fn upload_ahead(
+        &self,
+        destination: &ResolvedSource,
+        item: &Planned,
+        landing: &mut Item,
+        edges: &[DependencyEdge],
+        recorded: Option<AssetUploads>,
+    ) -> Result<Option<AssetUploads>, EngineError> {
+        let reviewed = item.attestations.iter().any(|attestation| {
+            attestation.origin == AttestationOrigin::Source
+                && attestation.state == AttestationValidity::Valid
+        });
+        if item.assets.is_empty() || !reviewed {
+            return Ok(None);
+        }
+        let Some(content) = content_of(landing).map(str::to_owned) else {
+            return Ok(None);
+        };
+        let write = assets::write_of(item.assets.clone(), recorded);
+        let uploads = match landing.clone() {
+            Item::Task(task) => destination
+                .source()
+                .upload_task_assets(
+                    &ItemWrite {
+                        target: None,
+                        item: *task,
+                        depends_on: edges.to_vec(),
+                    },
+                    &write,
+                )
+                .await
+                .map_err(|error| create_refused(destination, Creating::Task, error))?,
+            Item::Document(document) => destination
+                .source()
+                .upload_document_assets(
+                    &ItemWrite {
+                        target: None,
+                        item: *document,
+                        depends_on: Vec::new(),
+                    },
+                    &write,
+                )
+                .await
+                .map_err(|error| create_refused(destination, Creating::Document, error))?,
+            Item::Project(_) => None,
+        };
+        let Some(uploads) = uploads else {
+            return Ok(None);
+        };
+        let verified = uploads.0.len() == item.assets.len()
+            && item.assets.iter().all(|payload| {
+                uploads
+                    .reusable(&payload.name, &payload.sha256)
+                    .is_some_and(|url| !url.is_empty())
+            });
+        if !verified {
+            return Ok(None);
+        }
+        let served = onetaskgraph_plugin_api::serve_asset_references(
+            &content,
+            metadata_of(landing),
+            &uploads,
+        );
+        // The copy's own rewrite of the body's asset references, onto bytes the destination
+        // serves as uploaded, is what a review valid at the source is re-keyed over.
+        set_content(landing, served.clone());
+        settle_reviews(landing, &item.attestations, &served);
+        Ok(Some(uploads))
+    }
+
+    /// `item`'s attestation records, each read as valid, stale or malformed against what `item`
+    /// holds — but those of a kind `superseded` holds, which are left out before anything is read,
+    /// so naming the far ends of `item`'s edges costs nothing for a record the copy replaces.
     async fn copy_attestations(
         &self,
         item: &Item,
         edges: &[DependencyEdge],
         source: &SourceName,
         origin: AttestationOrigin,
+        superseded: &BTreeMap<String, Value>,
     ) -> Result<Vec<CopyAttestation>, EngineError> {
-        let records = crate::attestation::records(described(item).1);
+        let mut records = crate::attestation::records(described(item).1);
+        records.retain(|kind, _| !superseded.contains_key(kind));
         if records.is_empty() {
             return Ok(Vec::new());
         }
@@ -11139,6 +11371,7 @@ impl Engine {
                 value,
                 title: described(item).0.to_owned(),
                 content: content_of(item).map(str::to_owned),
+                canonical: std::sync::OnceLock::new(),
                 repositories: repositories_of(item).to_vec(),
                 metadata: described(item).1.clone(),
                 edges: authored_edges.clone(),
@@ -11147,9 +11380,7 @@ impl Engine {
             };
             if !attestation.value.is_object() {
                 attestation.state = AttestationValidity::Malformed;
-            } else if attestation.record.content_digest
-                != attestation.digest(attestation.content.as_deref())
-            {
+            } else if attestation.digest().as_ref() != Some(&attestation.record.content_digest) {
                 attestation.state = AttestationValidity::Stale;
             }
             if attestation.state == AttestationValidity::Valid
@@ -12428,7 +12659,24 @@ fn outgoing(
     if let Some(value) = described(&item.item).1.get(MetadataKey::ATTESTATIONS_KEY) {
         metadata_of(&mut outgoing).insert(MetadataKey::ATTESTATIONS_KEY.to_owned(), value.clone());
     }
-    transfer_attestations(&mut outgoing, &edges, &item.attestations, &BTreeMap::new());
+    // The content the copy composed is the content it sends: its own rewrite of the body's
+    // references is what a record valid at the source is re-keyed over, as the follow-up re-keys
+    // it over what it sent, so a write the destination stores as sent needs no follow-up for it.
+    let composed = content_of(&outgoing).map(str::to_owned);
+    let attestations: Vec<CopyAttestation> = item
+        .attestations
+        .iter()
+        .cloned()
+        .map(|mut attestation| {
+            if attestation.origin == AttestationOrigin::Source
+                && attestation.state == AttestationValidity::Valid
+            {
+                attestation.set_content(composed.clone());
+            }
+            attestation
+        })
+        .collect();
+    transfer_attestations(&mut outgoing, &edges, &attestations, &BTreeMap::new());
     outgoing
 }
 
@@ -13257,6 +13505,8 @@ struct SectionsPending {
     comments: Option<Vec<Value>>,
     /// The item's own counterpart and where its destination says it is.
     own: Option<(NativeId, String)>,
+    /// Its attestation records as the copy read them, settled again over the finished content.
+    attestations: Vec<CopyAttestation>,
 }
 
 /// `content` with each of `assets` pointed where `recorded` says the destination serves it, when
@@ -13333,7 +13583,10 @@ fn follow_up_of(
         }
     }
     let restamped = stored::restamp(metadata, &[&before, sent], &stored);
-    if record.is_none() && !restamped && item.attestations.is_empty() {
+    // Records were settled over the composed content as it was written; where the destination
+    // stores exactly that, nothing is left for a follow-up to re-key.
+    let settled = item.attestations.is_empty() || (before == sent && sent == stored);
+    if record.is_none() && !restamped && settled {
         return None;
     }
     if content_of(&composed).is_some() || !stored.is_empty() {
@@ -13355,9 +13608,12 @@ fn follow_up_of(
         record,
         comments,
         stored,
+        // Settled records are already on `composed` as they are to stay; transferring them again
+        // would only read their edges' far ends for nothing.
         attestations: item
             .attestations
             .iter()
+            .filter(|_| !settled)
             .filter(|attestation| {
                 attestation.origin != AttestationOrigin::Source
                     || attestation.state != AttestationValidity::Valid
@@ -13368,7 +13624,7 @@ fn follow_up_of(
                 if attestation.origin == AttestationOrigin::Source
                     && attestation.state == AttestationValidity::Valid
                 {
-                    attestation.content.clone_from(&sent_content);
+                    attestation.set_content(sent_content.clone());
                 }
                 attestation
             })

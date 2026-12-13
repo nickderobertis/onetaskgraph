@@ -71,6 +71,13 @@ class Attestation(BaseModel):
             description="The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation)."
         ),
     ]
+    digest_version: Annotated[
+        int,
+        Field(
+            description="Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            ge=0,
+        ),
+    ] = 1
     bar: Annotated[
         AttestationLabel,
         Field(

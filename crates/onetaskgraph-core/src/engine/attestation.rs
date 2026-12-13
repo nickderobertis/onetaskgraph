@@ -24,8 +24,9 @@ use super::{Engine, EngineError, Filters, Paging, ProjectRequest, ProjectSelecto
 use crate::GlobalId;
 use crate::attestation::{
     Attestation, AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, Attested,
-    Authored, AuthoredEdge, FarEnd, ProjectAttestationCheck, TaskAttestationCheck, TaskCheckFilter,
-    TaskContentDigest, check, content_digest, now, record_of, records,
+    Authored, AuthoredEdge, CANONICAL_DIGEST, FarEnd, ProjectAttestationCheck,
+    TaskAttestationCheck, TaskCheckFilter, TaskContentDigest, canonical_content_digest, check,
+    content_digest, digest_at, now, record_of, records,
 };
 use crate::config::SourceVisibility;
 use crate::resolve::ResolvedSource;
@@ -87,8 +88,23 @@ impl Read {
         }
     }
 
+    /// The version-1 digest, over the raw body: what `task digest` answers.
     pub(super) fn digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
-        let authored = match self {
+        content_digest(&self.authored(), excludes)
+    }
+
+    /// The version-2 digest, over the body's canonical form: what every record is written under.
+    pub(super) fn canonical_digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
+        canonical_content_digest(&self.authored(), excludes)
+    }
+
+    /// The digest under `version`, or `None` for one this release does not implement.
+    pub(super) fn digest_at(&self, version: u32, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
+        digest_at(version, &self.authored(), excludes)
+    }
+
+    fn authored(&self) -> Authored<'_> {
+        match self {
             Self::Work { held, edges } => Authored {
                 title: &held.title,
                 content: held.content.as_deref(),
@@ -103,8 +119,7 @@ impl Read {
                 metadata: &document.metadata,
                 depends_on: Vec::new(),
             },
-        };
-        content_digest(&authored, excludes)
+        }
     }
 }
 
@@ -158,7 +173,8 @@ impl Engine {
             kind: request.kind.clone(),
             by: request.by.clone(),
             at: now(),
-            content_digest: read.digest(&excludes),
+            content_digest: read.canonical_digest(&excludes),
+            digest_version: CANONICAL_DIGEST,
             bar: request.bar.clone(),
             note: request.note.clone(),
             excludes,
@@ -188,6 +204,7 @@ impl Engine {
             // else: every other member must read back as it was written.
             .filter(|held| {
                 held.content_digest == attestation.content_digest
+                    && held.digest_version == attestation.digest_version
                     && held.at == attestation.at
                     && held.excludes == attestation.excludes
             })
@@ -275,7 +292,7 @@ impl Engine {
         Ok(check(
             kind,
             commented.or_else(|| record_of(read.metadata(), kind)),
-            |excludes| read.digest(excludes),
+            |version, excludes| read.digest_at(version, excludes),
             bar,
         ))
     }
@@ -345,7 +362,7 @@ impl Engine {
             let checked = check(
                 kind,
                 record_of(read.metadata(), kind),
-                |excludes| read.digest(excludes),
+                |version, excludes| read.digest_at(version, excludes),
                 bar,
             );
             if filter.keeps_state(checked.state) {

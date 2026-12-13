@@ -1429,6 +1429,30 @@ impl TaskSource for HeldOff {
         .await
     }
 
+    async fn upload_task_assets(
+        &self,
+        write: &ItemWrite<Task>,
+        assets: &AssetWrite,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.upload_task_assets(write, assets).await)
+        })
+        .await
+    }
+
+    async fn upload_document_assets(
+        &self,
+        write: &ItemWrite<Document>,
+        assets: &AssetWrite,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.upload_document_assets(write, assets).await)
+        })
+        .await
+    }
+
     async fn set_task_rendering_with_assets(
         &self,
         id: &NativeId,

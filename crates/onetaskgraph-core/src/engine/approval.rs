@@ -25,7 +25,8 @@ use crate::attestation::approval::{
     DocumentApprovalRequest,
 };
 use crate::attestation::{
-    Attestation, AttestationKind, AttestationLabel, AttestationNote, now, record_of, records,
+    Attestation, AttestationKind, AttestationLabel, AttestationNote, CANONICAL_DIGEST, now,
+    record_of, records,
 };
 use crate::resolve::ResolvedSource;
 
@@ -123,6 +124,7 @@ impl Engine {
             by: request.actor.clone(),
             at: now(),
             content_digest: digest(&document),
+            digest_version: CANONICAL_DIGEST,
             bar: bar.clone(),
             // An actor is never blank, so neither is the note naming them.
             note: AttestationNote::new(note.text()).ok(),
@@ -139,6 +141,7 @@ impl Engine {
         // find again.
         let held = record_of(&left.metadata, kind).filter(|held| {
             held.content_digest == attestation.content_digest
+                && held.digest_version == attestation.digest_version
                 && ApprovalKey::of_record(held) == request.key
         });
         if held.is_none() {
@@ -281,9 +284,10 @@ impl Engine {
     }
 }
 
-/// The digest an attestation records for `document`, with no key excluded.
+/// The digest an approval records for `document`, with no key excluded: the version-2 digest,
+/// over its body's canonical form.
 pub(super) fn digest(document: &Document) -> crate::template::Sha256Digest {
-    Read::Document(document.clone()).digest(&[])
+    Read::Document(document.clone()).canonical_digest(&[])
 }
 
 fn key_of(document: &Document, kind: &AttestationKind, bar: &AttestationLabel) -> ApprovalKey {

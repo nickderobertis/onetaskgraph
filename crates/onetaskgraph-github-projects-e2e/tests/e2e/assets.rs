@@ -381,6 +381,78 @@ fn task_and_document_assets_are_uploaded_verified_reused_and_replaced() {
 }
 
 #[test]
+fn a_reviewed_task_uploads_its_assets_ahead_of_its_create_and_lands_its_review_valid() {
+    let clock = SimulatedClock::start(1);
+    let plan = Plan::new(&clock, 0, None);
+    let bytes = plan.author("task", "T", false, &[50_500, 120_000], 40);
+    let binary_json = |args: &[&str]| -> Value {
+        let output = plan
+            .sandbox
+            .command()
+            .args(args)
+            .envs(plan.clock.client_env(plan.client))
+            .assert()
+            .get_output()
+            .clone();
+        success(&output)
+    };
+    let review = ["--kind", "plan-review", "--bar", "bar-1", "--json"];
+    let attested = binary_json(
+        &[
+            ["task", "attest", "notes:T", "--by", "ada"].as_slice(),
+            &review,
+        ]
+        .concat(),
+    );
+    assert_eq!(attested["record"]["digest_version"], 2, "{attested}");
+
+    let before = plan.board.calls().len();
+    let report = plan.copy("task", "T");
+    let calls = plan.board.calls();
+    let calls = &calls[before..];
+    assert_eq!(
+        uploads(calls).len(),
+        bytes.len(),
+        "each asset uploaded once"
+    );
+    // The create is sent with its references already pointed at the uploads, so the review is
+    // re-keyed over what it sends and no follow-up rewrites the issue's body.
+    let sent: Vec<String> = calls
+        .iter()
+        .map(|call| String::from_utf8_lossy(&call.bytes).into_owned())
+        .collect();
+    let creates: Vec<&String> = sent
+        .iter()
+        .filter(|body| body.contains("createIssue(input:"))
+        .collect();
+    assert_eq!(creates.len(), 1, "one issue created");
+    assert!(
+        creates[0].contains("/user-attachments/assets/") && !creates[0].contains("](./"),
+        "the create was sent with unserved references: {}",
+        creates[0]
+    );
+    assert!(
+        !sent.iter().any(|body| body.contains("updateIssue(input:")),
+        "a reviewed create uploaded ahead was followed by a body rewrite"
+    );
+    plan.assert_record(&report, "notes:T", &bytes);
+
+    let copy = report["items"][0]["destination"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let checked = binary_json(
+        &[
+            ["task", "attestation", "check", copy.as_str()].as_slice(),
+            &review,
+        ]
+        .concat(),
+    );
+    assert_eq!(checked["state"], "valid", "{checked}");
+    assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
+}
+
+#[test]
 fn an_svg_asset_is_uploaded_as_svg_xml_referenced_by_its_url_and_not_sent_again_unchanged() {
     let clock = SimulatedClock::start(1);
     let plan = Plan::new(&clock, 0, None);

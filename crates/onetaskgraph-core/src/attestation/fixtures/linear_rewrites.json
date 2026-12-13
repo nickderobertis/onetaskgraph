@@ -1,0 +1,152 @@
+[
+  {
+    "rewrite": "measured 1: `- ` bullets stored as `* `",
+    "sent": "- one\n- two",
+    "stored": "* one\n* two"
+  },
+  {
+    "rewrite": "measured 2: a blank line set before a list",
+    "sent": "A paragraph line.\n* first\n* second",
+    "stored": "A paragraph line.\n\n* first\n* second"
+  },
+  {
+    "rewrite": "measured 3: a `~~~` fence stored as a backtick fence",
+    "sent": "~~~rust\nfn a() {}\n~~~",
+    "stored": "```rust\nfn a() {}\n```"
+  },
+  {
+    "rewrite": "measured 4: a bold span crossing a line break split per line, in a paragraph",
+    "sent": "This has **bold that spans\na line break** in it.",
+    "stored": "This has **bold that spans**\n**a line break** in it."
+  },
+  {
+    "rewrite": "measured 5: a bold span crossing a line break split per line, in a wrapped list item",
+    "sent": "* an item whose **bold text\n  wraps onto** the next line",
+    "stored": "* an item whose **bold text**\n  **wraps onto** the next line"
+  },
+  {
+    "rewrite": "measured 6: an italic span holding inline code split around it",
+    "sent": "Run *the `copy` verb* first.",
+    "stored": "Run *the* `copy` *verb* first."
+  },
+  {
+    "rewrite": "measured 7: `[` in an HTML comment escaped",
+    "sent": "<!-- a [bracket] in a comment -->",
+    "stored": "<!-- a \\[bracket\\] in a comment -->"
+  },
+  {
+    "rewrite": "a table's delimiter row as `| -- |`",
+    "sent": "| A | B |\n| --- | --- |\n| one | two |\n\nAfter.",
+    "stored": "| A | B |\n| -- | -- |\n| one | two |\n\nAfter."
+  },
+  {
+    "rewrite": "a table ending the content ending in its line break",
+    "sent": "| A |\n| -- |\n| one |",
+    "stored": "| A |\n| -- |\n| one |\n"
+  },
+  {
+    "rewrite": "a domain-like token autolinked",
+    "sent": "Kept at example.com for reference.",
+    "stored": "Kept at [example.com](<http://example.com>) for reference."
+  },
+  {
+    "rewrite": "a URL autolinked",
+    "sent": "Read https://example.com/notes first.",
+    "stored": "Read [https://example.com/notes](<https://example.com/notes>) first."
+  },
+  {
+    "rewrite": "brackets escaped",
+    "sent": "A [bracketed] word.",
+    "stored": "A \\[bracketed\\] word."
+  },
+  {
+    "rewrite": "a tilde escaped",
+    "sent": "About ~3 seconds.",
+    "stored": "About \\~3 seconds."
+  },
+  {
+    "rewrite": "`_y_` stored as `*y*`",
+    "sent": "A _word_ here.",
+    "stored": "A *word* here."
+  },
+  {
+    "rewrite": "a list item's next line run on under it",
+    "sent": "* an item whose text\nruns on",
+    "stored": "* an item whose text\n  runs on"
+  },
+  {
+    "rewrite": "a fence set apart by blank lines",
+    "sent": "Before.\n```\ncode\n```\nAfter.",
+    "stored": "Before.\n\n```\ncode\n```\n\nAfter."
+  },
+  {
+    "rewrite": "a lone image set apart by blank lines",
+    "sent": "![a](https://example.com/a.png)\n![b](https://example.com/b.png)",
+    "stored": "![a](https://example.com/a.png)\n\n![b](https://example.com/b.png)"
+  },
+  {
+    "rewrite": "a run of blank lines kept as one",
+    "sent": "One.\n\n\n\nTwo.",
+    "stored": "One.\n\nTwo."
+  },
+  {
+    "rewrite": "a blank line set before a list after a heading",
+    "sent": "## A heading\n* first",
+    "stored": "## A heading\n\n* first"
+  },
+  {
+    "rewrite": "an inline code span wrapped across two lines joined",
+    "sent": "A `span that\nwraps across` in prose.",
+    "stored": "A `span that wraps across` in prose."
+  },
+  {
+    "rewrite": "an indented code block fenced",
+    "sent": "Before.\n\n    one\n    two\n\nAfter.",
+    "stored": "Before.\n\n```\none\ntwo\n```\n\nAfter."
+  },
+  {
+    "rewrite": "a bare address with a non-ASCII character linked under itself",
+    "sent": "See https://example.com/日本語-c58f now.",
+    "stored": "See [https://example.com/日本語-c58f](<https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E-c58f>) now."
+  },
+  {
+    "rewrite": "a file name with a fragment linked under `http://`",
+    "sent": "See second-task.md#budget now.",
+    "stored": "See [second-task.md#budget](<http://second-task.md#budget>) now."
+  },
+  {
+    "rewrite": "a link's destination stored in angle brackets",
+    "sent": "See [the notes](https://example.com/notes).",
+    "stored": "See [the notes](<https://example.com/notes>)."
+  },
+  {
+    "rewrite": "an entity stored as its character",
+    "sent": "Ranks: 1 &lt; 2 &amp; 3 &gt; 2.",
+    "stored": "Ranks: 1 < 2 & 3 > 2."
+  },
+  {
+    "rewrite": "a backslash before a letter escaped",
+    "sent": "A path C:\\new here.",
+    "stored": "A path C:\\\\new here."
+  },
+  {
+    "rewrite": "an escaped quote unescaped",
+    "sent": "He said \\\"hi\\\".",
+    "stored": "He said \"hi\"."
+  },
+  {
+    "rewrite": "a line opening `-->` escaped",
+    "sent": "<!--\na note\n-->",
+    "stored": "<!--\na note\n\\-->"
+  },
+  {
+    "rewrite": "the line breaks ending the content dropped",
+    "sent": "Text.\n\n",
+    "stored": "Text."
+  },
+  {
+    "rewrite": "all of them together",
+    "sent": "- one\n- two\n\nA paragraph line.\n* first\n* second\n\n~~~rust\nfn a() {}\n~~~\n\nThis has **bold that spans\na line break** in it.\n\n* an item whose **bold text\n  wraps onto** the next line\n\nRun *the `copy` verb* first.\n\n<!-- a [bracket] in a comment -->\n\n| A | B |\n| --- | --- |\n| one | two |\n\nAfter.\n\n| A |\n| -- |\n| one |\n\nKept at example.com for reference.\n\nRead https://example.com/notes first.\n\nA [bracketed] word.\n\nAbout ~3 seconds.\n\nA _word_ here.\n\n* an item whose text\nruns on\n\nBefore.\n```\ncode\n```\nAfter.\n\n![a](https://example.com/a.png)\n![b](https://example.com/b.png)\n\nOne.\n\n\n\nTwo.\n\n## A heading\n* first\n\nA `span that\nwraps across` in prose.\n\nBefore.\n\n    one\n    two\n\nAfter.\n\nSee https://example.com/日本語-c58f now.\n\nSee second-task.md#budget now.\n\nSee [the notes](https://example.com/notes).\n\nRanks: 1 &lt; 2 &amp; 3 &gt; 2.\n\nA path C:\\new here.\n\nHe said \\\"hi\\\".\n\n<!--\na note\n-->\n\nText.\n\n",
+    "stored": "* one\n* two\n\nA paragraph line.\n\n* first\n* second\n\n```rust\nfn a() {}\n```\n\nThis has **bold that spans**\n**a line break** in it.\n\n* an item whose **bold text**\n  **wraps onto** the next line\n\nRun *the* `copy` *verb* first.\n\n<!-- a \\[bracket\\] in a comment -->\n\n| A | B |\n| -- | -- |\n| one | two |\n\nAfter.\n\n| A |\n| -- |\n| one |\n\nKept at [example.com](<http://example.com>) for reference.\n\nRead [https://example.com/notes](<https://example.com/notes>) first.\n\nA \\[bracketed\\] word.\n\nAbout \\~3 seconds.\n\nA *word* here.\n\n* an item whose text\n  runs on\n\nBefore.\n\n```\ncode\n```\n\nAfter.\n\n![a](https://example.com/a.png)\n\n![b](https://example.com/b.png)\n\nOne.\n\nTwo.\n\n## A heading\n\n* first\n\nA `span that wraps across` in prose.\n\nBefore.\n\n```\none\ntwo\n```\n\nAfter.\n\nSee [https://example.com/日本語-c58f](<https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E-c58f>) now.\n\nSee [second-task.md#budget](<http://second-task.md#budget>) now.\n\nSee [the notes](<https://example.com/notes>).\n\nRanks: 1 < 2 & 3 > 2.\n\nA path C:\\\\new here.\n\nHe said \"hi\".\n\n<!--\na note\n\\-->\n\nText."
+  }
+]

@@ -250,6 +250,19 @@ impl Shared {
     }
 }
 
+/// The last handle to a client dropped is its process done with the clock: the connection is
+/// shut down, so the coordinator reads it detaching exactly as it reads a process exiting, and the
+/// listening thread — whose hold on the connection would otherwise keep it open for as long as
+/// the process lives — ends. Without it a client a linking caller attached and dropped stays
+/// attached, and a coordinator waiting for it to detach waits forever.
+impl Drop for SimulatedClient {
+    fn drop(&mut self) {
+        if let Ok(writer) = self.shared.writer.lock() {
+            let _ = writer.shutdown(std::net::Shutdown::Both);
+        }
+    }
+}
+
 impl Clock for SimulatedClient {
     fn now(&self) -> Duration {
         let seq = self.shared.next();
@@ -434,6 +447,47 @@ mod tests {
                 format!("sleep 2 {nanos} board-filing"),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn a_client_dropped_in_a_living_process_detaches() {
+        // A stand-in coordinator that answers the attach, wakes each wait, and then reads to the
+        // end of the connection: it ends only once the client's last handle is dropped, with this
+        // process still running. A wait made through a handle still held after another is
+        // dropped is what shows the connection survived that drop.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+        let address = listener.local_addr().expect("its address");
+        let (ended, detached) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("the client connects");
+            let mut writer = stream.try_clone().expect("a second handle");
+            for line in BufReader::new(stream).lines() {
+                let Ok(line) = line else { break };
+                let mut words = line.split_whitespace();
+                match words.next() {
+                    Some("attach") => writeln!(writer, "attached").expect("answered"),
+                    Some("sleep") => {
+                        let seq = words.next().expect("a sequence number");
+                        writeln!(writer, "wake {seq}").expect("woken");
+                    }
+                    _ => {}
+                }
+            }
+            let _ = ended.send(());
+        });
+        let clock = attach(address, 0).expect("attached");
+        let held = Arc::clone(&clock);
+        drop(clock);
+        held.sleep(Duration::from_secs(1)).await;
+        assert_eq!(
+            detached.try_recv(),
+            Err(mpsc::TryRecvError::Empty),
+            "a client still held detached"
+        );
+        drop(held);
+        detached
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the coordinator reads the dropped client's connection end");
     }
 
     #[tokio::test]

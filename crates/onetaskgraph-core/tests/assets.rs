@@ -1051,3 +1051,490 @@ async fn task_assets_preserves_a_task_read_failure_and_its_qualified_id() {
     assert!(message.contains("broken.md"), "{message}");
     assert!(matches!(error.error, EngineError::SourceFailed { .. }));
 }
+
+/// How [`Ahead`] answers a copy's upload of a create's assets ahead of the create.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AheadAnswer {
+    /// It refuses the upload.
+    Refuses,
+    /// It uploads nothing ahead, as a source that serves assets only once a record exists does.
+    Declines,
+    /// It answers no upload at all.
+    Incomplete,
+    /// It answers the asset, and one more the create does not carry.
+    Extra,
+    /// It answers the asset under bytes other than those the create carries.
+    OtherBytes,
+    /// It answers the asset's bytes served at an empty URL.
+    NoUrl,
+}
+
+/// An `in-memory` destination serving assets at URLs that answers the upload ahead of a create
+/// as `answer` says, counting each record write it lands.
+struct Ahead {
+    inner: Box<dyn TaskSource>,
+    answer: std::sync::Arc<std::sync::Mutex<AheadAnswer>>,
+    writes: std::sync::Arc<std::sync::atomic::AtomicU32>,
+}
+
+#[async_trait::async_trait]
+impl TaskSource for Ahead {
+    fn kind(&self) -> &'static str {
+        self.inner.kind()
+    }
+    fn capabilities(&self) -> Capabilities {
+        self.inner.capabilities()
+    }
+    fn holds_versions(&self) -> bool {
+        self.inner.holds_versions()
+    }
+    fn version_coverage(&self) -> onetaskgraph_plugin_api::VersionCoverage {
+        self.inner.version_coverage()
+    }
+    fn writes(&self) -> onetaskgraph_plugin_api::WriteSupport {
+        self.inner.writes()
+    }
+    async fn health(&self) -> Result<Health, SourceError> {
+        self.inner.health().await
+    }
+    async fn visibility(
+        &self,
+        target: &onetaskgraph_plugin_api::WriteTarget<'_>,
+    ) -> Result<onetaskgraph_plugin_api::Visibility, SourceError> {
+        self.inner.visibility(target).await
+    }
+    async fn get_task(&self, id: &NativeId) -> Result<Option<Task>, SourceError> {
+        self.inner.get_task(id).await
+    }
+    async fn get_project(&self, id: &NativeId) -> Result<Option<Project>, SourceError> {
+        self.inner.get_project(id).await
+    }
+    async fn query_tasks(
+        &self,
+        query: &TaskQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Task>, SourceError> {
+        self.inner.query_tasks(query, page).await
+    }
+    async fn query_projects(
+        &self,
+        query: &ProjectQuery,
+        page: &PageRequest,
+    ) -> Result<Page<Project>, SourceError> {
+        self.inner.query_projects(query, page).await
+    }
+    async fn labels(&self, page: &PageRequest) -> Result<Page<Label>, SourceError> {
+        self.inner.labels(page).await
+    }
+    async fn task_dependencies(
+        &self,
+        id: &NativeId,
+        direction: Direction,
+        page: &PageRequest,
+    ) -> Result<Page<DependencyEdge>, SourceError> {
+        self.inner.task_dependencies(id, direction, page).await
+    }
+    async fn project_dependencies(
+        &self,
+        id: &NativeId,
+        direction: Direction,
+        page: &PageRequest,
+    ) -> Result<Page<DependencyEdge>, SourceError> {
+        self.inner.project_dependencies(id, direction, page).await
+    }
+    async fn written_task(&self, id: &NativeId) -> Option<Task> {
+        self.inner.written_task(id).await
+    }
+    async fn write_task(
+        &self,
+        write: &onetaskgraph_plugin_api::ItemWrite<Task>,
+    ) -> Result<NativeId, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.write_task(write).await
+    }
+    async fn write_project(
+        &self,
+        write: &onetaskgraph_plugin_api::ItemWrite<Project>,
+    ) -> Result<NativeId, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.write_project(write).await
+    }
+    async fn delete_task(&self, id: &NativeId) -> Result<(), SourceError> {
+        self.inner.delete_task(id).await
+    }
+    async fn delete_project(&self, id: &NativeId) -> Result<(), SourceError> {
+        self.inner.delete_project(id).await
+    }
+    async fn task_assets(&self, id: &NativeId) -> Result<Vec<Asset>, SourceError> {
+        self.inner.task_assets(id).await
+    }
+    async fn task_asset(
+        &self,
+        id: &NativeId,
+        name: &AssetName,
+    ) -> Result<Option<Vec<u8>>, SourceError> {
+        self.inner.task_asset(id, name).await
+    }
+    async fn write_task_with_assets(
+        &self,
+        write: &onetaskgraph_plugin_api::ItemWrite<Task>,
+        answers: Option<&std::collections::BTreeMap<String, Value>>,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner
+            .write_task_with_assets(write, answers, assets)
+            .await
+    }
+    async fn set_task_content(
+        &self,
+        id: &NativeId,
+        content: &str,
+    ) -> Result<Option<()>, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.set_task_content(id, content).await
+    }
+    async fn set_task_metadata(
+        &self,
+        id: &NativeId,
+        key: &onetaskgraph_plugin_api::MetadataKey,
+        value: &Value,
+    ) -> Result<Option<Task>, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.set_task_metadata(id, key, value).await
+    }
+    async fn update_task(
+        &self,
+        id: &NativeId,
+        update: &onetaskgraph_plugin_api::TaskUpdate,
+    ) -> Result<Option<onetaskgraph_plugin_api::TaskUpdateOutcome>, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.update_task(id, update).await
+    }
+    async fn upload_task_assets(
+        &self,
+        _write: &onetaskgraph_plugin_api::ItemWrite<Task>,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<Option<AssetUploads>, SourceError> {
+        self.answered(assets)
+    }
+    async fn get_document(
+        &self,
+        id: &NativeId,
+    ) -> Result<Option<onetaskgraph_plugin_api::Document>, SourceError> {
+        self.inner.get_document(id).await
+    }
+    async fn query_documents(
+        &self,
+        query: &onetaskgraph_plugin_api::DocumentQuery,
+        page: &PageRequest,
+    ) -> Result<Page<onetaskgraph_plugin_api::Document>, SourceError> {
+        self.inner.query_documents(query, page).await
+    }
+    async fn write_document(
+        &self,
+        write: &onetaskgraph_plugin_api::ItemWrite<onetaskgraph_plugin_api::Document>,
+    ) -> Result<NativeId, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.write_document(write).await
+    }
+    async fn delete_document(&self, id: &NativeId) -> Result<(), SourceError> {
+        self.inner.delete_document(id).await
+    }
+    async fn document_assets(&self, id: &NativeId) -> Result<Vec<Asset>, SourceError> {
+        self.inner.document_assets(id).await
+    }
+    async fn document_asset(
+        &self,
+        id: &NativeId,
+        name: &AssetName,
+    ) -> Result<Option<Vec<u8>>, SourceError> {
+        self.inner.document_asset(id, name).await
+    }
+    async fn write_document_with_assets(
+        &self,
+        write: &onetaskgraph_plugin_api::ItemWrite<onetaskgraph_plugin_api::Document>,
+        answers: Option<&std::collections::BTreeMap<String, Value>>,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner
+            .write_document_with_assets(write, answers, assets)
+            .await
+    }
+    async fn set_document_metadata(
+        &self,
+        id: &NativeId,
+        key: &onetaskgraph_plugin_api::MetadataKey,
+        value: &Value,
+    ) -> Result<Option<onetaskgraph_plugin_api::Document>, SourceError> {
+        self.writes
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.inner.set_document_metadata(id, key, value).await
+    }
+    async fn upload_document_assets(
+        &self,
+        _write: &onetaskgraph_plugin_api::ItemWrite<onetaskgraph_plugin_api::Document>,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<Option<AssetUploads>, SourceError> {
+        self.answered(assets)
+    }
+}
+
+impl Ahead {
+    /// The answer to an upload of `assets` ahead of a task's or a document's create.
+    fn answered(
+        &self,
+        assets: &onetaskgraph_plugin_api::AssetWrite,
+    ) -> Result<Option<AssetUploads>, SourceError> {
+        let upload = |name: AssetName, sha256: String, url: &str| {
+            (
+                name,
+                onetaskgraph_plugin_api::AssetUpload {
+                    sha256,
+                    url: url.to_owned(),
+                },
+            )
+        };
+        let carried = assets.assets.iter().map(|payload| {
+            upload(
+                payload.name.clone(),
+                payload.sha256.clone(),
+                "in-memory://ahead",
+            )
+        });
+        let answer = *self.answer.lock().expect("the answer");
+        Ok(Some(AssetUploads(match answer {
+            AheadAnswer::Refuses => {
+                return Err(SourceError::Unavailable {
+                    message: "upload ahead refused by the image store".to_owned(),
+                });
+            }
+            AheadAnswer::Declines => return Ok(None),
+            AheadAnswer::Incomplete => Default::default(),
+            AheadAnswer::Extra => carried
+                .chain([upload(
+                    name("other.png"),
+                    asset_sha256(b"other"),
+                    "in-memory://other",
+                )])
+                .collect(),
+            AheadAnswer::OtherBytes => assets
+                .assets
+                .iter()
+                .map(|payload| {
+                    upload(
+                        payload.name.clone(),
+                        asset_sha256(b"other"),
+                        "in-memory://ahead",
+                    )
+                })
+                .collect(),
+            AheadAnswer::NoUrl => assets
+                .assets
+                .iter()
+                .map(|payload| upload(payload.name.clone(), payload.sha256.clone(), ""))
+                .collect(),
+        })))
+    }
+}
+
+/// A folder of Markdown called `notes` at `root`, and an [`Ahead`] destination called `into`
+/// answering as `answer` holds, with the count of the record writes it lands.
+fn engine_ahead(
+    root: &Path,
+    answer: &std::sync::Arc<std::sync::Mutex<AheadAnswer>>,
+) -> (Engine, std::sync::Arc<std::sync::atomic::AtomicU32>) {
+    let built = |source: &str, plugin: &str, config: Value| {
+        let name = SourceName::new(source).expect("a source name");
+        let built = onetaskgraph_core::plugin_for(plugin)
+            .expect("registered")
+            .build(&name, &config, &NoSecrets)
+            .expect("a source");
+        (name, built)
+    };
+    let (notes, folder) = built("notes", "local-md", json!({"root": root}));
+    let (into, inner) = built(
+        "into",
+        "in-memory",
+        json!({"capabilities": {"assets": "native", "documents": "native"}}),
+    );
+    let writes = std::sync::Arc::new(std::sync::atomic::AtomicU32::new(0));
+    let engine = Engine::new(
+        vec![
+            onetaskgraph_core::ConfiguredSource::Ready(onetaskgraph_core::ResolvedSource::adopt(
+                notes.clone(),
+                folder,
+            )),
+            onetaskgraph_core::ConfiguredSource::Ready(onetaskgraph_core::ResolvedSource::adopt(
+                into.clone(),
+                Box::new(Ahead {
+                    inner,
+                    answer: std::sync::Arc::clone(answer),
+                    writes: std::sync::Arc::clone(&writes),
+                }),
+            )),
+        ],
+        vec![notes, into],
+    );
+    (engine, writes)
+}
+
+/// Create a document called `title` in `notes`, filed under `launch`, holding `shot.png`.
+async fn create_document(engine: &Engine, root: &Path, title: &str, bytes: &[u8]) -> GlobalId {
+    std::fs::create_dir_all(root.join("projects")).expect("a projects folder");
+    std::fs::write(
+        root.join("projects/launch.md"),
+        "---\ntitle: Launch\nstatus: todo\n---\n",
+    )
+    .expect("a project");
+    engine
+        .create_document(&DocumentCreate {
+            source: SourceName::new("notes").expect("a name"),
+            project: NativeId::from("launch"),
+            title: title.to_owned(),
+            id: None,
+            body: Body::plain("![shot](./shot.png)\n"),
+            labels: Vec::new(),
+            repositories: Vec::new(),
+            metadata: Default::default(),
+            assets: vec![AssetPayload::of(name("shot.png"), bytes.to_vec())],
+            classification: Default::default(),
+        })
+        .await
+        .expect("the document is created")
+        .id
+}
+
+#[tokio::test]
+async fn a_reviewed_create_is_refused_by_a_refused_upload_ahead_and_created_as_ever_past_a_misanswered_one()
+ {
+    use onetaskgraph_core::attestation::{AttestationKind, AttestationLabel, AttestationState};
+    use onetaskgraph_plugin_api::MetadataRecord;
+
+    let kind = AttestationKind::new("plan-review").expect("a kind");
+    let bar = AttestationLabel::new("--bar", "bar-1").expect("a bar");
+    for record in [MetadataRecord::Task, MetadataRecord::Document] {
+        for misanswer in [
+            AheadAnswer::Refuses,
+            AheadAnswer::Incomplete,
+            AheadAnswer::Extra,
+            AheadAnswer::OtherBytes,
+            AheadAnswer::NoUrl,
+        ] {
+            let case = format!("{record:?} {misanswer:?}");
+            let root = tempfile::tempdir().expect("a folder");
+            let answer = std::sync::Arc::new(std::sync::Mutex::new(misanswer));
+            let (engine, writes) = engine_ahead(root.path(), &answer);
+            let shot = vec![9_u8; 1024];
+            let (item, scope) = if record == MetadataRecord::Task {
+                (create(&engine, "Pictured", &shot).await, CopyScope::Tasks)
+            } else {
+                (
+                    create_document(&engine, root.path(), "Pictured", &shot).await,
+                    CopyScope::Documents,
+                )
+            };
+            engine
+                .attest(
+                    record,
+                    &onetaskgraph_core::AttestRequest {
+                        id: item.clone(),
+                        kind: kind.clone(),
+                        by: AttestationLabel::new("--by", "ada").expect("a label"),
+                        bar: bar.clone(),
+                        excludes: Vec::new(),
+                        note: None,
+                        if_version: None,
+                    },
+                )
+                .await
+                .expect("the review is recorded");
+
+            let request = copy_of(std::slice::from_ref(&item), scope);
+            if misanswer == AheadAnswer::Refuses {
+                // The refusal is the copy's, before anything is created; and once the
+                // destination stops refusing, the same copy lands.
+                let refused = engine
+                    .copy(&request)
+                    .await
+                    .expect_err("the copy is refused");
+                let message = refused.to_string();
+                assert!(
+                    message.contains("upload ahead refused by the image store"),
+                    "{case}: {message}"
+                );
+                assert_eq!(
+                    writes.load(std::sync::atomic::Ordering::SeqCst),
+                    0,
+                    "{case}: a refused upload ahead wrote a record"
+                );
+                *answer.lock().expect("the answer") = AheadAnswer::Declines;
+            }
+            let report = engine.copy(&request).await.expect("the copy lands");
+            let copied = destination(&report.items[0].action);
+            // Whatever the destination answered ahead, the create uploaded the bytes itself and
+            // points the content at where it serves them.
+            let (content, metadata) = if record == MetadataRecord::Task {
+                let task = engine
+                    .task(&copied)
+                    .await
+                    .expect("the task reads")
+                    .items
+                    .remove(0)
+                    .item;
+                (task.content, task.metadata)
+            } else {
+                let document = engine
+                    .document(&copied)
+                    .await
+                    .expect("the document reads")
+                    .items
+                    .remove(0)
+                    .item;
+                (document.content, document.metadata)
+            };
+            let uploads = AssetUploads::read(&metadata)
+                .expect("a well-formed record")
+                .expect("a record of what was uploaded");
+            let upload = &uploads.0[&name("shot.png")];
+            assert_eq!(upload.sha256, asset_sha256(&shot), "{case}");
+            assert!(
+                upload.url.starts_with("in-memory://") && upload.url != "in-memory://ahead",
+                "{case}: {}",
+                upload.url
+            );
+            assert_eq!(
+                content.unwrap_or_default(),
+                format!("![shot]({})\n", upload.url),
+                "{case}"
+            );
+            assert!(
+                !uploads.0.contains_key(&name("other.png")),
+                "{case}: an asset the create does not carry was recorded"
+            );
+            let checked = engine
+                .check_attestation(record, &copied, &kind, Some(&bar))
+                .await
+                .expect("the check answers");
+            assert_eq!(
+                (checked.state, checked.reason),
+                (AttestationState::Valid, None),
+                "{case}"
+            );
+            assert_eq!(
+                checked.record.expect("the carried review").digest_version,
+                2,
+                "{case}"
+            );
+        }
+    }
+}

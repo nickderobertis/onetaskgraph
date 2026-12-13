@@ -555,6 +555,10 @@ member §4.9a specifies. `task_assets`, `document_assets`, `task_asset` and `doc
 read of the assets a record holds — are not carried at all: a source hosted over this protocol
 reports every record as holding none, so a copy *out of* one whose content references an asset
 is refused naming the record and the asset, as it is for any source that does not hold it.
+`upload_task_assets` and `upload_document_assets` — an upload of a create's assets ahead of
+the create, so its references can be sent already pointed at where they are served — are not
+carried either: a source hosted over this protocol uploads nothing ahead, and its create carries
+its `assets` member as above.
 
 `visibility` — a live read of who can read where a write lands, which the engine holds a
 source declared `visibility: private` to before every write — is not carried either. A source

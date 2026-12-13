@@ -614,6 +614,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
         "$ref": "#/$defs/Sha256Digest"
       },
+      "digest_version": {
+        "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+        "type": "integer",
+        "format": "uint32",
+        "minimum": 0,
+        "default": 1
+      },
       "bar": {
         "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
         "$ref": "#/$defs/AttestationLabel"
@@ -771,6 +778,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
             "$ref": "#/$defs/Sha256Digest"
           },
+          "digest_version": {
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
+          },
           "bar": {
             "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
             "$ref": "#/$defs/AttestationLabel"
@@ -898,6 +912,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "content_digest": {
             "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
             "$ref": "#/$defs/Sha256Digest"
+          },
+          "digest_version": {
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
           },
           "bar": {
             "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
@@ -16324,6 +16345,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
             "$ref": "#/$defs/Sha256Digest"
           },
+          "digest_version": {
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
+          },
           "bar": {
             "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
             "$ref": "#/$defs/AttestationLabel"
@@ -28390,7 +28418,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
   "TaskContentDigest": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "TaskContentDigest",
-    "description": "What `task digest` answers: the digest of one task's authored content, the one an\nattestation records as its `content_digest` for the same content and the same `excludes`.\n\nA caller holding a settlement, a review or any other decision taken against a task's\ncontent records this, and a later read of it says whether the content is still the one the\ndecision was taken against, without reaching into the attestation record.",
+    "description": "What `task digest` answers: the version-1 digest of one task's authored content, the one a\n`digest_version` 1 attestation records as its `content_digest` for the same content and the\nsame `excludes`, the same bytes in every release; a record this release writes is version 2.\n\nA caller holding a settlement, a review or any other decision taken against a task's\ncontent records this, and a later read of it says whether the content is still the one the\ndecision was taken against, without reaching into the attestation record.",
     "type": "object",
     "properties": {
       "id": {

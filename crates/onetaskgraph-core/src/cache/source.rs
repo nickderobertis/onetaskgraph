@@ -2184,6 +2184,24 @@ impl TaskSource for CachedSource {
         .await
     }
 
+    // An upload ahead of a create writes no record and reads none this cache holds: the create
+    // that follows is what retires and relates entries.
+    async fn upload_task_assets(
+        &self,
+        write: &ItemWrite<Task>,
+        assets: &AssetWrite,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
+        self.inner.upload_task_assets(write, assets).await
+    }
+
+    async fn upload_document_assets(
+        &self,
+        write: &ItemWrite<Document>,
+        assets: &AssetWrite,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
+        self.inner.upload_document_assets(write, assets).await
+    }
+
     async fn set_task_rendering_with_assets(
         &self,
         id: &NativeId,
