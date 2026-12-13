@@ -60,10 +60,27 @@ pub(super) const LARGE: usize = 20_000;
 const REVIEW: &str = "plan-review";
 const REVIEW_BAR: &str = "bar-1";
 
-/// The records whose review every scenario also checks through the binary, each by the noun
-/// that checks it: the task the changed re-copy edits, whose review goes void, and the project,
-/// whose review stays valid.
+/// The records whose review the budgets' own plan also checks through the binary, each by the
+/// noun that checks it: the task the changed re-copy edits, whose review goes void, and the
+/// project, whose review stays valid.
 const BINARY_CHECKED: [(&str, &str); 2] = [("task", "T-4"), ("project", "P")];
+
+/// How a plan's reviews are recorded and checked: by the linked engine alone, as a Rust caller
+/// gating a launch on them does, or by it with the binary beside it.
+///
+/// The binary's commands are the budget workload's — the `small` plan the real-seconds figures
+/// are read from records every review through `<noun> attest` and checks [`BINARY_CHECKED`]
+/// through `<noun> attestation check` — and every other plan of the journey goes through the
+/// engine those commands call. A process per review on all fifteen plans was 240 of the
+/// journey's 330 instrumented processes, each writing a profile a coverage run then merges,
+/// which more than doubled its time in CI while proving no path one plan does not.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reviews {
+    /// Recorded through the binary, and checked by the linked engine and the binary both.
+    ThroughTheBinary,
+    /// Recorded and checked by the linked engine.
+    Linked,
+}
 
 /// The plan's tasks, `T-1` to `T-8`.
 pub(super) const TASKS: usize = 8;
@@ -718,10 +735,45 @@ impl Plan {
             .collect()
     }
 
-    /// Attest every record of the plan in its folder, through the binary, as a plan review
-    /// before its first copy: `<noun> attest notes:<id> --kind plan-review --by ada --bar
-    /// bar-1`, answering each record's digest by its id.
-    fn attest_every_record(&self) -> BTreeMap<String, Value> {
+    /// Attest every record of the plan in its folder as a plan review before its first copy —
+    /// through the binary, `<noun> attest notes:<id> --kind plan-review --by ada --bar bar-1`,
+    /// or by the linked engine's `attest` with the same request — answering each record's digest
+    /// by its id.
+    fn attest_every_record(&self, reviews: Reviews) -> BTreeMap<String, Value> {
+        if reviews == Reviews::Linked {
+            return self.linked(|engine| async move {
+                let mut digests = BTreeMap::new();
+                for (noun, id, _) in Self::records() {
+                    let record = match noun {
+                        "project" => onetaskgraph_plugin_api::MetadataRecord::Project,
+                        "task" => onetaskgraph_plugin_api::MetadataRecord::Task,
+                        _ => onetaskgraph_plugin_api::MetadataRecord::Document,
+                    };
+                    let request = onetaskgraph_core::AttestRequest {
+                        id: format!("notes:{id}").parse().expect("a qualified id"),
+                        kind: onetaskgraph_core::attestation::AttestationKind::new(REVIEW)
+                            .expect("the review's kind"),
+                        by: onetaskgraph_core::attestation::AttestationLabel::new("--by", "ada")
+                            .expect("the reviewer"),
+                        bar: onetaskgraph_core::attestation::AttestationLabel::new(
+                            "--bar", REVIEW_BAR,
+                        )
+                        .expect("the review's bar"),
+                        excludes: Vec::new(),
+                        note: None,
+                        if_version: None,
+                    };
+                    let attested = engine
+                        .attest(record, &request)
+                        .await
+                        .unwrap_or_else(|error| panic!("attesting {id}: {error}"));
+                    let attested = serde_json::to_value(attested).expect("a record serializes");
+                    assert_eq!(attested["record"]["digest_version"], 2, "{id}: {attested}");
+                    digests.insert(id, attested["record"]["content_digest"].clone());
+                }
+                digests
+            });
+        }
         Self::records()
             .into_iter()
             .map(|(noun, id, _)| {
@@ -743,7 +795,7 @@ impl Plan {
             .collect()
     }
 
-    /// Check every record's copy at `at` on the board, through the binary, holding each to
+    /// Check every record's copy at `at` on the board, holding each to
     /// `valid` under `digest_version` 2 but the task `void` names, which is to be `void` with
     /// `content-moved`; answering, by the command that wrote each, how many were checked and how
     /// many the copy re-keyed — carry a digest other than the one `attested` holds for its source.
@@ -752,16 +804,17 @@ impl Plan {
     /// the document, and `check_project_attestations` of its tasks, which is what `project
     /// attestation check --tasks` answers — as a Rust caller of the engine, the orchestrator that
     /// gates a plan's launch on them, makes them: on this plan's configuration and its simulated
-    /// clock — see [`Plan::linked`]. The binary's own check path is held to the same verdicts on
-    /// two of them, [`BINARY_CHECKED`]: the task the changed re-copy edits and the project. Every
-    /// record through the binary would be a process per check, each one an instrumented run
-    /// writes a profile for, which tripled the journey's time in CI.
+    /// clock — see [`Plan::linked`]. Under [`Reviews::ThroughTheBinary`] the binary's own check
+    /// path is held to the same verdicts on two of them, [`BINARY_CHECKED`]: the task the changed
+    /// re-copy edits and the project. Every record through the binary would be a process per
+    /// check, each one an instrumented run writes a profile for, which tripled the journey's time
+    /// in CI.
     fn checked_records(
         &self,
         what: &str,
         at: &Counterparts,
         attested: &BTreeMap<String, Value>,
-        void: Option<&str>,
+        (void, reviews): (Option<&str>, Reviews),
     ) -> Value {
         let id = |of: &str| -> onetaskgraph_core::GlobalId {
             format!("board:{}", at[of])
@@ -799,7 +852,11 @@ impl Plan {
         let mut found: BTreeMap<String, Value> = BTreeMap::new();
         found.insert("P".to_owned(), project);
         let mut binary: BTreeMap<&str, Value> = BTreeMap::new();
-        for (noun, of) in BINARY_CHECKED {
+        let through_binary: &[(&str, &str)] = match reviews {
+            Reviews::ThroughTheBinary => &BINARY_CHECKED,
+            Reviews::Linked => &[],
+        };
+        for &(noun, of) in through_binary {
             let copy = format!("board:{}", at[of]);
             let (output, _) = self.measured_output(&[
                 noun,
@@ -1720,7 +1777,11 @@ pub(super) fn screened_once_before_writing(what: &str, scenario: &Scenario, titl
 /// items, the plan's folder declared private when `private` is: what each sent, by operation,
 /// and each as measured.
 fn host_scenarios(items: usize, private: bool) -> Measured {
-    scenarios_of(&Plan::host(items, Vec::new(), private), true)
+    scenarios_of(
+        &Plan::host(items, Vec::new(), private),
+        true,
+        Reviews::Linked,
+    )
 }
 
 /// This suite's label for the source's creation context read beside a create's project issue:
@@ -1832,13 +1893,13 @@ pub(super) fn edges_read_once(what: &str, calls: &[Call], listings_carry: bool) 
 
 /// The three scenarios on a board of `items` other items, with write screening on when
 /// `screened` is: what each sent, by operation, and each as measured.
-fn three_scenarios(items: usize, screened: bool) -> Measured {
+fn three_scenarios(items: usize, screened: bool, reviews: Reviews) -> Measured {
     let plan = if screened {
         Plan::screened(items, Vec::new(), None)
     } else {
         Plan::new(items, Vec::new())
     };
-    scenarios_of(&plan, screened)
+    scenarios_of(&plan, screened, reviews)
 }
 
 /// What each of a plan's three scenarios sent, by operation, and each as measured.
@@ -1852,7 +1913,7 @@ fn managers_at_once(items: usize, screened: bool) -> Vec<Measured> {
     std::thread::scope(|scope| {
         let running: Vec<_> = plans
             .iter()
-            .map(|plan| scope.spawn(move || scenarios_of(plan, screened)))
+            .map(|plan| scope.spawn(move || scenarios_of(plan, screened, Reviews::Linked)))
             .collect();
         running
             .into_iter()
@@ -1866,7 +1927,7 @@ fn managers_at_once(items: usize, screened: bool) -> Vec<Measured> {
 pub(super) const MANAGERS: usize = 3;
 
 /// The three scenarios of `plan`, in order, as [`three_scenarios`] drives them.
-fn scenarios_of(plan: &Plan, screened: bool) -> Measured {
+fn scenarios_of(plan: &Plan, screened: bool, reviews: Reviews) -> Measured {
     plan.place_as_measured();
     let titles: Vec<String> = std::iter::once("Copy the plan in a fraction of the time".to_owned())
         .chain((1..=TASKS).map(|n| format!("Step {n} of the plan")))
@@ -1879,7 +1940,7 @@ fn scenarios_of(plan: &Plan, screened: bool) -> Measured {
     };
 
     // Every record of the plan carries a plan review, recorded before its first copy.
-    let attested = plan.attest_every_record();
+    let attested = plan.attest_every_record(reviews);
 
     let mut first = plan.copy_timed();
     never_walks("the first copy", &first.calls);
@@ -1887,7 +1948,7 @@ fn scenarios_of(plan: &Plan, screened: bool) -> Measured {
     holds_the_plan(plan, &at, None);
     holds_the_views(plan, &at, None);
     screening("the first copy", &first);
-    first.attestations = plan.checked_records("the first copy", &at, &attested, None);
+    first.attestations = plan.checked_records("the first copy", &at, &attested, (None, reviews));
 
     let edited = format!(
         "{}An edit made since the last copy.\n",
@@ -1909,7 +1970,7 @@ fn scenarios_of(plan: &Plan, screened: bool) -> Measured {
         "the re-copy after one task changed",
         &at,
         &attested,
-        Some("T-4"),
+        (Some("T-4"), reviews),
     );
 
     let mut unchanged = plan.copy_timed();
@@ -1918,8 +1979,12 @@ fn scenarios_of(plan: &Plan, screened: bool) -> Measured {
     holds_the_plan(plan, &at, Some((4, &edited)));
     holds_the_views(plan, &at, Some((4, &edited)));
     screening("the unchanged re-copy", &unchanged);
-    unchanged.attestations =
-        plan.checked_records("the unchanged re-copy", &at, &attested, Some("T-4"));
+    unchanged.attestations = plan.checked_records(
+        "the unchanged re-copy",
+        &at,
+        &attested,
+        (Some("T-4"), reviews),
+    );
 
     (
         [
@@ -2005,19 +2070,52 @@ fn a_plan_copy_reads_what_the_plan_holds_whatever_the_board_has_accumulated() {
     // write screening on: what it sends never depends on the board's size, and screening adds
     // no request to the board but at most one listing of the destination project's members. What
     // each cost is recorded as the copy budgets' telemetry.
-    let (small, small_runs) = three_scenarios(SMALL, false);
-    let (small_screened, small_screened_runs) = three_scenarios(SMALL, true);
-    let (large, large_runs) = three_scenarios(LARGE, false);
-    let (large_screened, large_screened_runs) = three_scenarios(LARGE, true);
-    let managers = managers_at_once(SMALL, false);
-    let managers_screened = managers_at_once(SMALL, true);
-    let (host, host_runs) = host_scenarios(SMALL, true);
-    let (host_large, host_large_runs) = host_scenarios(LARGE, true);
-    let (host_public, host_public_runs) = host_scenarios(SMALL, false);
-    let (host_public_large, host_public_large_runs) = host_scenarios(LARGE, false);
-    // The host's configuration onto a private home: its views on a public board, the board
-    // holding exactly the plan and its views after each scenario.
-    let (_, home_runs) = scenarios_of(&Plan::private_home(SMALL), false);
+    // The budgets' own plan records and checks its reviews through the binary; every other
+    // through the engine the binary calls — see [`Reviews`].
+    let (small, small_runs) = three_scenarios(SMALL, false, Reviews::ThroughTheBinary);
+    // Every other plan has a loopback host, board and clock of its own — but the three managers,
+    // who share theirs by design — so they run side by side, after the budgets' own plan, whose
+    // processes' real seconds are the figure the real-seconds budgets read and so are measured
+    // with nothing of this journey beside them. What each sends and costs in simulated time is
+    // its own host's and clock's, whatever runs beside it.
+    let (
+        (small_screened, small_screened_runs),
+        (large, large_runs),
+        (large_screened, large_screened_runs),
+        managers,
+        managers_screened,
+        (host, host_runs),
+        (host_large, host_large_runs),
+        (host_public, host_public_runs),
+        (host_public_large, host_public_large_runs),
+        // The host's configuration onto a private home: its views on a public board, the
+        // board holding exactly the plan and its views after each scenario.
+        (_, home_runs),
+    ) = std::thread::scope(|scope| {
+        let small_screened = scope.spawn(|| three_scenarios(SMALL, true, Reviews::Linked));
+        let large = scope.spawn(|| three_scenarios(LARGE, false, Reviews::Linked));
+        let large_screened = scope.spawn(|| three_scenarios(LARGE, true, Reviews::Linked));
+        let managers = scope.spawn(|| managers_at_once(SMALL, false));
+        let managers_screened = scope.spawn(|| managers_at_once(SMALL, true));
+        let host = scope.spawn(|| host_scenarios(SMALL, true));
+        let host_large = scope.spawn(|| host_scenarios(LARGE, true));
+        let host_public = scope.spawn(|| host_scenarios(SMALL, false));
+        let host_public_large = scope.spawn(|| host_scenarios(LARGE, false));
+        let home = scope.spawn(|| scenarios_of(&Plan::private_home(SMALL), false, Reviews::Linked));
+        let joined = "a plan's scenarios";
+        (
+            small_screened.join().expect(joined),
+            large.join().expect(joined),
+            large_screened.join().expect(joined),
+            managers.join().expect(joined),
+            managers_screened.join().expect(joined),
+            host.join().expect(joined),
+            host_large.join().expect(joined),
+            host_public.join().expect(joined),
+            host_public_large.join().expect(joined),
+            home.join().expect(joined),
+        )
+    });
     for (index, scenario) in [
         "first copy",
         "re-copy after one task changed",
