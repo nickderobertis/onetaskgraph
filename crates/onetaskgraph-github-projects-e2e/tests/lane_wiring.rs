@@ -203,6 +203,22 @@ fn real_nx_orders_both_contributions_and_keeps_one_main_task() {
     }
 }
 
+/// The cargo target directory this test executable was built in (`<target>/debug/deps/<test>`).
+///
+/// The budgets the checker runs are `cargo test` commands of this crate. Under coverage this
+/// executable was built instrumented in `target/llvm-cov-target`, where those commands find
+/// their test binary already built; left to `.cargo/config.toml`'s `target`, they compiled
+/// the whole suite again in `target/debug`, which the coverage job never builds — minutes of
+/// each run spent on a build no test asserts on.
+fn running_target_directory() -> std::path::PathBuf {
+    let executable = std::env::current_exe().expect("the running test executable has a path");
+    executable
+        .ancestors()
+        .nth(3)
+        .expect("a test executable sits at <target>/<profile>/deps/<name>")
+        .to_path_buf()
+}
+
 #[test]
 fn budget_adapter_uses_the_real_checker_and_never_substitutes_missing_live_evidence() {
     let sandbox = Sandbox::new();
@@ -230,6 +246,7 @@ fn budget_adapter_uses_the_real_checker_and_never_substitutes_missing_live_evide
             .env("GITHUB_LIVE_SESSION_ID", "adapter-fixture")
             .env("GITHUB_LIVE_SOURCE_REVISION", "a".repeat(40))
             .env("GITHUB_LIVE_SELECTION", selection)
+            .env("CARGO_TARGET_DIR", running_target_directory())
             .env_remove("GH_PROJECTS_TOKEN");
         if credential {
             command.env("GH_PROJECTS_TOKEN", "fixture-token");
@@ -317,6 +334,7 @@ fn each_budget_scope_judges_only_its_own_side_of_the_live_session() {
             .env("GITHUB_LIVE_SESSION_ID", "scope-fixture")
             .env("GITHUB_LIVE_SOURCE_REVISION", "a".repeat(40))
             .env("GITHUB_LIVE_SELECTION", "run")
+            .env("CARGO_TARGET_DIR", running_target_directory())
             .env_remove("GH_PROJECTS_TOKEN");
         if credential {
             command.env("GH_PROJECTS_TOKEN", "fixture-token");
