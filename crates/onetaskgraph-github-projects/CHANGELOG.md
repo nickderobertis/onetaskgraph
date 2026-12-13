@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.19.3...onetaskgraph-github-projects-v0.20.0) - 2026-12-13
+
+### Added
+
+- *(attestations)* [**breaking**] version the attestation digest over canonical Markdown so a tracker's rewrites keep reviews valid ([#4211](https://github.com/nickderobertis/onetaskgraph/pull/4211))
+
 ## [0.19.3](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.19.2...onetaskgraph-github-projects-v0.19.3) - 2026-12-12
 
 ### Performance
