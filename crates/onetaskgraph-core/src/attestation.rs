@@ -1010,6 +1010,11 @@ mod tests {
         for (change, original, now) in [
             ("a `+` bullet", "- one\n- two\n", "+ one\n+ two\n"),
             (
+                "a tight list made loose",
+                "- one\n- two\n  - nested\n",
+                "- one\n\n- two\n\n  - nested\n",
+            ),
+            (
                 "an `_` emphasis delimiter",
                 "A *word* here.",
                 "A _word_ here.",
@@ -1084,6 +1089,12 @@ Then:
 3. three
 4. four
 
+- [ ] open task
+- [x] done task
+
+Two lines
+softly broken.
+
 > quoted paragraph
 
 | H |
@@ -1156,7 +1167,26 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
             ("a table row added", "| cell |", "| cell |\n| another |"),
             ("a thematic break removed", "---\n\n", ""),
             ("a byte of an HTML block", "<div>", "<div >"),
-            ("a bracket inside an HTML comment", "[x]", "[y]"),
+            (
+                "a task's checkbox ticked",
+                "- [ ] open task",
+                "- [x] open task",
+            ),
+            (
+                "a hard line break where a space was",
+                "Some prose with",
+                "Some prose\\\nwith",
+            ),
+            (
+                "a soft line break made hard",
+                "Two lines\nsoftly",
+                "Two lines  \nsoftly",
+            ),
+            (
+                "a bracket inside an HTML comment",
+                "comment [x]",
+                "comment [y]",
+            ),
             ("a byte of inline HTML", "<span>", "<span >"),
             (
                 "a bare Linear issue address relabelled under its identifier",
