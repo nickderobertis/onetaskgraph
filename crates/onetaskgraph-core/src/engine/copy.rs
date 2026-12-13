@@ -11263,7 +11263,7 @@ impl Engine {
     /// was uploaded beside it, exactly as the create would have.
     ///
     /// Taken only when every asset the destination answers is the very bytes the item carries,
-    /// by name and SHA-256, and no other: anything else answers `None` with `landing` as it was,
+    /// by name and SHA-256, served at a URL that is not empty, and no other: anything else answers `None` with `landing` as it was,
     /// and the create uploads as it always did — the review then re-keyed by the follow-up over
     /// what it stored.
     async fn upload_ahead(
@@ -11316,10 +11316,11 @@ impl Engine {
             return Ok(None);
         };
         let verified = uploads.0.len() == item.assets.len()
-            && item
-                .assets
-                .iter()
-                .all(|payload| uploads.reusable(&payload.name, &payload.sha256).is_some());
+            && item.assets.iter().all(|payload| {
+                uploads
+                    .reusable(&payload.name, &payload.sha256)
+                    .is_some_and(|url| !url.is_empty())
+            });
         if !verified {
             return Ok(None);
         }
