@@ -2982,6 +2982,7 @@ fn a_record_the_release_before_digest_versions_wrote_checks_under_version_one() 
     );
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's re-key of a review in `transfer_attestations` — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
 #[test]
 fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid() {
     let plan = the_plan_v0_19_2_wrote();
@@ -3126,6 +3127,7 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     );
 }
 
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's re-key of a review in `transfer_attestations` — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
 #[test]
 fn a_record_void_where_it_was_written_is_still_void_on_a_rewriting_linear() {
     let plan = the_plan_v0_19_2_wrote();
