@@ -243,6 +243,29 @@ for name in sorted(tasks):
   fi
 }
 
+# Reuse the instrumented test binaries for report-only budget adapters on Linux. A plain
+# cargo test here recompiles those same large e2e binaries after every suite has finished.
+# Interpret the pinned tool's export data, never evaluate it as shell code.
+coverage_budget_environment() {
+  if ! cargo llvm-cov show-env --sh >"$scratch/coverage-exports.$1"; then
+    echo "ci-job: cargo llvm-cov show-env failed; next: restore the pinned tools with just bootstrap." >&2
+    return 1
+  fi
+  if ! bash scripts/coverage-unit.sh --cargo -- metadata --no-deps --format-version=1 >"$scratch/coverage-layout.$1"; then
+    echo "ci-job: could not read the coverage build layout; next: fix the coverage builder's error above and rerun." >&2
+    return 1
+  fi
+  if ! "$PYTHON" scripts/coverage-budget-environment.py \
+    --exports "$scratch/coverage-exports.$1" --layout "$scratch/coverage-layout.$1" \
+    >"$scratch/coverage-budget-env.$1"; then
+    return 1
+  fi
+  local assignment
+  while IFS= read -r -d '' assignment; do
+    export "$assignment"
+  done <"$scratch/coverage-budget-env.$1"
+}
+
 # One phase, in the background beside the job's others: its selection, then its run, each
 # recorded under its index for the summary below. run_phase <index> <kind> <targets> <excluded>.
 run_phase() {
@@ -292,6 +315,9 @@ run_phase() {
     return 0
   fi
   [ -n "$plan" ] || return 0
+  if [ "$JOB" = test-linux ] && [ "$targets" = budgets ] && ! "$skip_rust_coverage"; then
+    coverage_budget_environment "$phase" || return 1
+  fi
   # In Actions the output streams as each task writes it (Nx's `stream` style), tagged with
   # its phase because the phases run at once, so a job the timeout cuts short still shows how
   # far each task got and when. Elsewhere it is held until the phase ends.

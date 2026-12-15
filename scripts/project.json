@@ -169,7 +169,8 @@
       "bash scripts/check-warm-rust-cache.sh",
       "bash scripts/check-warm-rust-cache-reuse-enforced.sh",
       "bash scripts/check-warm-rust-cache-reuse-real.sh",
-      "python3 scripts/test_script_guards.py"
+      "python3 scripts/test_script_guards.py",
+      "python3 scripts/test_coverage_budget_environment.py"
     ]
   }
 }

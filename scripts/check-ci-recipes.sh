@@ -362,7 +362,8 @@ HANDED_OUTPUT="$(cd "$REPO" && INTERPRETER_RECORD="$scratch/interpreter-record" 
   || fail "the distribution journey under the relative interpreter did not hand itself to check-relative-interpreter.sh (exit $HANDED_STATUS, recorded '$(cat "$scratch/interpreter-record")'): it said: $HANDED_OUTPUT"
 git -C "$REPO" checkout --quiet -- .
 
-copy_tracked_files "$ROOT" "$REPO" scripts/ci-job.sh
+copy_tracked_files "$ROOT" "$REPO" scripts/ci-job.sh scripts/coverage-budget-environment.py
+git -C "$REPO" add scripts/coverage-budget-environment.py
 record_targets
 git -C "$REPO" commit --quiet --no-verify -am "test: record every target"
 BASE="$(git -C "$REPO" rev-parse HEAD)"
@@ -514,14 +515,20 @@ record_targets
 ORDER="$scratch/order"
 rm -rf "$ORDER"
 mkdir -p "$ORDER"
-"$PYTHON" - "$REPO/crates/onetaskgraph-linear-e2e/project.json" "$ORDER" <<'PY2'
-import json, sys
-path, order = sys.argv[1], sys.argv[2]
+"$PYTHON" - "$REPO/crates/onetaskgraph-linear-e2e/project.json" "$ORDER" "$PYTHON" <<'PY2'
+import json, shlex, sys
+path, order, python = sys.argv[1:]
 project = json.load(open(path, encoding="utf-8"))
 targets = project["targets"]
 targets["coverage"]["options"] = {"command": f"sleep 2 && touch {order}/covered"}
 targets["test"]["options"] = {"command": f"echo ran >>{order}/tests"}
-targets["budgets"]["options"] = {"command": f"test -f {order}/covered"}
+report_environment = (
+    "import json, os, pathlib; "
+    f"assert pathlib.Path({order!r}, 'covered').is_file(); "
+    f"pathlib.Path({order!r}, 'budget-environment').write_text("
+    "json.dumps({key: os.environ.get(key) for key in ['CARGO_TARGET_DIR', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', '__CARGO_LLVM_COV_RUSTC_WRAPPER_RUSTFLAGS']}))"
+)
+targets["budgets"]["options"] = {"command": shlex.join([python, "-c", report_environment])}
 json.dump(project, open(path, "w", encoding="utf-8"), indent=2)
 PY2
 git -C "$REPO" commit --quiet --no-verify -am "test: order the Linear e2e suite's budgets"
@@ -530,6 +537,45 @@ expect_status "test-linux judging budgets after coverage" 0
 expect "test-linux judging budgets after coverage" ran "onetaskgraph-linear-e2e:budgets"
 [ "$(cat "$ORDER/tests" 2>/dev/null)" = ran ] \
   || fail "test-linux judging budgets after coverage: onetaskgraph-linear-e2e:test ran $(wc -l <"$ORDER/tests" 2>/dev/null || echo 0) times, not once"
+if ! "$PYTHON" - "$ORDER/budget-environment" "$REPO" <<'PY2'
+import json, pathlib, subprocess, sys
+try:
+    environment = json.loads(pathlib.Path(sys.argv[1]).read_text())
+    layout = json.loads(subprocess.check_output(
+        ["bash", "scripts/coverage-unit.sh", "--cargo", "--", "metadata", "--no-deps", "--format-version=1"],
+        cwd=sys.argv[2], text=True,
+    ))
+    if environment["CARGO_TARGET_DIR"] != layout["target_directory"]:
+        raise ValueError(f"budget reporters did not reuse the coverage builder's directory: {environment}")
+    if not any("instrument-coverage" in (value or "") for key, value in environment.items() if "RUSTFLAGS" in key):
+        raise ValueError(f"budget reporters did not retain coverage compilation flags: {environment}")
+except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as error:
+    raise SystemExit(str(error)) from error
+PY2
+then
+  fail "the budget reporter build environment differs from coverage; next: fix coverage_budget_environment in scripts/ci-job.sh"
+fi
+
+# Invalid export data is refused before any reporter runs, rather than evaluated as code.
+mkdir -p "$scratch/bad-coverage-environment"
+cat >"$scratch/bad-coverage-environment/cargo" <<'CARGO'
+#!/usr/bin/env bash
+if [ "$1 $2" = "llvm-cov show-env" ]; then
+  echo 'export INVALID;echo executed'
+  exit 0
+fi
+exec "$REAL_CARGO" "$@"
+CARGO
+chmod +x "$scratch/bad-coverage-environment/cargo"
+export REAL_CARGO
+REAL_CARGO="$(command -v cargo)"
+rm -f "$ORDER/budget-environment"
+PATH="$scratch/bad-coverage-environment:$PATH" recipe ci-test-linux
+expect_status "test-linux refusing malformed coverage environment" 1
+[[ "$OUTPUT" == *"cargo llvm-cov"* && "$OUTPUT" == *"INVALID;echo executed"* && "$OUTPUT" == *"next:"* ]] \
+  || fail "a malformed environment was refused without naming its tool, input and next action: $OUTPUT"
+[ ! -f "$ORDER/budget-environment" ] \
+  || fail "a budget reporter ran after its build environment was refused"
 
 # Both tasks must start before either finishes, even when the live task takes its whole
 # scheduler. This proves overlap through the real recipe and Nx, without timing a run.
