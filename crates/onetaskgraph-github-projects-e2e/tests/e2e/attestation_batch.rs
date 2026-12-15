@@ -634,7 +634,13 @@ fn attestation_batch_falls_back_to_per_document_reads_with_identical_answers() {
         );
         assert_eq!(native, fallback);
         plan.github.edit_title("BT-0", "Changed");
-        plan.github.edit_title("BD-0", "DESIGN: Changed document");
+        plan.github.edit_title(
+            "BD-0",
+            &format!(
+                "{}Changed document",
+                onetaskgraph_github_projects::DESIGN_TITLE_PREFIX
+            ),
+        );
         parity(&plan);
         let native = plan.linked(|engine| async move { batch(&engine, 2).await });
         assert_eq!(
