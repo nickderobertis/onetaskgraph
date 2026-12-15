@@ -4243,6 +4243,14 @@ anything requires.
 
 #### On a GitHub board or Linear: one comment
 
+New Linear approval comments highlight the existing terminal collapsed `onetaskgraph metadata`
+heading. Without that current section, creating a comment is refused; approval recording never
+adds or migrates the section. Reapproval edits the same comment and retains its original quote.
+Discovery still uses the document, approval body and author, including legacy unquoted comments.
+Removing or renaming the heading does not prevent discovery, editing or undo: the existing
+content digest, key and bar rules determine validity, without quote checks or reanchoring.
+After undo, creating another comment requires the current metadata section again.
+
 A hosted document's approval is **one comment on that document per kind**, written by the
 account the source's credential signs in as. `record` adds it the first time and, on every
 later approval, edits that same comment in place — same comment id — to name the content now

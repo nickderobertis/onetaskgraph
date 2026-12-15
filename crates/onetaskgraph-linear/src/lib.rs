@@ -5705,6 +5705,13 @@ impl TaskSource for LinearSource {
         document: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
+        let Some((_, raw)) = self.document_held(document).await? else {
+            return Ok(None);
+        };
+        let quote = slot::comment_quote(raw.as_deref().unwrap_or_default())?
+            .ok_or_else(|| SourceError::Refused {
+                message: "new Linear document comments require the existing terminal onetaskgraph metadata section".into(),
+            })?;
         let first = PageRequest {
             cursor: None,
             limit: 1,
@@ -5716,7 +5723,7 @@ impl TaskSource for LinearSource {
         let data = self
             .send(
                 graphql::DOCUMENT_COMMENT_CREATE,
-                json!({"input":{"documentContentId":content,"body":body.as_str()}}),
+                json!({"input":{"documentContentId":content,"body":body.as_str(),"quotedText":quote}}),
             )
             .await?;
         written_document_comment(&data, MutationRoot::CommentCreate, &viewer).map(Some)

@@ -7534,7 +7534,7 @@ impl LinearWorkspace {
         id
     }
 
-    /// Every comment on the document `document`, oldest first, as `{id, body, author}`.
+    /// Every comment on the document `document`, oldest first, including its original inline quote.
     #[must_use]
     pub fn document_comments(&self, document: &str) -> Vec<Value> {
         self.state.lock().unwrap()["_linear_comments"]
@@ -7542,7 +7542,7 @@ impl LinearWorkspace {
             .into_iter()
             .flatten()
             .filter(|row| row["document"] == document)
-            .map(|row| json!({"id": row["id"], "body": row["body"], "author": row["user"]["id"]}))
+            .map(|row| json!({"id": row["id"], "body": row["body"], "author": row["user"]["id"], "quotedText": row["quotedText"]}))
             .collect()
     }
 
@@ -8495,6 +8495,17 @@ fn linear_serve(
                                         onetaskgraph_linear::graphql::id_conflict_presentable(record, id)}}]}),
                         )
                     }
+                    Err(message)
+                        if message.starts_with(
+                            "comment thread on document content without a highlight:",
+                        ) =>
+                    {
+                        (
+                            "200 OK",
+                            json!({"data":null,"errors":[{"message":message,
+                            "extensions":{"code":"INPUT_ERROR","statusCode":400}}]}),
+                        )
+                    }
                     Err(message) => ("400 Bad Request", json!({"errors":[{"message":message}]})),
                 }
             };
@@ -8736,13 +8747,12 @@ fn validate_linear_variables(operation: &str, variables: &Value) -> Result<(), &
         }
         graphql::DOCUMENT_COMMENT => serde_json::from_value::<ItemVariables>(variables.clone())
             .is_ok_and(|variables| !variables.id.is_empty()),
-        // A document's content record and a body, and nothing else.
         graphql::DOCUMENT_COMMENT_CREATE => {
             exact_linear_variable_keys(variables, &["input"])
                 && valid_linear_write_input(
                     variables.get("input"),
                     &["documentContentId", "body"],
-                    &[],
+                    &["quotedText"],
                 )
         }
         graphql::DOCUMENT_COMMENT_UPDATE => {
@@ -10538,6 +10548,14 @@ fn linear_comment_response(
         })(),
         graphql::DOCUMENT_COMMENT_CREATE => (|| {
             let input = &vars["input"];
+            if input["quotedText"].as_str().is_none_or(str::is_empty) {
+                return Err(
+                    "comment thread on document content without a highlight: New comment threads on documents and descriptions must highlight text. Reply to an existing thread instead.",
+                );
+            }
+            if input["quotedText"] != "onetaskgraph metadata" {
+                return Err("approval fixture requires the metadata heading quote");
+            }
             let content = input["documentContentId"]
                 .as_str()
                 .ok_or("documentContentId must be a string")?;
@@ -10549,7 +10567,7 @@ fn linear_comment_response(
             let (tick, stamp) = linear_tick(data);
             // Linear records the user whose key made the request, which is this workspace's
             // viewer.
-            let row = json!({"id":format!("C-W{tick}"),"document":document,"body":input["body"],
+            let row = json!({"id":format!("C-W{tick}"),"document":document,"body":input["body"],"quotedText":input["quotedText"],
                 "createdAt":stamp,"updatedAt":stamp,
                 "user":{"id":LINEAR_VIEWER,"displayName":LINEAR_VIEWER}});
             let node = linear_document_comment_node(&row);
