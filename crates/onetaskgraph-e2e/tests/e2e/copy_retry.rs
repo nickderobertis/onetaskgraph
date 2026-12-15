@@ -53,10 +53,12 @@ fn a_reviewed_graph_reuses_its_destination_identities_after_an_interrupted_creat
             identity
         }).collect();
         assert_ne!(identities[0], identities[1]);
+        // Only A is named as a dependency endpoint; B's recovery claim must not add a
+        // destination identity that no review needs.
         let report = stores.json(&arguments);
         for (source, identity, title) in [
             (NOTE, &identities[0], "Task A"),
-            ("notes:B", &identities[1], "Task B"),
+            ("notes:B", &Value::Null, "Task B"),
         ] {
             let outcome = report["items"]
                 .as_array()

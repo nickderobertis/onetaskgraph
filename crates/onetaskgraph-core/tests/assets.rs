@@ -1532,7 +1532,7 @@ async fn a_reviewed_create_is_refused_by_a_refused_upload_ahead_and_created_as_e
             );
             assert_eq!(
                 checked.record.expect("the carried review").digest_version,
-                2,
+                3,
                 "{case}"
             );
         }

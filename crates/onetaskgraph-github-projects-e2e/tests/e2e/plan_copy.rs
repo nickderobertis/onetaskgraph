@@ -80,10 +80,12 @@ fn a_public_review_uses_only_its_visible_graph_and_detects_each_authored_change_
     for native in at.values() {
         let body = plan.github.body(native);
         let (_, slot) = split_slot(body.as_str().unwrap());
-        assert!(
-            slot["onetaskgraph.graph_identity"].is_string(),
-            "every created item receives an identity"
-        );
+        if native == &at["T-1"] {
+            assert!(
+                slot["onetaskgraph.graph_identity"].is_string(),
+                "the dependency endpoint receives an identity"
+            );
+        }
         let public = body.to_string();
         assert!(!public.contains("notes:"), "private identity in {public}");
         assert!(
@@ -1150,7 +1152,11 @@ impl Plan {
                         .await
                         .unwrap_or_else(|error| panic!("attesting {id}: {error}"));
                     let attested = serde_json::to_value(attested).expect("a record serializes");
-                    assert_eq!(attested["record"]["digest_version"], 3, "{id}: {attested}");
+                    assert_eq!(
+                        attested["record"]["digest_version"],
+                        if noun == "document" { 2 } else { 3 },
+                        "{id}: {attested}"
+                    );
                     digests.insert(id, attested["record"]["content_digest"].clone());
                 }
                 digests
@@ -1171,7 +1177,11 @@ impl Plan {
                     REVIEW_BAR,
                     "--json",
                 ]);
-                assert_eq!(attested["record"]["digest_version"], 3, "{id}: {attested}");
+                assert_eq!(
+                    attested["record"]["digest_version"],
+                    if noun == "document" { 2 } else { 3 },
+                    "{id}: {attested}"
+                );
                 (id, attested["record"]["content_digest"].clone())
             })
             .collect()

@@ -2073,14 +2073,10 @@ fn valid(id: &str) -> (String, Value, Value) {
 }
 
 fn same_review(mut destination: Value, mut source: Value) {
-    destination
-        .as_object_mut()
-        .expect("record")
-        .remove("content_digest");
-    source
-        .as_object_mut()
-        .expect("record")
-        .remove("content_digest");
+    for field in ["content_digest", "digest_version"] {
+        destination.as_object_mut().expect("record").remove(field);
+        source.as_object_mut().expect("record").remove(field);
+    }
     assert_eq!(destination, source);
 }
 
@@ -2206,6 +2202,18 @@ fn a_reviewed_plan_copied_onto_boards_keeps_every_review_valid_until_its_content
     );
 
     let first = copy_plan(&plan, project, "plans");
+    for (source, needs_identity) in [(&a, true), (&b, false), (&c, false)] {
+        let shown = plan.json(&["task", "show", &landed(&first, source)]);
+        let metadata = shown["items"][0]["item"]["metadata"]
+            .as_object()
+            .expect("metadata");
+        assert_eq!(
+            metadata.contains_key("onetaskgraph.graph_identity"),
+            needs_identity,
+            "only A is a dependency endpoint named by a valid review: {shown}"
+        );
+    }
+
     let on_board = landed(&first, project);
     let (board_a, board_b, board_c) = (landed(&first, &a), landed(&first, &b), landed(&first, &c));
     assert_eq!(

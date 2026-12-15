@@ -230,7 +230,12 @@ impl Engine {
             kind: request.kind.clone(),
             by: request.by.clone(),
             at: now(),
-            content_digest: read.visible_digest(&excludes).ok_or_else(|| {
+            content_digest: if record == MetadataRecord::Document {
+                Some(read.canonical_digest(&excludes))
+            } else {
+                read.visible_digest(&excludes)
+            }
+            .ok_or_else(|| {
                 source_failed(
                     source,
                     onetaskgraph_plugin_api::SourceError::Malformed {
@@ -239,7 +244,11 @@ impl Engine {
                     },
                 )
             })?,
-            digest_version: VISIBLE_GRAPH_DIGEST,
+            digest_version: if record == MetadataRecord::Document {
+                crate::attestation::CANONICAL_DIGEST
+            } else {
+                VISIBLE_GRAPH_DIGEST
+            },
             bar: request.bar.clone(),
             note: request.note.clone(),
             excludes,
@@ -291,10 +300,9 @@ impl Engine {
         })
     }
 
-    /// The digest of one task's authored content with the caller-owned metadata keys
-    /// `excludes` left out — exactly the `content_digest` [`attest`](Self::attest) records on
-    /// that task for the same content and the same exclusions. One read of the task and its
-    /// own forward edges, as a check is; nothing is written.
+    /// The frozen version-1 digest of one task's authored content, with caller-owned metadata
+    /// keys in `excludes` left out. Current attestations use version 3. Reads the task and its
+    /// own forward edges; nothing is written.
     ///
     /// # Errors
     ///

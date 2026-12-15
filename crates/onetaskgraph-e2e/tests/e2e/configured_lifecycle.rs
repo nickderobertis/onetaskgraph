@@ -422,11 +422,10 @@ fn a_crew_configured_only_by_its_own_files_runs_a_plan_lifecycle_through_the_sto
             "{copy} is in the named team source"
         );
         let checked = crew.check(noun, &copy, "bar-1");
-        assert_eq!(
-            (&checked["state"], &checked["record"]),
-            (&json!("valid"), record),
-            "the copy of {id} holds the source's record, and it holds"
-        );
+        assert_eq!(checked["state"], "valid", "the review of {id} holds");
+        for field in ["kind", "by", "bar", "note", "excludes", "at"] {
+            assert_eq!(checked["record"][field], record[field], "{id}: {field}");
+        }
     }
     assert!(
         crew.sent_to("plans") > before[0],

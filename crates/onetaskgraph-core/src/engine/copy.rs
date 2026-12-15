@@ -2229,6 +2229,13 @@ fn transfer_attestations(
             }
             continue;
         }
+        if attestation.origin == AttestationOrigin::Destination && clears {
+            entries.insert(
+                attestation.record.kind.to_string(),
+                attestation.value.clone(),
+            );
+            continue;
+        }
         let source_content = attestation.content.as_deref();
         let says_the_same = match (source_content, content) {
             // A body landing byte for byte as its source held it — the copy's own composed body,
@@ -4192,6 +4199,14 @@ impl Engine {
                 unrecorded_far_end(item, unrecorded)?;
             }
         }
+        review_identities(
+            plans
+                .iter_mut()
+                .flat_map(|(project, tasks, _, _, documents)| {
+                    std::iter::once(project).chain(tasks).chain(documents)
+                })
+                .collect(),
+        );
         for (project, tasks, _, _, documents) in &mut plans {
             for item in std::iter::once(project)
                 .chain(tasks.iter_mut())
@@ -6004,6 +6019,7 @@ impl Engine {
         running: &mut Running,
         journal: &mut Journal,
     ) -> Result<Vec<CopyOutcome>, EngineError> {
+        review_identities(planned.iter_mut().collect());
         // Only a document's own content names other records, and only once every document
         // of this call has been read: the destination is walked once for all of them, and
         // the content the rest of this call lands is the rewritten one — which is what
@@ -6528,7 +6544,8 @@ impl Engine {
         running: &Running,
     ) -> Result<(), EngineError> {
         for item in planned.iter_mut() {
-            if matches!(item.target, Target::Create)
+            if item.graph_identity.is_some()
+                && matches!(item.target, Target::Create)
                 && let Some(identity) = item
                     .intent
                     .as_ref()
@@ -8321,7 +8338,7 @@ impl Engine {
         let mut item = item;
         writes.apply(metadata_of(&mut item));
         let graph_identity = match (&target, held.as_ref()) {
-            (Target::Create, _) => Some(crate::attestation::GraphIdentity::fresh()),
+            (Target::Create, _) => None,
             (_, Some(held)) => crate::attestation::graph_identity(described(&held.item).1)
                 .map_err(|message| refused(destination, SourceError::Malformed { message }))?,
             _ => None,
@@ -12860,6 +12877,32 @@ fn outgoing(
         .collect();
     transfer_attestations(&mut outgoing, &edges, &attestations, &BTreeMap::new());
     outgoing
+}
+
+/// Only endpoints named by a valid review need a prebound identity. Ordinary copies keep
+/// their existing metadata and unchanged-copy behavior.
+fn review_identities(mut planned: Vec<&mut Planned>) {
+    let needed: std::collections::HashSet<_> = planned
+        .iter()
+        .filter(|item| {
+            item.attestations
+                .iter()
+                .any(|review| review.state == AttestationValidity::Valid)
+        })
+        .flat_map(|item| {
+            item.edges.iter().filter_map(|edge| {
+                far_end(&edge.to, &item.source.source).map(|far| (item.to.clone(), far))
+            })
+        })
+        .collect();
+    for item in &mut planned {
+        if matches!(item.target, Target::Create)
+            && needed.contains(&(item.to.clone(), item.source.clone()))
+            && item.graph_identity.is_none()
+        {
+            item.graph_identity = Some(crate::attestation::GraphIdentity::fresh());
+        }
+    }
 }
 
 /// A create carries its key, written with the create itself.

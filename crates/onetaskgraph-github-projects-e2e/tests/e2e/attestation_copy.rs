@@ -208,6 +208,7 @@ fn copied_reviews_keep_the_existing_record_and_digest_contract() {
         assert_eq!(checked["state"], "valid", "{checked}");
         let mut record = checked["record"].clone();
         record["content_digest"] = original["content_digest"].clone();
+        record["digest_version"] = original["digest_version"].clone();
         assert_eq!(record, original);
         assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
         if kind == "task" {

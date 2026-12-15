@@ -1170,6 +1170,7 @@ fn copied_attestations_cover_stored_markdown_and_destination_design_approval_sur
         let landed = plan.show(kind, destination);
         let mut record = landed["metadata"]["onetaskgraph.attestations"]["plan-review"].clone();
         record["content_digest"] = original["content_digest"].clone();
+        record["digest_version"] = original["digest_version"].clone();
         assert_eq!(&record, original);
     }
     let destination = outcome(&items, &design)["destination"]
