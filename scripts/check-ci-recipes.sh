@@ -572,7 +572,19 @@ REAL_CARGO="$(command -v cargo)"
 rm -f "$ORDER/budget-environment"
 PATH="$scratch/bad-coverage-environment:$PATH" recipe ci-test-linux
 expect_status "test-linux refusing malformed coverage environment" 1
-[[ "$OUTPUT" == *"cargo llvm-cov"* && "$OUTPUT" == *"INVALID;echo executed"* && "$OUTPUT" == *"next:"* ]] \
+# Hold the refuser's own lines to it, never the recipe's whole output. On Linux the layout read
+# (coverage-unit.sh --cargo) applies show-env first and refuses before the reader runs; off Linux
+# it applies nothing and the reader refuses. Matching anywhere in the output once let the Linux
+# refusal pass for the reader's, which named no tool.
+if [ "$(uname -s)" = Linux ]; then
+  REFUSAL="$(grep -A1 '^coverage-unit.sh: ' <<<"$OUTPUT" || true)"
+  NEXT_ACTION="ACTION:"
+else
+  REFUSAL="$(grep '^coverage-budget-environment: ' <<<"$OUTPUT" || true)"
+  NEXT_ACTION="next:"
+fi
+[[ "$REFUSAL" == *"cargo llvm-cov show-env"* && "$REFUSAL" == *"INVALID;echo executed"* \
+  && "$REFUSAL" == *"$NEXT_ACTION"* ]] \
   || fail "a malformed environment was refused without naming its tool, input and next action: $OUTPUT"
 [ ! -f "$ORDER/budget-environment" ] \
   || fail "a budget reporter ran after its build environment was refused"

@@ -59,6 +59,7 @@ class CoverageEnvironmentTest(unittest.TestCase):
                     result = subprocess.run([PYTHON, str(READER), '--exports', str(exports), '--layout', str(layout)], capture_output=True, check=False)
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, b'')
+                    self.assertIn(b'cargo llvm-cov show-env', result.stderr)
                     self.assertIn(b'next:', result.stderr)
 
 

@@ -41,7 +41,8 @@ def main() -> int:
     try:
         values = assignments(args.exports.read_text(encoding='utf-8'), args.layout.read_text(encoding='utf-8'))
     except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f'coverage-budget-environment: {error}', file=sys.stderr)
+        print(f'coverage-budget-environment: refused the output of cargo llvm-cov show-env --sh ({args.exports}) '
+              f'and cargo metadata ({args.layout}): {error}', file=sys.stderr)
         print('coverage-budget-environment: next: restore the pinned coverage tools with just bootstrap, then rerun.', file=sys.stderr)
         return 1
     sys.stdout.buffer.write(b'\0'.join(value.encode() for value in values) + b'\0')
