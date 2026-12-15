@@ -26,6 +26,79 @@ use crate::onevcs::OnevcsHome;
 use onetaskgraph_core::attestation::approval_comment::ApprovalComment;
 
 const KIND: &str = "design-approval";
+
+#[test]
+fn linear_approval_quotes_stay_with_the_comment_through_missing_and_renamed_metadata() {
+    let store = Store::hosted();
+    store.seed();
+    let id = store.design_in("linear");
+    let native = id.split_once(':').unwrap().1;
+    let linear = store.linear.as_ref().unwrap();
+    let original = store.held("linear", &id);
+    let approved = request(&store.snapshot(&id, BAR), "ada", None);
+    store.record(&approved, BAR);
+    let first = linear.document_comments(native).remove(0);
+    assert_eq!(first["quotedText"], "onetaskgraph metadata");
+    store.rewrite("linear", &id, &[("myapp.size\":1", "myapp.size\":2")]);
+    store.holds(
+        &id,
+        "void",
+        json!("content-moved"),
+        "caller metadata still participates in the digest",
+    );
+    store.record(&request(&store.snapshot(&id, BAR), "ada", None), BAR);
+    assert_eq!(
+        linear.document_comments(native)[0]["quotedText"],
+        first["quotedText"]
+    );
+    for text in [
+        original.replace("onetaskgraph metadata", "Renamed metadata"),
+        "The design, as drafted.\n".to_owned(),
+    ] {
+        store.hold("linear", &id, &text);
+        let checked = store.check(&id, KIND, Some(BAR));
+        assert_eq!(checked["state"], "void", "discovery does not use the quote");
+        assert_eq!(checked["reason"], "content-moved");
+        let current = request(&store.snapshot(&id, BAR), "ada", None);
+        store.record(&current, BAR);
+        store.holds(
+            &id,
+            "valid",
+            Value::Null,
+            "reapproval uses the current digest",
+        );
+        let edited = linear.document_comments(native).remove(0);
+        assert_eq!(edited["id"], first["id"]);
+        assert_eq!(edited["quotedText"], first["quotedText"]);
+        assert_eq!(store.held("linear", &id), text);
+    }
+    let current = request(&store.snapshot(&id, BAR), "ada", None);
+    store.undo(&current);
+    let watched = store.watch_for_a_write("linear");
+    let (_, message) = store.refused(&record(BAR), Some(&current.to_string()));
+    assert!(message.contains("metadata section"), "{message}");
+    assert!(!watched.load(std::sync::atomic::Ordering::SeqCst));
+    assert!(linear.document_comments(native).is_empty());
+
+    let legacy = linear.add_document_comment_by(
+        native,
+        first["body"].as_str().unwrap(),
+        crate::fixtures::LINEAR_VIEWER,
+    );
+    assert_ne!(store.check(&id, KIND, Some(BAR))["state"], "absent");
+    store.record(&current, BAR);
+    store.holds(
+        &id,
+        "valid",
+        Value::Null,
+        "an unquoted legacy comment is edited",
+    );
+    let edited = linear.document_comments(native).remove(0);
+    assert_eq!(edited["id"], legacy);
+    assert!(edited["quotedText"].is_null());
+    store.undo(&current);
+    assert!(linear.document_comments(native).is_empty());
+}
 const BAR: &str = "bar-1";
 /// Another kind recorded beside the approval, which no approval verb may touch.
 const OTHER_KIND: &str = "plan-review";

@@ -215,6 +215,17 @@ pub(crate) fn tail(long_form: &str) -> Result<Option<Tail>, SourceError> {
     comment_tail(long_form)
 }
 
+/// The visible heading a new inline comment can quote, only in the current terminal slot.
+pub(crate) fn comment_quote(long_form: &str) -> Result<Option<&'static str>, SourceError> {
+    Ok(tail(long_form)?
+        .filter(|tail| tail.form.is_current())
+        .map(|_| {
+            BLOCK_OPEN
+                .strip_prefix("+++ ")
+                .expect("a collapsed heading")
+        }))
+}
+
 /// The block tail of `long_form`, by the three conditions the module states.
 fn block_tail(long_form: &str) -> Option<Tail> {
     // Nothing follows the final `+++` but the line breaks a backend may append, which are no
