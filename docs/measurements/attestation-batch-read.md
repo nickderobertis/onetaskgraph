@@ -95,3 +95,35 @@ Manager ruling a115 directs leaving that work outside this node and drafting a f
 the manager reports the last three main CI runs green. The follow-up includes every
 failing test id and the reproduction command. The focused acceptance checks above pass;
 this report does not claim the full Python suite passed on this host.
+
+## Publication repair verification, 2026-12-15
+
+The rejected lint run exposed two missing bookkeeping updates: the protocol guard's
+explicit inventory of methods the subprocess protocol does not carry, and the
+whole-session query-pricing measurement. Both are reconciled without changing a
+budget limit or weakening a guard. The added pricing probes account for the
+session's move from 241 requests / 336,057 nodes to 243 requests / 356,057 nodes.
+
+Commands rerun on the repaired tree:
+
+```text
+bash scripts/check-protocol-contract.sh
+(exit 0; no output)
+
+bash scripts/check-protocol-contract-enforced.sh
+(exit 0; no output)
+
+cargo test -p onetaskgraph-github-projects --test plugin a_whole_session_of_the_live_journey_costs_what_the_record_beside_it_says --offline -- --nocapture
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 378 filtered out
+
+cargo test -p onetaskgraph-github-projects-e2e --test e2e attestation --offline -- --nocapture
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 595 filtered out
+
+cargo test -p onetaskgraph-e2e --test e2e attestation --offline -- --nocapture
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 1233 filtered out
+
+cargo test -p onetaskgraph-core --all-features --test engine --test attestation_filter --test document_approval --offline
+test result: ok. 1 passed; 0 failed
+test result: ok. 9 passed; 0 failed
+test result: ok. 12 passed; 0 failed
+```
