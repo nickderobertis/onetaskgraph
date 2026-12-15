@@ -6118,7 +6118,14 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
         return json!({"closeIssue":{"issue":{"id":input["issueId"]}}});
     }
     if query.contains("updateIssue(input:$input)") {
-        let held = board.find(&input["id"]);
+        // An issue exists before its asynchronous board placement becomes visible. Updating
+        // its body is an issue mutation, so it does not wait for that placement.
+        let GitHubBoard { items, pending, .. } = &mut *board;
+        let held = items
+            .iter_mut()
+            .chain(pending.iter_mut())
+            .find(|item| item["id"] == input["id"])
+            .expect("updateIssue names an issue this fixture holds");
         if let Some(title) = input["title"].as_str() {
             held["title"] = json!(title);
         }

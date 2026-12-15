@@ -404,7 +404,7 @@ fn a_reviewed_task_uploads_its_assets_ahead_of_its_create_and_lands_its_review_v
         ]
         .concat(),
     );
-    assert_eq!(attested["record"]["digest_version"], 2, "{attested}");
+    assert_eq!(attested["record"]["digest_version"], 3, "{attested}");
 
     let before = plan.board.calls().len();
     let report = plan.copy("task", "T");
@@ -449,7 +449,7 @@ fn a_reviewed_task_uploads_its_assets_ahead_of_its_create_and_lands_its_review_v
         .concat(),
     );
     assert_eq!(checked["state"], "valid", "{checked}");
-    assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
+    assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
 }
 
 #[test]

@@ -1,5 +1,5 @@
 //! Report the offline subprocess journey's telemetry; onebudgetspec alone judges it.
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The test target restores this recorded request count on a cache hit.
@@ -7,12 +7,31 @@ pub fn telemetry(budget: &str) -> PathBuf {
     if let Some(path) = std::env::var_os("JANITOR_BUDGET_TELEMETRY") {
         return path.into();
     }
-    let executable = std::env::current_exe().expect("test executable path");
-    executable
+    telemetry_beside(
+        &std::env::current_exe().expect("test executable path"),
+        budget,
+    )
+}
+
+/// The plain build's telemetry for `executable`: an instrumented build (`llvm-cov-target`,
+/// where Linux's coverage and its budget reporters build) records and reads it in the plain
+/// build of the same profile, which `coverage` declares as its output and `test` writes.
+fn telemetry_beside(executable: &Path, budget: &str) -> PathBuf {
+    let mut profile = executable
         .parent()
         .expect("test executable directory")
         .parent()
         .expect("profile directory")
+        .to_path_buf();
+    if let (Some(name), Some(instrumented)) = (profile.file_name(), profile.parent())
+        && instrumented
+            .file_name()
+            .is_some_and(|leaf| leaf == "llvm-cov-target")
+        && let Some(target) = instrumented.parent()
+    {
+        profile = target.join(name);
+    }
+    profile
         .join("telemetry/onetaskgraph-live-janitor")
         .join(format!("{budget}.json"))
 }
@@ -55,6 +74,22 @@ fn report() {
     if let Err(error) = onebudgetspec_core::report(value as f64, detail) {
         refuse(&format!("cannot report telemetry: {error}"));
     }
+}
+
+#[test]
+fn an_instrumented_build_records_and_reads_the_plain_builds_telemetry() {
+    let plain = Path::new("/work/target/debug/telemetry/onetaskgraph-live-janitor/b.json");
+    assert_eq!(
+        telemetry_beside(Path::new("/work/target/debug/deps/journeys-1"), "b"),
+        plain
+    );
+    assert_eq!(
+        telemetry_beside(
+            Path::new("/work/target/llvm-cov-target/debug/deps/journeys-1"),
+            "b"
+        ),
+        plain
+    );
 }
 
 #[test]

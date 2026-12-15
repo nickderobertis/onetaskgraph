@@ -5,17 +5,17 @@
 //! `onetaskgraph.attestations` entry, through the same seam `metadata set` writes through, so
 //! a public write is screened exactly as that one is. A document's write takes the read rather
 //! than reading again. Checking one is the read alone. A task's or a project's own forward
-//! edges are read beside it, and each far end read once for the root of its chain of copies,
-//! which the digest names it by. Where a source is declared private, a far end in a source
-//! that is not, recording no root a copy out of a private source could have withheld, also
-//! costs a query of each source declared private for the item linking to it
-//! (`withheld_root`).
+//! edges are read beside it. Version 3 reads only destination-local endpoint identities,
+//! reusing the member listing for a project check.
+//! Versions 1 and 2 retain their frozen lineage and withheld-root lookup behavior.
 
+use crate::attestation::GraphIdentity;
 use onetaskgraph_plugin_api::{
     DependencyEdge, Document, ItemKind, MetadataKey, MetadataMatch, MetadataRecord, Repository,
     SourceName,
 };
 use serde_json::Value;
+use std::collections::{BTreeSet, HashMap};
 
 use super::copy::{Level, forward_edges};
 use super::delivery::source_failed;
@@ -24,9 +24,9 @@ use super::{Engine, EngineError, Filters, Paging, ProjectRequest, ProjectSelecto
 use crate::GlobalId;
 use crate::attestation::{
     Attestation, AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, Attested,
-    Authored, AuthoredEdge, CANONICAL_DIGEST, FarEnd, ProjectAttestationCheck,
-    TaskAttestationCheck, TaskCheckFilter, TaskContentDigest, canonical_content_digest, check,
-    content_digest, digest_at, now, record_of, records,
+    Authored, AuthoredEdge, FarEnd, ProjectAttestationCheck, TaskAttestationCheck, TaskCheckFilter,
+    TaskContentDigest, VISIBLE_GRAPH_DIGEST, canonical_content_digest, check, content_digest,
+    digest_at, now, record_of, records,
 };
 use crate::config::SourceVisibility;
 use crate::resolve::ResolvedSource;
@@ -52,6 +52,15 @@ pub struct AttestRequest {
     pub if_version: Option<String>,
 }
 
+/// Which released dependency identity a read needs.
+#[derive(Clone)]
+enum Identity {
+    Visible,
+    Legacy,
+    Recorded(AttestationKind),
+    RecordedMany(Vec<AttestationKind>),
+}
+
 /// What a task, a project or a document holds that the digest reads.
 pub(super) struct Held {
     title: String,
@@ -61,13 +70,19 @@ pub(super) struct Held {
     version: Option<String>,
 }
 
+pub(super) enum GraphEdges {
+    Resolved(Vec<AuthoredEdge>),
+    Ambiguous,
+}
+
 /// One item as the digest needs it: a task or a project with its own forward edges, or a
 /// document — which has none, and whose write takes this read rather than reading again.
 pub(super) enum Read {
     /// A task or a project.
     Work {
         held: Held,
-        edges: Vec<AuthoredEdge>,
+        edges: GraphEdges,
+        legacy_edges: Vec<AuthoredEdge>,
     },
     /// A document, as it was read.
     Document(Document),
@@ -90,27 +105,66 @@ impl Read {
 
     /// The version-1 digest, over the raw body: what `task digest` answers.
     pub(super) fn digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
-        content_digest(&self.authored(), excludes)
+        content_digest(&self.authored_at(crate::attestation::RAW_DIGEST), excludes)
     }
 
-    /// The version-2 digest, over the body's canonical form: what every record is written under.
+    /// Canonical Markdown under the frozen version-2 algorithm, used by document approval.
     pub(super) fn canonical_digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
-        canonical_content_digest(&self.authored(), excludes)
+        canonical_content_digest(
+            &self.authored_at(crate::attestation::CANONICAL_DIGEST),
+            excludes,
+        )
+    }
+
+    fn visible_digest(&self, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
+        if self.ambiguous() {
+            return None;
+        }
+        Some(crate::attestation::visible_content_digest_reusing(
+            &self.authored_at(VISIBLE_GRAPH_DIGEST),
+            excludes,
+            &mut None,
+        ))
     }
 
     /// The digest under `version`, or `None` for one this release does not implement.
     pub(super) fn digest_at(&self, version: u32, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
-        digest_at(version, &self.authored(), excludes)
+        if version == VISIBLE_GRAPH_DIGEST && self.ambiguous() {
+            return None;
+        }
+        digest_at(version, &self.authored_at(version), excludes)
     }
 
-    fn authored(&self) -> Authored<'_> {
+    fn ambiguous(&self) -> bool {
+        matches!(
+            self,
+            Self::Work {
+                edges: GraphEdges::Ambiguous,
+                ..
+            }
+        )
+    }
+
+    fn authored_at(&self, version: u32) -> Authored<'_> {
         match self {
-            Self::Work { held, edges } => Authored {
+            Self::Work {
+                held,
+                edges,
+                legacy_edges,
+                ..
+            } => Authored {
                 title: &held.title,
                 content: held.content.as_deref(),
                 repositories: &held.repositories,
                 metadata: &held.metadata,
-                depends_on: edges.clone(),
+                depends_on: if version == VISIBLE_GRAPH_DIGEST {
+                    match edges {
+                        GraphEdges::Resolved(edges) => edges.clone(),
+                        GraphEdges::Ambiguous => Vec::new(),
+                    }
+                } else {
+                    legacy_edges.clone()
+                },
             },
             Self::Document(document) => Authored {
                 title: &document.title,
@@ -142,7 +196,9 @@ impl Engine {
     ) -> Result<Attested, EngineError> {
         let id = &request.id;
         let source = self.metadata_writable(id, record)?;
-        let mut read = self.read_authored(source, record, id).await?;
+        let mut read = self
+            .read_authored(source, record, id, Identity::Visible)
+            .await?;
         if let Some(expected) = &request.if_version {
             let at = read.version().unwrap_or_default().to_owned();
             if source.source().order_versions(&at, expected) != Some(std::cmp::Ordering::Equal) {
@@ -164,7 +220,9 @@ impl Engine {
         // digest is taken over, leaving the record void the moment it lands: that is done
         // first, and the task read again as it then stands.
         if record == MetadataRecord::Task && self.sanitise_stored_task(source, id).await? {
-            read = self.read_authored(source, record, id).await?;
+            read = self
+                .read_authored(source, record, id, Identity::Visible)
+                .await?;
         }
         let mut excludes = request.excludes.clone();
         excludes.sort();
@@ -173,8 +231,25 @@ impl Engine {
             kind: request.kind.clone(),
             by: request.by.clone(),
             at: now(),
-            content_digest: read.canonical_digest(&excludes),
-            digest_version: CANONICAL_DIGEST,
+            content_digest: if record == MetadataRecord::Document {
+                Some(read.canonical_digest(&excludes))
+            } else {
+                read.visible_digest(&excludes)
+            }
+            .ok_or_else(|| {
+                source_failed(
+                    source,
+                    onetaskgraph_plugin_api::SourceError::Malformed {
+                        message: "multiple dependency endpoints carry one graph identity"
+                            .to_owned(),
+                    },
+                )
+            })?,
+            digest_version: if record == MetadataRecord::Document {
+                crate::attestation::CANONICAL_DIGEST
+            } else {
+                VISIBLE_GRAPH_DIGEST
+            },
             bar: request.bar.clone(),
             note: request.note.clone(),
             excludes,
@@ -226,10 +301,9 @@ impl Engine {
         })
     }
 
-    /// The digest of one task's authored content with the caller-owned metadata keys
-    /// `excludes` left out — exactly the `content_digest` [`attest`](Self::attest) records on
-    /// that task for the same content and the same exclusions. One read of the task and its
-    /// own forward edges, as a check is; nothing is written.
+    /// The frozen version-1 digest of one task's authored content, with caller-owned metadata
+    /// keys in `excludes` left out. Current attestations use version 3. Reads the task and its
+    /// own forward edges; nothing is written.
     ///
     /// # Errors
     ///
@@ -242,7 +316,9 @@ impl Engine {
         excludes: &[MetadataKey],
     ) -> Result<TaskContentDigest, EngineError> {
         let source = self.built(&id.source)?;
-        let read = self.read_authored(source, MetadataRecord::Task, id).await?;
+        let read = self
+            .read_authored(source, MetadataRecord::Task, id, Identity::Legacy)
+            .await?;
         let mut excludes = excludes.to_vec();
         excludes.sort();
         excludes.dedup();
@@ -280,7 +356,9 @@ impl Engine {
                 kind: source.kind().to_owned(),
             });
         }
-        let read = self.read_authored(source, record, id).await?;
+        let read = self
+            .read_authored(source, record, id, Identity::Recorded(kind.clone()))
+            .await?;
         // An approval a hosted document holds is a comment on it, never in its body, and
         // answers before any record its body holds.
         let commented =
@@ -340,6 +418,25 @@ impl Engine {
         let listed = self
             .project_member_tasks(project, "for an attestation check")
             .await?;
+        let mut identities = HashMap::new();
+        let needs_identities = listed.iter().any(|task| {
+            filter.keeps_status(task.item.status.category)
+                && record_of(&task.item.metadata, kind)
+                    .is_some_and(|record| record.digest_version == VISIBLE_GRAPH_DIGEST)
+        });
+        if needs_identities {
+            for task in &listed {
+                identities.insert(
+                    (ItemKind::Task, task.id.clone()),
+                    crate::attestation::graph_identity(&task.item.metadata).map_err(|message| {
+                        source_failed(
+                            source,
+                            onetaskgraph_plugin_api::SourceError::Malformed { message },
+                        )
+                    })?,
+                );
+            }
+        }
         let mut tasks = Vec::with_capacity(listed.len());
         for task in listed {
             if !filter.keeps_status(task.item.status.category) {
@@ -357,6 +454,8 @@ impl Engine {
                         metadata: task.item.metadata,
                         version: task.item.version,
                     },
+                    Identity::Recorded(kind.clone()),
+                    &mut identities,
                 )
                 .await?;
             let checked = check(
@@ -398,8 +497,76 @@ impl Engine {
         use onetaskgraph_plugin_api::{DocumentComment, PageRequest};
         let source = self.built(&project.source)?;
         let mut entries = Vec::new();
+        let item = source
+            .source()
+            .get_project(&project.native)
+            .await
+            .map_err(|error| source_failed(source, error))?
+            .ok_or_else(|| EngineError::NoSuchProject {
+                id: project.to_string(),
+            })?;
+        let listed = self
+            .project_member_tasks(project, "for a batched attestation check")
+            .await?;
+        let mut identities = HashMap::new();
+        let needs_identities = std::iter::once(&item.metadata)
+            .chain(
+                listed
+                    .iter()
+                    .filter(|task| tasks.keeps_status(task.item.status.category))
+                    .map(|task| &task.item.metadata),
+            )
+            .any(|metadata| {
+                requirements.iter().any(|requirement| {
+                    record_of(metadata, &requirement.kind)
+                        .is_some_and(|record| record.digest_version == VISIBLE_GRAPH_DIGEST)
+                })
+            });
+        if needs_identities {
+            for task in &listed {
+                identities.insert(
+                    (ItemKind::Task, task.id.clone()),
+                    crate::attestation::graph_identity(&task.item.metadata).map_err(|message| {
+                        source_failed(
+                            source,
+                            onetaskgraph_plugin_api::SourceError::Malformed { message },
+                        )
+                    })?,
+                );
+            }
+        }
+        let identity = Identity::RecordedMany(
+            requirements
+                .iter()
+                .map(|requirement| requirement.kind.clone())
+                .collect(),
+        );
+        if needs_identities {
+            identities.insert(
+                (ItemKind::Project, project.clone()),
+                crate::attestation::graph_identity(&item.metadata).map_err(|message| {
+                    source_failed(
+                        source,
+                        onetaskgraph_plugin_api::SourceError::Malformed { message },
+                    )
+                })?,
+            );
+        }
         let read = self
-            .read_authored(source, MetadataRecord::Project, project)
+            .authored_from(
+                source,
+                project,
+                ItemKind::Project,
+                Held {
+                    title: item.title,
+                    content: item.content,
+                    repositories: item.repositories,
+                    metadata: item.metadata,
+                    version: item.version,
+                },
+                identity.clone(),
+                &mut identities,
+            )
             .await?;
         for requirement in requirements {
             entries.push(ProjectRecordCheck::new(
@@ -413,10 +580,7 @@ impl Engine {
                 ),
             ));
         }
-        for task in self
-            .project_member_tasks(project, "for a batched attestation check")
-            .await?
-        {
+        for task in listed {
             if !tasks.keeps_status(task.item.status.category) {
                 continue;
             }
@@ -432,6 +596,8 @@ impl Engine {
                         metadata: task.item.metadata,
                         version: task.item.version,
                     },
+                    identity.clone(),
+                    &mut identities,
                 )
                 .await?;
             for requirement in requirements {
@@ -552,6 +718,7 @@ impl Engine {
         source: &ResolvedSource,
         record: MetadataRecord,
         id: &GlobalId,
+        identity: Identity,
     ) -> Result<Read, EngineError> {
         let missing = || match record {
             MetadataRecord::Task => EngineError::NoSuchTask { id: id.to_string() },
@@ -605,7 +772,8 @@ impl Engine {
                 return Ok(Read::Document(document));
             }
         };
-        self.authored_from(source, id, kind, authoring).await
+        self.authored_from(source, id, kind, authoring, identity, &mut HashMap::new())
+            .await
     }
 
     /// `authoring`, with its forward edges read and each far end named.
@@ -615,19 +783,119 @@ impl Engine {
         id: &GlobalId,
         kind: ItemKind,
         authoring: Held,
+        identity: Identity,
+        identities: &mut HashMap<(ItemKind, GlobalId), Option<GraphIdentity>>,
     ) -> Result<Read, EngineError> {
         let level = match kind {
             ItemKind::Task => Level::Task,
             ItemKind::Project => Level::Project,
         };
+        let versions = match &identity {
+            Identity::Visible => vec![VISIBLE_GRAPH_DIGEST],
+            Identity::Legacy => vec![crate::attestation::RAW_DIGEST],
+            Identity::Recorded(kind) => {
+                vec![record_of(&authoring.metadata, kind).map_or(0, |record| record.digest_version)]
+            }
+            Identity::RecordedMany(kinds) => kinds
+                .iter()
+                .filter_map(|kind| {
+                    record_of(&authoring.metadata, kind).map(|record| record.digest_version)
+                })
+                .collect(),
+        };
+        let legacy = versions.iter().any(|version| {
+            matches!(
+                *version,
+                crate::attestation::RAW_DIGEST | crate::attestation::CANONICAL_DIGEST
+            )
+        });
+        let visible = versions.contains(&VISIBLE_GRAPH_DIGEST);
         let mut edges = Vec::new();
+        let mut legacy_edges = Vec::new();
         for edge in forward_edges(source, &id.native, level).await? {
-            edges.push(self.edge_entry(source.name(), &edge).await?);
+            if visible {
+                edges.push(self.graph_edge(source.name(), &edge, identities).await?);
+            }
+            if legacy {
+                legacy_edges.push(self.edge_entry(source.name(), &edge).await?);
+            }
         }
+        let mut seen = BTreeSet::new();
+        let duplicates: BTreeSet<_> = identities
+            .values()
+            .flatten()
+            .copied()
+            .filter(|identity| !seen.insert(*identity))
+            .collect();
+        let ambiguous = duplicates.iter().any(|identity| {
+            edges
+                .iter()
+                .any(|edge| crate::attestation::names_identity(edge, *identity))
+        });
         Ok(Read::Work {
             held: authoring,
-            edges,
+            edges: if ambiguous {
+                GraphEdges::Ambiguous
+            } else {
+                GraphEdges::Resolved(edges)
+            },
+            legacy_edges,
         })
+    }
+
+    /// Version 3 reads only the endpoint itself, reusing members already listed by a project check.
+    pub(super) async fn graph_edge(
+        &self,
+        near: &SourceName,
+        edge: &DependencyEdge,
+        identities: &mut HashMap<(ItemKind, GlobalId), Option<GraphIdentity>>,
+    ) -> Result<AuthoredEdge, EngineError> {
+        if edge.to.designator().is_some() {
+            return Ok(crate::attestation::visible_edge(near, edge));
+        }
+        let spelled = if edge.to.is_native() {
+            format!("{near}:{}", edge.to.id())
+        } else {
+            edge.to.id().to_owned()
+        };
+        let Ok(id) = spelled.parse::<GlobalId>() else {
+            return Ok(crate::attestation::visible_edge(near, edge));
+        };
+        let key = (edge.to.kind, id.clone());
+        let identity = if let Some(identity) = identities.get(&key) {
+            *identity
+        } else {
+            let metadata = match self.built(&id.source) {
+                Ok(source) => match edge.to.kind {
+                    ItemKind::Task => source
+                        .source()
+                        .get_task(&id.native)
+                        .await
+                        .map_err(|error| source_failed(source, error))?
+                        .map(|item| item.metadata),
+                    ItemKind::Project => source
+                        .source()
+                        .get_project(&id.native)
+                        .await
+                        .map_err(|error| source_failed(source, error))?
+                        .map(|item| item.metadata),
+                },
+                Err(EngineError::UnknownSource { .. }) => None,
+                Err(error) => return Err(error),
+            };
+            let identity = metadata
+                .as_ref()
+                .map(crate::attestation::graph_identity)
+                .transpose()
+                .map_err(|message| EngineError::SourceFailed {
+                    name: id.source.to_string(),
+                    error: onetaskgraph_plugin_api::SourceError::Malformed { message },
+                })?
+                .flatten();
+            identities.insert(key, identity);
+            identity
+        };
+        Ok(crate::attestation::identified_edge(near, edge, identity))
     }
 
     /// One edge as the digest names it: its kind, its far end's kind, and its far end by its

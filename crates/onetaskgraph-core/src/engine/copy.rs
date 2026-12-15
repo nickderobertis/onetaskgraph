@@ -2112,6 +2112,7 @@ struct CopyAttestation {
     repositories: Vec<Repository>,
     metadata: BTreeMap<String, Value>,
     edges: Vec<crate::attestation::AuthoredEdge>,
+    landing_edges: Option<Vec<crate::attestation::AuthoredEdge>>,
     origin: AttestationOrigin,
     state: AttestationValidity,
 }
@@ -2130,7 +2131,7 @@ impl CopyAttestation {
                 depends_on: self.edges.clone(),
             },
             &self.record.excludes,
-            &mut (self.record.digest_version == crate::attestation::CANONICAL_DIGEST)
+            &mut (self.record.digest_version >= crate::attestation::CANONICAL_DIGEST)
                 .then(|| self.canonical().clone()),
         )
     }
@@ -2180,7 +2181,7 @@ fn here<'a>(
 
 /// Write `attestations` onto `item` as it is about to land.
 ///
-/// A record valid on its source is written as a version-2 record over `item`'s content, keeping
+/// A record valid on its source is written as a version-3 record over `item`'s content, keeping
 /// every other member, wherever that content says what the source's did — canonically equal, each
 /// bare address the destination stored under a label of its own read as that address, or
 /// equivalent under the copy's titles-aware comparison — and
@@ -2197,7 +2198,7 @@ fn transfer_attestations(
     // The landing body's canonical form, parsed at most once however many records ask for it.
     let mut canonical = None;
     for attestation in attestations {
-        if attestation.record.digest_version == crate::attestation::CANONICAL_DIGEST {
+        if attestation.record.digest_version >= crate::attestation::CANONICAL_DIGEST {
             attestation.lend_canonical(content, &mut canonical);
         }
         // What the record would read as, left as it came, on what lands.
@@ -2228,6 +2229,13 @@ fn transfer_attestations(
             }
             continue;
         }
+        if attestation.origin == AttestationOrigin::Destination && clears {
+            entries.insert(
+                attestation.record.kind.to_string(),
+                attestation.value.clone(),
+            );
+            continue;
+        }
         let source_content = attestation.content.as_deref();
         let says_the_same = match (source_content, content) {
             // A body landing byte for byte as its source held it — the copy's own composed body,
@@ -2249,7 +2257,8 @@ fn transfer_attestations(
             carried(&mut entries);
             continue;
         }
-        // Every authored member but the body is the source's.
+        // The copy remaps a valid source graph; every other authored member except the body
+        // must still match. A retained destination review must match its own edges too.
         if crate::attestation::content_digest(
             &here(item, source_content, edges),
             &attestation.record.excludes,
@@ -2259,7 +2268,11 @@ fn transfer_attestations(
                 content: source_content,
                 repositories: &attestation.repositories,
                 metadata: &attestation.metadata,
-                depends_on: attestation.edges.clone(),
+                depends_on: if attestation.origin == AttestationOrigin::Source {
+                    edges.to_vec()
+                } else {
+                    attestation.edges.clone()
+                },
             },
             &attestation.record.excludes,
         ) {
@@ -2267,14 +2280,14 @@ fn transfer_attestations(
             continue;
         }
         attestation.lend_canonical(content, &mut canonical);
-        let rekeyed = crate::attestation::canonical_content_digest_reusing(
+        let rekeyed = crate::attestation::visible_content_digest_reusing(
             &here(item, content, edges),
             &attestation.record.excludes,
             &mut canonical,
         );
         let mut value = attestation.value.clone();
         value["content_digest"] = Value::String(rekeyed.as_str().to_owned());
-        value["digest_version"] = Value::from(crate::attestation::CANONICAL_DIGEST);
+        value["digest_version"] = Value::from(crate::attestation::VISIBLE_GRAPH_DIGEST);
         entries.insert(attestation.record.kind.to_string(), value);
     }
     let metadata = metadata_of(item);
@@ -2292,7 +2305,13 @@ fn transfer_attestations(
 /// the destination's records, its section links finished, its assets at the URLs they are served
 /// at — is what such a review is re-keyed over, so a write that lands it as composed owes no
 /// follow-up for it. Every other record is carried as [`transfer_attestations`] carries it.
-fn settle_reviews(landing: &mut Item, attestations: &[CopyAttestation], content: &str) {
+fn settle_reviews(
+    landing: &mut Item,
+    attestations: &[CopyAttestation],
+    content: &str,
+    edges: &[DependencyEdge],
+    near: &SourceName,
+) {
     if !attestations.iter().any(|attestation| {
         attestation.origin == AttestationOrigin::Source
             && attestation.state == AttestationValidity::Valid
@@ -2301,9 +2320,13 @@ fn settle_reviews(landing: &mut Item, attestations: &[CopyAttestation], content:
     }
     let authored = attestations
         .iter()
-        .find(|attestation| attestation.origin == AttestationOrigin::Source)
-        .map(|attestation| attestation.edges.clone())
-        .unwrap_or_default();
+        .find_map(|record| record.landing_edges.clone())
+        .unwrap_or_else(|| {
+            edges
+                .iter()
+                .map(|edge| crate::attestation::visible_edge(near, edge))
+                .collect()
+        });
     let settled: Vec<CopyAttestation> = attestations
         .iter()
         .cloned()
@@ -2321,6 +2344,8 @@ fn settle_reviews(landing: &mut Item, attestations: &[CopyAttestation], content:
 
 /// One item, read and resolved, on its way into the destination.
 struct Planned {
+    graph_identity: Option<crate::attestation::GraphIdentity>,
+    review_edges: Option<Vec<crate::attestation::AuthoredEdge>>,
     attestations: Vec<CopyAttestation>,
     /// The caller's status policy, applied at comparison and write.
     status_policy: StatusPolicy,
@@ -4174,6 +4199,14 @@ impl Engine {
                 unrecorded_far_end(item, unrecorded)?;
             }
         }
+        review_identities(
+            plans
+                .iter_mut()
+                .flat_map(|(project, tasks, _, _, documents)| {
+                    std::iter::once(project).chain(tasks).chain(documents)
+                })
+                .collect(),
+        );
         for (project, tasks, _, _, documents) in &mut plans {
             for item in std::iter::once(project)
                 .chain(tasks.iter_mut())
@@ -5986,6 +6019,7 @@ impl Engine {
         running: &mut Running,
         journal: &mut Journal,
     ) -> Result<Vec<CopyOutcome>, EngineError> {
+        review_identities(planned.iter_mut().collect());
         // Only a document's own content names other records, and only once every document
         // of this call has been read: the destination is walked once for all of them, and
         // the content the rest of this call lands is the rewritten one — which is what
@@ -6222,6 +6256,7 @@ impl Engine {
                 }
             }
         }
+        self.prepare_review_graph(&mut planned, running).await?;
         intent::stop_at("after-intent");
 
         if project.is_none() {
@@ -6501,6 +6536,92 @@ impl Engine {
         }
     }
 
+    /// Choose the whole destination graph before any create, using only destination-local
+    /// random identities for new endpoints and the identities already read for existing ones.
+    async fn prepare_review_graph(
+        &self,
+        planned: &mut [Planned],
+        running: &Running,
+    ) -> Result<(), EngineError> {
+        for item in planned.iter_mut() {
+            if item.graph_identity.is_some()
+                && matches!(item.target, Target::Create)
+                && let Some(identity) = item
+                    .intent
+                    .as_ref()
+                    .and_then(|intent| intent.graph_identity)
+            {
+                item.graph_identity = Some(identity);
+            }
+        }
+        let names: HashMap<_, _> = planned
+            .iter()
+            .filter(|item| !item.skipped || matches!(item.target, Target::Update { .. }))
+            .filter_map(|item| {
+                let kind = match item.item.level() {
+                    Level::Task => ItemKind::Task,
+                    Level::Project => ItemKind::Project,
+                    Level::Document => return None,
+                };
+                Some((
+                    (item.to.clone(), kind, item.source.clone()),
+                    item.graph_identity,
+                ))
+            })
+            .collect();
+        let mut known = HashMap::new();
+        for item in planned.iter() {
+            if let Target::Update { id, .. } = &item.target {
+                let kind = match item.item.level() {
+                    Level::Task => ItemKind::Task,
+                    Level::Project => ItemKind::Project,
+                    Level::Document => continue,
+                };
+                known.insert(
+                    (kind, GlobalId::new(item.to.clone(), id.clone())),
+                    item.graph_identity,
+                );
+            }
+        }
+        for item in planned.iter_mut() {
+            if item.attestations.is_empty() {
+                continue;
+            }
+            let shown = self.shown_edges(
+                &item.to,
+                &item.source,
+                mapped_edges(
+                    &item.edges,
+                    &item.source.source,
+                    &item.to,
+                    &running.resolvable,
+                    &running.counterparts,
+                ),
+                &running.private,
+            );
+            let mut edges = Vec::new();
+            for (edge, mapped) in item.edges.iter().zip(shown) {
+                let planned_identity = far_end(&edge.to, &item.source.source)
+                    .and_then(|far| names.get(&(item.to.clone(), edge.to.kind, far)).copied())
+                    .flatten();
+                if let Some(identity) = planned_identity {
+                    edges.push(crate::attestation::identified_edge(
+                        &item.to,
+                        edge,
+                        Some(identity),
+                    ));
+                } else if let Some(mapped) = mapped {
+                    edges.push(self.graph_edge(&item.to, &mapped, &mut known).await?);
+                }
+            }
+            for attestation in &mut item.attestations {
+                attestation.landing_edges = Some(edges.clone());
+            }
+            item.review_edges = Some(edges);
+        }
+        Ok(())
+    }
+
     /// Create, together, the tasks of `planned` that land as new items at a destination creating
     /// several in one request — its [`create_batch_limit`](onetaskgraph_plugin_api::TaskSource::create_batch_limit)
     /// over one — answering each one's index in `planned` with the id it was created under.
@@ -6581,6 +6702,7 @@ impl Engine {
                             &recorded(item, None),
                             &delivers,
                             None,
+                            &edges,
                         ),
                     );
                     if destination.source().records_created_together() {
@@ -6779,6 +6901,7 @@ impl Engine {
             &recorded(item, None),
             &delivers,
             None,
+            &edges,
         ) else {
             return Ok(None);
         };
@@ -7323,6 +7446,7 @@ impl Engine {
                 &recorded(item, held),
                 &delivers,
                 held,
+                &edges,
             ),
         );
         // A create carries the key of the intent the copy records before it, as
@@ -8213,7 +8337,15 @@ impl Engine {
         // screens every other value it writes.
         let mut item = item;
         writes.apply(metadata_of(&mut item));
+        let graph_identity = match (&target, held.as_ref()) {
+            (Target::Create, _) => None,
+            (_, Some(held)) => crate::attestation::graph_identity(described(&held.item).1)
+                .map_err(|message| refused(destination, SourceError::Malformed { message }))?,
+            _ => None,
+        };
         Ok(Planned {
+            graph_identity,
+            review_edges: None,
             attestations,
             status_policy: request.status_policy,
             writes,
@@ -8973,6 +9105,7 @@ impl Engine {
                 &recorded(item, prior.as_ref()),
                 delivers,
                 prior.as_ref(),
+                &edges,
             ),
         ));
         // The token `outgoing` carries is the source's; the destination's is not known yet.
@@ -10701,6 +10834,7 @@ impl Engine {
                 &origin,
                 delivers,
                 prior.as_ref(),
+                edges,
             ),
         );
         // Its content's links, rendered once more against everything this copy has landed
@@ -10721,7 +10855,13 @@ impl Engine {
                 if finished != content {
                     stored::restamp(metadata_of(&mut landing), &[&content], &finished);
                     set_content(&mut landing, finished.clone());
-                    settle_reviews(&mut landing, &item.attestations, &finished);
+                    settle_reviews(
+                        &mut landing,
+                        &item.attestations,
+                        &finished,
+                        edges,
+                        destination.name(),
+                    );
                 }
                 pending = still;
             }
@@ -11240,7 +11380,13 @@ impl Engine {
             let mut item = held.item;
             stored::restamp(metadata_of(&mut item), &[&sent], &finished);
             set_content(&mut item, finished.clone());
-            settle_reviews(&mut item, &held.attestations, &finished);
+            settle_reviews(
+                &mut item,
+                &held.attestations,
+                &finished,
+                &held.edges,
+                &held.at,
+            );
             journal.follow_ups.push(FollowUp {
                 at: held.at,
                 id: held.id,
@@ -11332,7 +11478,13 @@ impl Engine {
         // The copy's own rewrite of the body's asset references, onto bytes the destination
         // serves as uploaded, is what a review valid at the source is re-keyed over.
         set_content(landing, served.clone());
-        settle_reviews(landing, &item.attestations, &served);
+        settle_reviews(
+            landing,
+            &item.attestations,
+            &served,
+            edges,
+            destination.name(),
+        );
         Ok(Some(uploads))
     }
 
@@ -11352,9 +11504,40 @@ impl Engine {
         if records.is_empty() {
             return Ok(Vec::new());
         }
+        let mut visible_edges = Vec::new();
+        if records.values().any(|value| {
+            serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
+                |record| record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST,
+            )
+        }) {
+            let mut known = HashMap::new();
+            for edge in edges {
+                visible_edges.push(self.graph_edge(source, edge, &mut known).await?);
+            }
+            let mut seen = std::collections::HashSet::new();
+            if known
+                .values()
+                .flatten()
+                .any(|identity| !seen.insert(*identity))
+            {
+                return Err(EngineError::SourceFailed {
+                    name: source.to_string(),
+                    error: SourceError::Malformed {
+                        message: "multiple dependency endpoints carry one graph identity"
+                            .to_owned(),
+                    },
+                });
+            }
+        }
         let mut authored_edges = Vec::new();
-        for edge in edges {
-            authored_edges.push(self.edge_entry(source, edge).await?);
+        if records.values().any(|value| {
+            serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
+                |record| record.digest_version < crate::attestation::VISIBLE_GRAPH_DIGEST,
+            )
+        }) {
+            for edge in edges {
+                authored_edges.push(self.edge_entry(source, edge).await?);
+            }
         }
         let mut attestations = Vec::new();
         for (kind, value) in records {
@@ -11366,6 +11549,12 @@ impl Engine {
             if record.kind.as_str() != kind {
                 continue;
             }
+            let record_edges = if record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST
+            {
+                visible_edges.clone()
+            } else {
+                authored_edges.clone()
+            };
             let mut attestation = CopyAttestation {
                 record,
                 value,
@@ -11374,7 +11563,8 @@ impl Engine {
                 canonical: std::sync::OnceLock::new(),
                 repositories: repositories_of(item).to_vec(),
                 metadata: described(item).1.clone(),
-                edges: authored_edges.clone(),
+                edges: record_edges,
+                landing_edges: None,
                 origin,
                 state: AttestationValidity::Valid,
             };
@@ -11401,10 +11591,17 @@ impl Engine {
         while let Some(mut follow) = owed.pop_front() {
             let destination = self.writable(&follow.at)?;
             if !follow.attestations.is_empty() {
-                let mut edges = Vec::new();
-                for edge in &follow.edges {
-                    edges.push(self.edge_entry(&follow.at, edge).await?);
-                }
+                let edges = follow
+                    .attestations
+                    .iter()
+                    .find_map(|record| record.landing_edges.clone())
+                    .unwrap_or_else(|| {
+                        follow
+                            .edges
+                            .iter()
+                            .map(|edge| crate::attestation::visible_edge(&follow.at, edge))
+                            .collect()
+                    });
                 let titles = journal.titles.get(&follow.at).cloned().unwrap_or_default();
                 transfer_attestations(&mut follow.item, &edges, &follow.attestations, &titles);
             }
@@ -11683,6 +11880,7 @@ fn changes(
             &recorded(item, Some(held)),
             delivers,
             Some(held),
+            edges,
         ),
     );
     if (!item.assets.is_empty() || held.assets.is_some())
@@ -12564,6 +12762,7 @@ fn outgoing(
     origin: &Origin,
     delivers: &[TaskRef],
     held: Option<&Prior>,
+    destination_edges: &[DependencyEdge],
 ) -> Item {
     let own = held.map(|held| described(&held.item).1);
     let carried = |metadata: &BTreeMap<String, Value>| carried(metadata, origin, own);
@@ -12649,12 +12848,12 @@ fn outgoing(
             ..(**document).clone()
         })),
     };
-    let edges = item
-        .attestations
-        .iter()
-        .find(|attestation| attestation.origin == AttestationOrigin::Source)
-        .map(|attestation| attestation.edges.clone())
-        .unwrap_or_default();
+    let edges = item.review_edges.clone().unwrap_or_else(|| {
+        destination_edges
+            .iter()
+            .map(|edge| crate::attestation::visible_edge(&item.to, edge))
+            .collect()
+    });
     metadata_of(&mut outgoing).remove(MetadataKey::ATTESTATIONS_KEY);
     if let Some(value) = described(&item.item).1.get(MetadataKey::ATTESTATIONS_KEY) {
         metadata_of(&mut outgoing).insert(MetadataKey::ATTESTATIONS_KEY.to_owned(), value.clone());
@@ -12680,8 +12879,43 @@ fn outgoing(
     outgoing
 }
 
+/// Only endpoints named by a valid review need a prebound identity. Ordinary copies keep
+/// their existing metadata and unchanged-copy behavior.
+fn review_identities(mut planned: Vec<&mut Planned>) {
+    let needed: std::collections::HashSet<_> = planned
+        .iter()
+        .filter(|item| {
+            item.attestations
+                .iter()
+                .any(|review| review.state == AttestationValidity::Valid)
+        })
+        .flat_map(|item| {
+            item.edges.iter().filter_map(|edge| {
+                far_end(&edge.to, &item.source.source).map(|far| (item.to.clone(), far))
+            })
+        })
+        .collect();
+    for item in &mut planned {
+        if matches!(item.target, Target::Create)
+            && needed.contains(&(item.to.clone(), item.source.clone()))
+            && item.graph_identity.is_none()
+        {
+            item.graph_identity = Some(crate::attestation::GraphIdentity::fresh());
+        }
+    }
+}
+
 /// A create carries its key, written with the create itself.
 fn created_with(metadata: &mut BTreeMap<String, Value>, item: &Planned, held: Option<&Prior>) {
+    if matches!(item.target, Target::Create)
+        && held.is_none()
+        && let Some(identity) = item.graph_identity
+    {
+        metadata.insert(
+            crate::attestation::GRAPH_IDENTITY_KEY.to_owned(),
+            serde_json::json!(identity),
+        );
+    }
     if let (Some(intent), None, Target::Create) = (&item.intent, held, &item.target) {
         metadata.insert(
             MetadataKey::CREATE_KEY.to_owned(),
@@ -12738,6 +12972,7 @@ fn exposure_of(item: &Planned, withheld: impl Fn(&GlobalId) -> bool) -> Exposure
         &recorded(item, item.held.as_ref()),
         &delivers,
         item.held.as_ref(),
+        &item.edges,
     );
     match &preview {
         Item::Task(task) => Exposure::of_task(task),
@@ -12921,7 +13156,8 @@ const SETTLED_BY_THE_COPY: [&str; 7] = [
 
 /// The reserved keys a copy keeps as the destination item holds them, never as its source does —
 /// together with [`record::KEYS`].
-const DESTINATIONS_OWN: [&str; 10] = [
+const DESTINATIONS_OWN: [&str; 11] = [
+    crate::attestation::GRAPH_IDENTITY_KEY,
     MetadataKey::CREATE_KEY,
     MetadataKey::COPIES_KEY,
     MetadataKey::COPY_LOCATIONS_KEY,
@@ -13665,6 +13901,7 @@ fn stale_record(
             &recorded(item, Some(held)),
             delivers,
             Some(held),
+            edges,
         ),
     );
     let (Item::Task(_), Item::Task(held_task)) = (&landing, &held.item) else {

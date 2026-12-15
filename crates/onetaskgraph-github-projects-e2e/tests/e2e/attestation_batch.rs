@@ -680,3 +680,79 @@ fn attestation_batch_falls_back_to_per_document_reads_with_identical_answers() {
         );
     }
 }
+
+#[test]
+fn visible_endpoints_use_the_whole_listing_even_when_output_is_filtered() {
+    let plan = workload(3, 3, false);
+    plan.github.block("BT-0", &["BT-1".into()]);
+    let identity = json!("67f87e92-e814-4502-b8c7-f0b5fc81acf9");
+    plan.github
+        .set_metadata("BT-1", "onetaskgraph.graph_identity", identity.clone());
+    record(&plan);
+    let arguments = [
+        "project",
+        "attestation",
+        "check-all",
+        "board:BP-100",
+        "--require",
+        "review-0=bar-0",
+        "--require",
+        "review-1=bar-1",
+        "--status",
+        "todo",
+        "--json",
+    ];
+    let (output, calls) = plan.measured_output(&arguments);
+    assert_eq!(output.status.code(), Some(3));
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        answer["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|entry| entry["id"] == "board:BT-0")
+            .all(|entry| entry["state"] == "valid"),
+        "{answer}"
+    );
+    for call in calls {
+        let request: Value = serde_json::from_slice(&call.bytes).unwrap();
+        let query = request["query"].as_str().unwrap();
+        if query == graphql::ISSUE
+            || graphql::without_reported_cost(query).as_deref() == Some(graphql::ISSUE)
+        {
+            assert_eq!(
+                request["variables"]["id"], "BP-100",
+                "no separate endpoint read: {request}"
+            );
+        }
+    }
+    success(&plan.run(&["task", "status", "set", "board:BT-2", "done", "--json"]));
+    plan.github
+        .set_metadata("BT-2", "onetaskgraph.graph_identity", identity);
+    let (output, calls) = plan.measured_output(&arguments);
+    assert_eq!(output.status.code(), Some(3));
+    let answer: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let entries = answer["entries"].as_array().unwrap();
+    assert!(!entries.iter().any(|entry| entry["id"] == "board:BT-2"));
+    let named: Vec<_> = entries
+        .iter()
+        .filter(|entry| entry["id"] == "board:BT-0")
+        .collect();
+    assert_eq!(named.len(), 2);
+    assert!(
+        named.iter().all(|entry| entry["state"] == "void"),
+        "{answer}"
+    );
+    for call in calls {
+        let request: Value = serde_json::from_slice(&call.bytes).unwrap();
+        let query = request["query"].as_str().unwrap();
+        if query == graphql::ISSUE
+            || graphql::without_reported_cost(query).as_deref() == Some(graphql::ISSUE)
+        {
+            assert_eq!(
+                request["variables"]["id"], "BP-100",
+                "no separate endpoint read: {request}"
+            );
+        }
+    }
+}

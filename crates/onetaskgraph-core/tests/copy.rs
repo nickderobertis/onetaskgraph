@@ -5755,11 +5755,9 @@ async fn a_dependents_attestation_holds_on_every_copy_its_far_end_is_withheld_fr
 }
 
 #[tokio::test]
-async fn a_copy_more_than_one_private_item_links_to_is_named_by_its_own_id() {
-    // `into:Y` depends on `into:X`, which records no root. Over a private `vault` holding no
-    // task linking to `into:X`, the record a Rust caller writes on Y names X by its own id; one
-    // linking task names it by that task instead, and a page of them — more than fit on one —
-    // is no confident answer, so the record is the one nothing linking gives.
+async fn a_board_review_names_its_endpoint_independently_of_private_links() {
+    // Private correspondence, even a unique match or more matches than one page holds,
+    // must not influence a review recorded directly on the public board.
     use onetaskgraph_core::AttestRequest;
     use onetaskgraph_core::attestation::{AttestationKind, AttestationLabel};
     use onetaskgraph_plugin_api::MetadataRecord;
@@ -5807,10 +5805,10 @@ async fn a_copy_more_than_one_private_item_links_to_is_named_by_its_own_id() {
             .content_digest
     };
     let unlinked = digest(0).await;
-    assert_ne!(
+    assert_eq!(
         digest(1).await,
         unlinked,
-        "one link names X by the item linking to it"
+        "one private link cannot change the board's identity"
     );
     assert_eq!(
         digest(2).await,

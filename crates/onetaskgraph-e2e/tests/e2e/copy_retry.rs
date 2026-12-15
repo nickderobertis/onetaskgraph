@@ -21,6 +21,80 @@ use crate::fixtures::{
 
 const NOTE: &str = "notes:A";
 
+#[test]
+fn a_reviewed_graph_reuses_its_destination_identities_after_an_interrupted_create() {
+    for point in ["after-intent", "before-link"] {
+        let stores = Stores::new();
+        std::fs::write(
+            stores.notes.join("tasks/B.md"),
+            "---\ntitle: Task B\nstatus: todo\ndepends_on: [A]\n---\nDo B after A.\n",
+        )
+        .unwrap();
+        for id in [NOTE, "notes:B"] {
+            stores.json(&[
+                "task",
+                "attest",
+                id,
+                "--kind",
+                "plan-review",
+                "--by",
+                "ada",
+                "--bar",
+                "bar-1",
+            ]);
+        }
+        let arguments = ["task", "copy", NOTE, "notes:B", "--to", "board"];
+        let stopped = stores.run(&arguments, Some(point));
+        assert_eq!(stopped.status.code(), Some(86), "{}", stderr(&stopped));
+        let identities: Vec<Value> = [NOTE, "notes:B"].iter().map(|id| {
+            let shown = stores.json(&["task", "show", id]);
+            let identity = shown["items"][0]["item"]["metadata"]["onetaskgraph.creating"]["board"]["graph_identity"].clone();
+            assert!(identity.is_string(), "{point}: {shown}");
+            identity
+        }).collect();
+        assert_ne!(identities[0], identities[1]);
+        // Only A is named as a dependency endpoint; B's recovery claim must not add a
+        // destination identity that no review needs.
+        let report = stores.json(&arguments);
+        for (source, identity, title) in [
+            (NOTE, &identities[0], "Task A"),
+            ("notes:B", &Value::Null, "Task B"),
+        ] {
+            let outcome = report["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["source"] == source)
+                .unwrap();
+            let id = outcome["destination"].as_str().unwrap();
+            let shown = stores.json(&["task", "show", id]);
+            assert_eq!(
+                &shown["items"][0]["item"]["metadata"]["onetaskgraph.graph_identity"],
+                identity
+            );
+            assert_eq!(
+                stores.board.items_titled(title).len(),
+                1,
+                "{point}: retry duplicated {source}"
+            );
+            let checked = stores.json(&[
+                "task",
+                "attestation",
+                "check",
+                id,
+                "--kind",
+                "plan-review",
+                "--bar",
+                "bar-1",
+            ]);
+            assert_eq!(checked["state"], "valid", "{point}: {checked}");
+        }
+        stores.json(&arguments);
+        assert_eq!(stores.board.items_titled("Task A").len(), 1);
+        assert_eq!(stores.board.items_titled("Task B").len(), 1);
+    }
+}
+
 struct Stores {
     sandbox: Sandbox,
     board: GitHubBoardFields,

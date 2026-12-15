@@ -101,7 +101,7 @@ class Attestation(BaseModel):
     digest_version: Annotated[
         int,
         Field(
-            description="Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            description="Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown\nwith destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.",
             ge=0,
         ),
     ] = 1

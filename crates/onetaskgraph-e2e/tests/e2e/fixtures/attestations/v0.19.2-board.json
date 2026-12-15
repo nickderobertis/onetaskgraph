@@ -1,0 +1,136 @@
+{
+  "version": "0.19.2",
+  "report": {
+    "items": [
+      {
+        "source": "authoring:launch",
+        "action": "created",
+        "destination": "plans:ISSUE-1",
+        "via": "created",
+        "link": "recorded",
+        "result": {
+          "version": null,
+          "status": {
+            "category": "backlog",
+            "name": "Backlog"
+          },
+          "priority": null
+        }
+      },
+      {
+        "source": "authoring:a",
+        "action": "created",
+        "destination": "plans:ISSUE-2",
+        "via": "created",
+        "link": "recorded",
+        "result": {
+          "version": null,
+          "status": {
+            "category": "todo",
+            "name": "Todo"
+          },
+          "priority": "none"
+        }
+      },
+      {
+        "source": "authoring:b",
+        "action": "created",
+        "destination": "plans:ISSUE-3",
+        "via": "created",
+        "link": "recorded",
+        "result": {
+          "version": null,
+          "status": {
+            "category": "todo",
+            "name": "Todo"
+          },
+          "priority": "none"
+        }
+      }
+    ],
+    "spent": {
+      "requests": 6,
+      "budgets": [
+        {
+          "budget": "graphql",
+          "unit": "points",
+          "amount": 6,
+          "lower_bound": true
+        },
+        {
+          "budget": "rest",
+          "unit": "requests",
+          "amount": 0,
+          "lower_bound": false
+        }
+      ]
+    }
+  },
+  "items": [
+    {
+      "item": "ITEM-ISSUE-1",
+      "id": "ISSUE-1",
+      "type": "Issue",
+      "title": "Launch",
+      "body": "A reviewed plan.\n\n<!-- onetaskgraph.metadata\n{\"onetaskgraph.copied_destination_version\":\"sha256:9340bd8348277c6254ea16405daf20806f9397e9949549a8ad1856f1a6a83690\",\"onetaskgraph.copied_version\":\"sha256:a7f65a1e78219207f83a94eb69fe6059566e8ea7dc6bf2b251e12901b0004bb9\",\"onetaskgraph.item_kind\":\"project\",\"onetaskgraph.repositories\":[]}\n-->",
+      "state": "OPEN",
+      "reason": null,
+      "parent": null,
+      "repo": "nickderobertis/onetaskgraph",
+      "status": "Backlog",
+      "origin": "",
+      "labels": [],
+      "updatedAt": "2026-09-01T00:00:01Z",
+      "listedCreatedAt": "2026-12-15T11:16:47Z",
+      "itemUpdatedAt": "2026-09-01T00:00:04Z",
+      "timeline": {
+        "SUB_ISSUE_ADDED_EVENT": 2
+      }
+    },
+    {
+      "item": "ITEM-ISSUE-2",
+      "id": "ISSUE-2",
+      "type": "Issue",
+      "title": "A",
+      "body": "Do A.\n\n<!-- onetaskgraph.metadata\n{\"onetaskgraph.attestations\":{\"plan-review\":{\"kind\":\"plan-review\",\"by\":\"ada\",\"at\":\"2026-12-15T11:16:47Z\",\"content_digest\":\"sha256:dfe6ddb7d699bc3b3d32a5f5e156aa0a8a27e527bfdb1dcfd6a2b4dc6a1529dc\",\"bar\":\"bar-1\"}},\"onetaskgraph.item_kind\":\"task\",\"onetaskgraph.repositories\":[]}\n-->",
+      "state": "OPEN",
+      "reason": null,
+      "parent": "ISSUE-1",
+      "repo": "nickderobertis/onetaskgraph",
+      "status": "Todo",
+      "origin": "",
+      "labels": [],
+      "updatedAt": "2026-09-01T00:00:02Z",
+      "listedCreatedAt": "2026-12-15T11:16:47Z",
+      "itemUpdatedAt": "2026-09-01T00:00:02Z",
+      "timeline": {
+        "BLOCKING_ADDED_EVENT": 1
+      }
+    },
+    {
+      "item": "ITEM-ISSUE-3",
+      "id": "ISSUE-3",
+      "type": "Issue",
+      "title": "B",
+      "body": "Do B after A.\n\n<!-- onetaskgraph.metadata\n{\"onetaskgraph.attestations\":{\"plan-review\":{\"kind\":\"plan-review\",\"by\":\"ada\",\"at\":\"2026-12-15T11:16:47Z\",\"content_digest\":\"sha256:d776734ec5470cb3ff33949184b7f945a370a034d8ba1a26876931ab25f32209\",\"bar\":\"bar-1\"}},\"onetaskgraph.item_kind\":\"task\",\"plan.user-quotes\":[\"Please ship it.\"]}\n-->",
+      "state": "OPEN",
+      "reason": null,
+      "parent": "ISSUE-1",
+      "repo": "nickderobertis/widgets",
+      "status": "Todo",
+      "origin": "",
+      "labels": [],
+      "updatedAt": "2026-09-01T00:00:03Z",
+      "listedCreatedAt": "2026-12-15T11:16:47Z",
+      "itemUpdatedAt": "2026-09-01T00:00:03Z",
+      "timeline": {
+        "BLOCKED_BY_ADDED_EVENT": 1
+      }
+    }
+  ],
+  "files": {
+    "projects/launch.md": "---\ntitle: Launch\nmetadata:\n  \"onetaskgraph.copies\": {\"plans\":\"plans:ISSUE-1\"}\n  \"onetaskgraph.copy_locations\": {\"plans\":{\"id\":\"plans:ISSUE-1\",\"location\":{\"url\":\"https://example.invalid/ISSUE-1\"}}}\n---\nA reviewed plan.\n",
+    "tasks/a.md": "---\ntitle: A\nstatus: todo\nproject: launch\nmetadata:\n  \"onetaskgraph.attestations\": {\"plan-review\":{\"kind\":\"plan-review\",\"by\":\"ada\",\"at\":\"2026-12-15T11:16:47Z\",\"content_digest\":\"sha256:dfe6ddb7d699bc3b3d32a5f5e156aa0a8a27e527bfdb1dcfd6a2b4dc6a1529dc\",\"bar\":\"bar-1\"}}\n  \"onetaskgraph.copies\": {\"plans\":\"plans:ISSUE-2\"}\n  \"onetaskgraph.copy_locations\": {\"plans\":{\"id\":\"plans:ISSUE-2\",\"location\":{\"url\":\"https://example.invalid/ISSUE-2\"}}}\n---\nDo A.\n",
+    "tasks/b.md": "---\ntitle: B\nstatus: todo\nproject: launch\ndepends_on: [a]\nrepositories: [github.com/nickderobertis/widgets]\nmetadata:\n  plan.user-quotes: [Please ship it.]\n  \"onetaskgraph.attestations\": {\"plan-review\":{\"kind\":\"plan-review\",\"by\":\"ada\",\"at\":\"2026-12-15T11:16:47Z\",\"content_digest\":\"sha256:d776734ec5470cb3ff33949184b7f945a370a034d8ba1a26876931ab25f32209\",\"bar\":\"bar-1\"}}\n  \"onetaskgraph.copies\": {\"plans\":\"plans:ISSUE-3\"}\n  \"onetaskgraph.copy_locations\": {\"plans\":{\"id\":\"plans:ISSUE-3\",\"location\":{\"url\":\"https://example.invalid/ISSUE-3\"}}}\n---\nDo B after A.\n"
+  }
+}

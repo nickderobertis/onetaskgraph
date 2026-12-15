@@ -66,7 +66,7 @@ def created(report: CopyReport, source: str) -> str:
 def test_a_review_s_open_tasks_and_a_task_s_digest(binary: Path, tmp_path: Path) -> None:
     """The filters keep exactly the open tasks owing a review; the digest is version 1's.
 
-    A review this release records is taken under `digest_version` 2, the body's canonical
+    A review this release records is taken under `digest_version` 3, the body's canonical
     Markdown, while `task digest` answers the version-1 digest every release answers, so the
     two name different bytes for the same task.
     """
@@ -110,7 +110,7 @@ def test_a_review_s_open_tasks_and_a_task_s_digest(binary: Path, tmp_path: Path)
     digest = run(client.task_digest(ids["reviewed"], exclude=["myapp.x"]))
     assert isinstance(digest, TaskContentDigest)
     assert [key.root for key in digest.excludes] == ["myapp.x"]
-    assert record.digest_version == 2
+    assert record.digest_version == 3
     assert digest.content_digest.root != record.content_digest.root
     again = run(client.task_digest(ids["reviewed"], exclude=["myapp.x"]))
     assert again.content_digest.root == digest.content_digest.root

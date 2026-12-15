@@ -24,6 +24,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { root } from "../workflow-graph.mjs";
 
 const checkout = fileURLToPath(root);
@@ -36,6 +37,7 @@ const tag = `v${version}`;
 const scratch = mkdtempSync(join(tmpdir(), "release-cd-"));
 const dist = join(scratch, "dist");
 const log = join(scratch, "commands.log");
+const publicationBuildDirs = join(scratch, "publication-build-directories.log");
 let double;
 let ports;
 
@@ -66,7 +68,7 @@ const hostCargoConfig = join(process.env.CARGO_HOME || join(homedir(), ".cargo")
 mkdirSync(cargoHome);
 if (existsSync(hostCargoConfig))
   writeFileSync(join(cargoHome, "config.toml"), readFileSync(hostCargoConfig));
-const cargoPublication = `if [ "$1" = publish ]; then export CARGO_HOME="${cargoHome}"; set -- "$@" --config 'source.crates-io.replace-with="release-double"'; fi`;
+const cargoPublication = `if [ "$1" = publish ]; then printf '%s\\n' "$CARGO_BUILD_BUILD_DIR" >> "${publicationBuildDirs}"; export CARGO_HOME="${cargoHome}"; set -- "$@" --config 'source.crates-io.replace-with="release-double"'; fi`;
 
 // A stand-in for each tool a publication could go through, recording every invocation and
 // handing it to the real one; `extra` lets a journey make one of them fail.
@@ -1306,11 +1308,19 @@ for name, members in [
   );
   control({ releases: [tag] });
   mark = requests().length;
-  expectStatus(
-    recipe("publish", ["publish", "--to", "crates", "--tag", tag, "--dist", independent], env),
-    0,
-    "the crates re-run",
+  const retriedCrates = recipe(
+    "publish",
+    ["publish", "--to", "crates", "--tag", tag, "--dist", independent],
+    env,
   );
+  expectStatus(retriedCrates, 0, "the crates re-run");
+  // CI's cargo colours its status words, so a status line is matched with its escapes removed.
+  const verification = stripVTControlCharacters(refusedCrate.output + retriedCrates.output);
+  for (const crate of order)
+    assert.ok(
+      verification.includes(`Verifying ${crate} v${version}`),
+      `${crate} was not verified from its packaged source:\n${verification}`,
+    );
   assert.deepEqual(
     sent().map((r) => r.package),
     order.slice(6),
@@ -1444,6 +1454,11 @@ for name, members in [
   // shared target it relinked target/debug/onetaskgraph while the e2e suites spawned it.
   const crateBuilds = invocations().filter((line) => line.startsWith("cargo publish "));
   assert.ok(crateBuilds.length > 0, "the journey published no crate");
+  assert.deepEqual(
+    readFileSync(publicationBuildDirs, "utf8").trim().split("\n"),
+    crateBuilds.map(() => join(checkout, "target", "crate-publication")),
+    "verification shares intermediates with other verifications, not ordinary test builds",
+  );
   for (const line of crateBuilds)
     assert.ok(
       line.includes(`--target-dir ${join(checkout, "target", "crate-publication")}`),

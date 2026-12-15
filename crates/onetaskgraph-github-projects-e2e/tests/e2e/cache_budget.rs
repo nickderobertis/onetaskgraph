@@ -175,6 +175,10 @@ impl Workload {
         // live process attaching as client 0 waits out the reattach grace and is then refused.
         let clock = SimulatedClock::start(2);
         let sandbox = Sandbox::new();
+        // These endpoints use loopback HTTP, so loading the machine's TLS roots on every
+        // subprocess adds startup work without exercising any certificate verification.
+        std::fs::write(sandbox.project().join("empty-roots.pem"), "").unwrap();
+        sandbox.subdirectory("empty-roots");
         let mut items = Vec::new();
         for n in 0..scale.projects() {
             items.push(item(
@@ -311,6 +315,11 @@ impl Workload {
         let output = self
             .sandbox
             .command()
+            .env(
+                "SSL_CERT_FILE",
+                self.sandbox.project().join("empty-roots.pem"),
+            )
+            .env("SSL_CERT_DIR", self.sandbox.project().join("empty-roots"))
             .env("XDG_CACHE_HOME", &self.cache_home)
             .env("ONETASKGRAPH_SOURCES__BOARD__CONFIG__ENDPOINT", endpoint)
             .envs(self.clock.client_env(client))

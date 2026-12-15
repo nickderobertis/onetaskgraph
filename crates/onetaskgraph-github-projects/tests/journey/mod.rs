@@ -4222,6 +4222,17 @@ async fn moved(
     before: &str,
 ) -> Result<String, String> {
     tokio::time::sleep(endpoints().settle).await;
+    moved_facet(reader, item, kind, before).await
+}
+
+/// A facet edit leaves both item timestamps unchanged, so the held item is already settled.
+/// Read its new facet through the same bounded polling and ordering check as a timed edit.
+async fn moved_facet(
+    reader: TokenReader<'_>,
+    item: &NativeId,
+    kind: &str,
+    before: &str,
+) -> Result<String, String> {
     let when = format!("after {kind}");
     let mut after = settled_token_of(reader, item, &when).await?;
     for sleep in MOVED_POLL.sleeps() {
@@ -4560,7 +4571,9 @@ async fn every_facet_change_moves_a_projects_and_a_documents_token(
         );
         Ok::<(), String>(())
     };
+    let scratch = create_scratch_field(run).await?;
     let labels_fields_and_deletion = async {
+        set_scratch_value(run, beta, &scratch).await?;
         attach_artifact_label(&run.token, &beta.0, label_id).await?;
         attach_artifact_label(&run.token, &design.0, label_id).await?;
         tokio::time::sleep(endpoints().settle).await;
@@ -4571,30 +4584,28 @@ async fn every_facet_change_moves_a_projects_and_a_documents_token(
         let renamed = run.own.label(run.stamp_micros + 1);
         change_artifact_label(run, label_name, json!({"new_name": renamed})).await?;
         (held_project, held_document) = tokio::try_join!(
-            moved(project, beta, "its label renamed", &held_project),
-            moved(document, design, "its label renamed", &held_document),
+            moved_facet(project, beta, "its label renamed", &held_project),
+            moved_facet(document, design, "its label renamed", &held_document),
         )?;
 
         change_artifact_label(run, &renamed, json!({"color": "5319e7"})).await?;
-        // The scratch leg reads its own token before its change, so this one is not held on.
         (_, held_document) = tokio::try_join!(
-            moved(project, beta, "its label recoloured", &held_project),
-            moved(document, design, "its label recoloured", &held_document),
+            moved_facet(project, beta, "its label recoloured", &held_project),
+            moved_facet(document, design, "its label recoloured", &held_document),
         )?;
 
-        // The scratch field is removed whether or not the leg holds.
-        let scratch = create_scratch_field(run).await?;
-        let renamed_option = async {
-            set_scratch_value(run, beta, &scratch).await?;
-            tokio::time::sleep(endpoints().settle).await;
-            let before = settled_token_of(project, beta, "with a scratch option set").await?;
-            rename_scratch_option(run, &scratch).await?;
-            moved(project, beta, "a scratch field option renamed", &before).await
-        }
-        .await;
-        let removed = delete_scratch_field(run, &scratch).await;
-        held_project = renamed_option?;
-        removed?;
+        // Its value settled with the label attachments before the first baseline read.
+        // Renaming the option is still a separate change, checked against the token just
+        // read after recolouring; no second settling window is needed for fixture setup.
+        held_project = settled_token_of(project, beta, "with a scratch option set").await?;
+        rename_scratch_option(run, &scratch).await?;
+        held_project = moved_facet(
+            project,
+            beta,
+            "a scratch field option renamed",
+            &held_project,
+        )
+        .await?;
 
         writer
             .delete_project(alpha)
@@ -4616,7 +4627,10 @@ async fn every_facet_change_moves_a_projects_and_a_documents_token(
         );
         Ok::<(), String>(())
     };
-    tokio::try_join!(sub_issue, labels_fields_and_deletion)?;
+    let changed = tokio::try_join!(sub_issue, labels_fields_and_deletion);
+    let removed = delete_scratch_field(run, &scratch).await;
+    changed?;
+    removed?;
     let as_task = rebuilt()
         .get_task(orphan)
         .await

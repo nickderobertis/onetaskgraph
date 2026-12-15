@@ -616,7 +616,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "$ref": "#/$defs/Sha256Digest"
       },
       "digest_version": {
-        "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+        "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown\nwith destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.",
         "type": "integer",
         "format": "uint32",
         "minimum": 0,
@@ -780,7 +780,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "$ref": "#/$defs/Sha256Digest"
           },
           "digest_version": {
-            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown\nwith destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -915,7 +915,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "$ref": "#/$defs/Sha256Digest"
           },
           "digest_version": {
-            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown\nwith destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -16367,7 +16367,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "$ref": "#/$defs/Sha256Digest"
           },
           "digest_version": {
-            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown\nwith destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -16562,7 +16562,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "$ref": "#/$defs/Sha256Digest"
           },
           "digest_version": {
-            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown\nwith destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.",
             "type": "integer",
             "format": "uint32",
             "minimum": 0,
@@ -28634,7 +28634,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
   "TaskContentDigest": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "TaskContentDigest",
-    "description": "What `task digest` answers: the version-1 digest of one task's authored content, the one a\n`digest_version` 1 attestation records as its `content_digest` for the same content and the\nsame `excludes`, the same bytes in every release; a record this release writes is version 2.\n\nA caller holding a settlement, a review or any other decision taken against a task's\ncontent records this, and a later read of it says whether the content is still the one the\ndecision was taken against, without reaching into the attestation record.",
+    "description": "What `task digest` answers: the version-1 digest of one task's authored content, the one a\n`digest_version` 1 attestation records as its `content_digest` for the same content and the\nsame `excludes`, the same bytes in every release; a record this release writes is version 3.\n\nA caller holding a settlement, a review or any other decision taken against a task's\ncontent records this, and a later read of it says whether the content is still the one the\ndecision was taken against, without reaching into the attestation record.",
     "type": "object",
     "properties": {
       "id": {

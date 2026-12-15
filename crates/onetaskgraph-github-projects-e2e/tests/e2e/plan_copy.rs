@@ -60,6 +60,390 @@ pub(super) const LARGE: usize = 20_000;
 const REVIEW: &str = "plan-review";
 const REVIEW_BAR: &str = "bar-1";
 
+#[test]
+fn a_public_review_uses_only_its_visible_graph_and_detects_each_authored_change_on_both_hosts() {
+    let plan = Plan::host(SMALL, Vec::new(), true);
+    let config_path = plan.sandbox.project().join("onetaskgraph.yaml");
+    let mut configured: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    configured["sources"]["board"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cache");
+    plan.sandbox.project_document(&configured.to_string());
+    plan.place_as_measured();
+    let reviews = plan.attest_every_record(Reviews::Linked);
+    let first = plan.copy_timed();
+    sends_what_a_host_copy_owes("reviewed private graph", 0, &first);
+    let at = counterparts(&first.project, &first.document);
+    let copy = format!("board:{}", at["T-2"]);
+    for native in at.values() {
+        let body = plan.github.body(native);
+        let (_, slot) = split_slot(body.as_str().unwrap());
+        if native == &at["T-1"] {
+            assert!(
+                slot["onetaskgraph.graph_identity"].is_string(),
+                "the dependency endpoint receives an identity"
+            );
+        }
+        let public = body.to_string();
+        assert!(!public.contains("notes:"), "private identity in {public}");
+        assert!(
+            !public.contains(&plan.root.to_string_lossy().to_string()),
+            "private path in {public}"
+        );
+    }
+    let original = plan.github.body(&at["T-2"]).as_str().unwrap().to_owned();
+    let check_both = |state: &str| {
+        for private in [true, false] {
+            let mut host = configured.clone();
+            if !private {
+                host["sources"].as_object_mut().unwrap().remove("notes");
+            }
+            plan.sandbox.project_document(&host.to_string());
+            let legacy_before = plan.board.calls().len();
+            success(&plan.run(&["task", "digest", &copy, "--json"]));
+            let legacy_reads = item_reads(&plan.board.calls()[legacy_before..])
+                .iter()
+                .flat_map(|(_, ids)| ids.iter())
+                .filter(|id| **id == at["T-1"])
+                .count();
+            let before = plan.board.calls().len();
+            let output = plan.run(&[
+                "task",
+                "attestation",
+                "check",
+                &copy,
+                "--kind",
+                REVIEW,
+                "--bar",
+                REVIEW_BAR,
+                "--json",
+            ]);
+            assert_eq!(
+                output.status.code(),
+                Some(if state == "valid" { 0 } else { 3 }),
+                "{}",
+                stderr(&output)
+            );
+            let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(checked["state"], state, "private={private}: {checked}");
+            assert_ne!(
+                checked["record"]["content_digest"], reviews["T-2"],
+                "a destination review does not expose its private graph digest"
+            );
+            let reads = item_reads(&plan.board.calls()[before..])
+                .iter()
+                .flat_map(|(_, ids)| ids.iter())
+                .filter(|id| **id == at["T-1"])
+                .count();
+            assert_eq!(
+                reads, legacy_reads,
+                "a single-item check reuses the released endpoint-read shape"
+            );
+        }
+        plan.sandbox.project_document(&configured.to_string());
+    };
+    check_both("valid");
+    let endpoint_body = plan.github.body(&at["T-1"]).as_str().unwrap().to_owned();
+    for change in [
+        "body",
+        "repositories",
+        "quotes",
+        "dependencies",
+        "endpoint identity edited",
+        "endpoint identity removed",
+    ] {
+        match change {
+            "body" => plan
+                .github
+                .edit_body(&at["T-2"], &format!("Tampered prose.\n{original}")),
+            "repositories" => record_repository(
+                &plan,
+                &at["T-2"],
+                "github.com/synthco/another-public-repository",
+            ),
+            "quotes" => plan.github.set_metadata(
+                &at["T-2"],
+                "plan.user-quotes",
+                json!(["A changed request."]),
+            ),
+            "endpoint identity edited" => plan.github.set_metadata(
+                &at["T-1"],
+                "onetaskgraph.graph_identity",
+                json!("284e7364-8cbe-4575-a059-0e44ae44dd12"),
+            ),
+            "endpoint identity removed" => {
+                let (content, mut slot) = split_slot(&endpoint_body);
+                slot.as_object_mut()
+                    .unwrap()
+                    .remove("onetaskgraph.graph_identity");
+                plan.github.edit_body(
+                    &at["T-1"],
+                    &format!("{content}\n\n<!-- onetaskgraph.metadata\n{slot}\n-->"),
+                );
+            }
+            _ => {
+                success(&plan.run(&["task", "update", &copy, "--no-depends-on", "--json"]));
+            }
+        }
+        check_both("void");
+        if change == "dependencies" {
+            success(&plan.run(&[
+                "task",
+                "update",
+                &copy,
+                "--depends-on",
+                &format!("board:{}", at["T-1"]),
+                "--json",
+            ]));
+        }
+        plan.github.edit_body(&at["T-2"], &original);
+        plan.github.edit_body(&at["T-1"], &endpoint_body);
+        check_both("valid");
+    }
+    for invalid in [
+        json!(false),
+        json!("not-a-uuid"),
+        json!("7a1c3f0e-5b2d-5c8a-9e61-0f4d2b7c5a39"),
+        json!("284e7364-8cbe-4575-2059-0e44ae44dd12"),
+    ] {
+        plan.github
+            .set_metadata(&at["T-1"], "onetaskgraph.graph_identity", invalid.clone());
+        for private in [true, false] {
+            let mut host = configured.clone();
+            if !private {
+                host["sources"].as_object_mut().unwrap().remove("notes");
+            }
+            plan.sandbox.project_document(&host.to_string());
+            for verb in ["check", "attest"] {
+                let output = if verb == "check" {
+                    plan.run(&[
+                        "task",
+                        "attestation",
+                        "check",
+                        &copy,
+                        "--kind",
+                        REVIEW,
+                        "--json",
+                    ])
+                } else {
+                    plan.run(&[
+                        "task",
+                        "attest",
+                        &copy,
+                        "--kind",
+                        "attempted-review",
+                        "--by",
+                        "ada",
+                        "--bar",
+                        REVIEW_BAR,
+                        "--json",
+                    ])
+                };
+                assert_eq!(
+                    output.status.code(),
+                    Some(1),
+                    "{verb}: {invalid}: {}",
+                    stdout(&output)
+                );
+                assert!(
+                    stderr(&output).contains("graph_identity"),
+                    "{}",
+                    stderr(&output)
+                );
+                assert_eq!(
+                    plan.github.body(&at["T-2"]),
+                    json!(original),
+                    "a refused attestation writes nothing"
+                );
+            }
+        }
+        plan.sandbox.project_document(&configured.to_string());
+        plan.github.edit_body(&at["T-1"], &endpoint_body);
+    }
+    plan.github
+        .set_metadata(&at["T-2"], "onetaskgraph.graph_identity", json!(false));
+    let malformed_destination = plan.github.body(&at["T-2"]);
+    let before_copy = plan.board.calls().len();
+    let refused_copy = plan.run(&["task", "copy", "notes:T-2", "--to", "board", "--json"]);
+    assert_eq!(
+        refused_copy.status.code(),
+        Some(1),
+        "{}",
+        stdout(&refused_copy)
+    );
+    assert!(
+        stderr(&refused_copy).contains("graph_identity"),
+        "{}",
+        stderr(&refused_copy)
+    );
+    assert_eq!(
+        plan.github.body(&at["T-2"]),
+        malformed_destination,
+        "planning a malformed destination writes nothing"
+    );
+    assert!(
+        plan.board.calls()[before_copy..]
+            .iter()
+            .all(|call| !call.creating),
+        "a malformed destination is refused before mutations"
+    );
+    plan.github.edit_body(&at["T-2"], &original);
+    let mut duplicate = plan.github.item(&at["T-1"]).unwrap();
+    duplicate["id"] = json!("DUPLICATE-1");
+    duplicate["item"] = json!("ITEM-DUPLICATE-1");
+    duplicate["status"] = json!("Done");
+    duplicate["state"] = json!("CLOSED");
+    duplicate["reason"] = json!("COMPLETED");
+    plan.github.add_items(vec![duplicate]);
+    let project = format!("board:{}", at["P"]);
+    plan.github
+        .set_metadata("DUPLICATE-1", "onetaskgraph.graph_identity", json!(false));
+    let malformed_member = plan.run(&[
+        "project",
+        "attestation",
+        "check",
+        &project,
+        "--tasks",
+        "--status",
+        "todo",
+        "--kind",
+        REVIEW,
+        "--json",
+    ]);
+    assert_eq!(
+        malformed_member.status.code(),
+        Some(1),
+        "{}",
+        stdout(&malformed_member)
+    );
+    assert!(
+        stderr(&malformed_member).contains("graph_identity"),
+        "a status-excluded member is validated before filtering: {}",
+        stderr(&malformed_member)
+    );
+    let (_, endpoint_slot) = split_slot(&endpoint_body);
+    plan.github.set_metadata(
+        "DUPLICATE-1",
+        "onetaskgraph.graph_identity",
+        endpoint_slot["onetaskgraph.graph_identity"].clone(),
+    );
+    for repointed in [false, true] {
+        if repointed {
+            success(&plan.run(&[
+                "task",
+                "update",
+                &copy,
+                "--depends-on",
+                "board:DUPLICATE-1",
+                "--json",
+            ]));
+        }
+        for private in [true, false] {
+            let mut host = configured.clone();
+            if !private {
+                host["sources"].as_object_mut().unwrap().remove("notes");
+            }
+            plan.sandbox.project_document(&host.to_string());
+            let before = plan.board.calls().len();
+            let checked: Value = serde_json::from_slice(
+                &plan
+                    .run(&[
+                        "project",
+                        "attestation",
+                        "check",
+                        &project,
+                        "--tasks",
+                        "--status",
+                        "todo",
+                        "--kind",
+                        REVIEW,
+                        "--json",
+                    ])
+                    .stdout,
+            )
+            .unwrap();
+            assert!(
+                checked["tasks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|entry| entry["id"] != "board:DUPLICATE-1"),
+                "the status filter excludes the duplicate from output"
+            );
+            let b = checked["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["id"] == copy)
+                .unwrap();
+            assert_eq!(
+                b["state"], "void",
+                "a duplicated endpoint identity is ambiguous even before repointing: {checked}"
+            );
+            assert!(
+                !named_by_item_reads(&plan.board.calls()[before..]).contains(&at["T-1"]),
+                "a project check uses its member listing for endpoint identities"
+            );
+        }
+        plan.sandbox.project_document(&configured.to_string());
+    }
+    success(&plan.run(&[
+        "task",
+        "update",
+        &copy,
+        "--depends-on",
+        &format!("board:{}", at["T-1"]),
+        "--depends-on",
+        "board:DUPLICATE-1",
+        "--json",
+    ]));
+    let before_refusal = plan.github.body(&at["T-2"]);
+    let refused = plan.run(&[
+        "task",
+        "attest",
+        &copy,
+        "--kind",
+        "attempted-review",
+        "--by",
+        "ada",
+        "--bar",
+        REVIEW_BAR,
+        "--json",
+    ]);
+    assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
+    assert!(
+        stderr(&refused).contains("multiple dependency endpoints"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(
+        plan.github.body(&at["T-2"]),
+        before_refusal,
+        "an ambiguous endpoint set cannot be attested"
+    );
+    let destination_before = super::oversize::tree(&plan.root);
+    let before_copy = plan.board.calls().len();
+    let refused = plan.run(&["task", "copy", &copy, "--to", "notes", "--json"]);
+    assert_eq!(refused.status.code(), Some(1), "{}", stdout(&refused));
+    assert!(
+        stderr(&refused).contains("multiple dependency endpoints"),
+        "{}",
+        stderr(&refused)
+    );
+    assert_eq!(
+        super::oversize::tree(&plan.root),
+        destination_before,
+        "copying an ambiguous source cannot transfer clearance or write a destination"
+    );
+    assert!(
+        plan.board.calls()[before_copy..]
+            .iter()
+            .all(|call| !call.creating)
+    );
+}
+
 /// The records whose review the budgets' own plan also checks through the binary, each by the
 /// noun that checks it: the task the changed re-copy edits, whose review goes void, and the
 /// project, whose review stays valid.
@@ -768,7 +1152,11 @@ impl Plan {
                         .await
                         .unwrap_or_else(|error| panic!("attesting {id}: {error}"));
                     let attested = serde_json::to_value(attested).expect("a record serializes");
-                    assert_eq!(attested["record"]["digest_version"], 2, "{id}: {attested}");
+                    assert_eq!(
+                        attested["record"]["digest_version"],
+                        if noun == "document" { 2 } else { 3 },
+                        "{id}: {attested}"
+                    );
                     digests.insert(id, attested["record"]["content_digest"].clone());
                 }
                 digests
@@ -789,14 +1177,18 @@ impl Plan {
                     REVIEW_BAR,
                     "--json",
                 ]);
-                assert_eq!(attested["record"]["digest_version"], 2, "{id}: {attested}");
+                assert_eq!(
+                    attested["record"]["digest_version"],
+                    if noun == "document" { 2 } else { 3 },
+                    "{id}: {attested}"
+                );
                 (id, attested["record"]["content_digest"].clone())
             })
             .collect()
     }
 
     /// Check every record's copy at `at` on the board, holding each to
-    /// `valid` under `digest_version` 2 but the task `void` names, which is to be `void` with
+    /// `valid` under `digest_version` 3 but the task `void` names, which is to be `void` with
     /// `content-moved`; answering, by the command that wrote each, how many were checked and how
     /// many the copy re-keyed — carry a digest other than the one `attested` holds for its source.
     ///
@@ -906,7 +1298,7 @@ impl Plan {
             );
             if void != Some(id.as_str()) {
                 assert_eq!(
-                    checked["record"]["digest_version"], 2,
+                    checked["record"]["digest_version"], 3,
                     "{what}: {id}'s review, copied to {copy}: {checked}"
                 );
             }
@@ -3672,6 +4064,7 @@ fn a_plan_copied_with_its_documents_in_one_command_lands_whole_first_changed_and
     // public board with its cache on, every public write screened by the write policy.
     let plan = Plan::host(SMALL, Vec::new(), true);
     plan.place_as_measured();
+    let attested = plan.attest_every_record(Reviews::Linked);
     let titles: Vec<String> = std::iter::once("Copy the plan in a fraction of the time".to_owned())
         .chain((1..=TASKS).map(|n| format!("Step {n} of the plan")))
         .chain(std::iter::once("Design of the plan copy".to_owned()))
@@ -3696,7 +4089,7 @@ fn a_plan_copied_with_its_documents_in_one_command_lands_whole_first_changed_and
         }
     };
 
-    let first = plan.copy_together_timed();
+    let mut first = plan.copy_together_timed();
     never_walks("the first copy", &first.calls);
     let items = first.project["items"].as_array().unwrap();
     assert_eq!(
@@ -3712,23 +4105,41 @@ fn a_plan_copied_with_its_documents_in_one_command_lands_whole_first_changed_and
     let at = counterparts(&first.project, &first.document);
     holds_the_plan(&plan, &at, None);
     screened("the first copy", &first);
+    first.attestations = plan.checked_records(
+        "reviewed combined first copy",
+        &at,
+        &attested,
+        (None, Reviews::Linked),
+    );
 
     let edited = format!(
         "{}An edit made since the last copy.\n",
         plan.generated.tasks[3]
     );
     plan.write_task(4, &edited, true);
-    let changed = plan.copy_together_timed();
+    let mut changed = plan.copy_together_timed();
     never_walks("the re-copy after one task changed", &changed.calls);
     assert_eq!(counterparts(&changed.project, &changed.document), at);
     holds_the_plan(&plan, &at, Some((4, &edited)));
     screened("the re-copy after one task changed", &changed);
+    changed.attestations = plan.checked_records(
+        "reviewed combined changed copy",
+        &at,
+        &attested,
+        (Some("T-4"), Reviews::Linked),
+    );
 
-    let unchanged = plan.copy_together_timed();
+    let mut unchanged = plan.copy_together_timed();
     never_walks("the unchanged re-copy", &unchanged.calls);
     assert_eq!(counterparts(&unchanged.project, &unchanged.document), at);
     holds_the_plan(&plan, &at, Some((4, &edited)));
     screened("the unchanged re-copy", &unchanged);
+    unchanged.attestations = plan.checked_records(
+        "reviewed combined unchanged copy",
+        &at,
+        &attested,
+        (Some("T-4"), Reviews::Linked),
+    );
 
     record_together([&first, &changed, &unchanged]);
 }

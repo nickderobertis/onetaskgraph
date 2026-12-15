@@ -54,45 +54,13 @@
       "executor": "nx:run-commands",
       "dependsOn": ["onetaskgraph:build"],
       "options": {
-        "commands": [
-          "bash scripts/check-bash4-array-builtins-enforced.sh",
-          "bash scripts/check-tar-drained-enforced.sh",
-          "bash scripts/check-copy-pagination-guards-enforced.sh",
-          "bash scripts/check-workspace-config-enforced.sh",
-          "bash scripts/check-guard-path-spelling.sh",
-          "bash scripts/check-relative-interpreter.sh",
-          "bash scripts/check-python-call-sites-enforced.sh",
-          "bash scripts/check-line-reads.sh",
-          "bash scripts/check-loopback-registries.sh",
-          "bash scripts/check-npm-publish-leaves-checkout.sh",
-          "bash scripts/check-npm-publish-waits-for-registry.sh",
-          "bash scripts/check-live-decline-reading.sh",
-          "bash scripts/check-live-lane-enforced.sh",
-          "bash scripts/check-live-seat-serialised.sh",
-          "bash scripts/check-live-janitor.sh",
-          "bash scripts/check-fixture-discrimination-credential-free.sh",
-          "bash scripts/check-live-lane-selection.sh",
-          "bash scripts/check-selection-line-endings.sh",
-          "bash scripts/check-selection-code-page.sh",
-          "bash scripts/check-scoped-release-plz.sh",
-          "bash scripts/check-file-lock.sh",
-          "bash scripts/check-install-zip.sh",
-          "bash scripts/check-github-workflows-bootstrap-serialised.sh",
-          "python3 scripts/test_cli_wheel_lock.py",
-          "python3 scripts/test_ci_timings.py",
-          "python3 scripts/test_rust_coverage.py",
-          "bash scripts/check-ci-recipes.sh",
-          "bash scripts/check-warm-rust-cache.sh",
-          "bash scripts/check-warm-rust-cache-reuse-enforced.sh",
-          "bash scripts/check-warm-rust-cache-reuse-real.sh"
-        ],
-        "parallel": false,
         "env": {
           "GITHUB_ACTIONS": "",
           "RUNNER_TEMP": ".nx/fixture-runner-temp",
           "NX_SELF_HOSTED_REMOTE_CACHE_SERVER": "",
           "NX_SELF_HOSTED_REMOTE_CACHE_ACCESS_TOKEN": ""
-        }
+        },
+        "command": "python3 scripts/test-guards.py"
       },
       "cache": false,
       "inputs": [
@@ -111,7 +79,7 @@
           "runtime": "node -p process.platform"
         }
       ],
-      "//": "Uncached: scratch-clone guard journeys read git history. Extra inputs select this project when workflow, fixture or graph cases change; the crate project.json files are named because the live-seat check reads them to find the targets taking the one-at-a-time Linear seat. Commands run serially because they clone trees and nest Nx. The onetaskgraph:build task dependency supplies the relative-interpreter journey binary without adding a crate selection edge."
+      "//": "Uncached: scratch-clone guard journeys read git history. Extra inputs select this project when workflow, fixture or graph cases change; the crate project.json files are named because the live-seat check reads them to find the targets taking the one-at-a-time Linear seat. Commands run in three bounded lanes (scripts/test-guards.py) because they clone trees and nest Nx. The onetaskgraph:build task dependency supplies the relative-interpreter journey binary without adding a crate selection edge."
     },
     "coverage": {
       "executor": "nx:noop",
@@ -168,5 +136,41 @@
         }
       ]
     }
+  },
+  "metadata": {
+    "testCommands": [
+      "bash scripts/check-bash4-array-builtins-enforced.sh",
+      "bash scripts/check-tar-drained-enforced.sh",
+      "bash scripts/check-copy-pagination-guards-enforced.sh",
+      "bash scripts/check-workspace-config-enforced.sh",
+      "bash scripts/check-guard-path-spelling.sh",
+      "bash scripts/check-relative-interpreter.sh",
+      "bash scripts/check-python-call-sites-enforced.sh",
+      "bash scripts/check-line-reads.sh",
+      "bash scripts/check-loopback-registries.sh",
+      "bash scripts/check-npm-publish-leaves-checkout.sh",
+      "bash scripts/check-npm-publish-waits-for-registry.sh",
+      "bash scripts/check-live-decline-reading.sh",
+      "bash scripts/check-live-lane-enforced.sh",
+      "bash scripts/check-live-seat-serialised.sh",
+      "bash scripts/check-live-janitor.sh",
+      "bash scripts/check-fixture-discrimination-credential-free.sh",
+      "bash scripts/check-live-lane-selection.sh",
+      "bash scripts/check-selection-line-endings.sh",
+      "bash scripts/check-selection-code-page.sh",
+      "bash scripts/check-scoped-release-plz.sh",
+      "bash scripts/check-file-lock.sh",
+      "bash scripts/check-install-zip.sh",
+      "bash scripts/check-github-workflows-bootstrap-serialised.sh",
+      "python3 scripts/test_cli_wheel_lock.py",
+      "python3 scripts/test_ci_timings.py",
+      "python3 scripts/test_rust_coverage.py",
+      "bash scripts/check-ci-recipes.sh",
+      "bash scripts/check-warm-rust-cache.sh",
+      "bash scripts/check-warm-rust-cache-reuse-enforced.sh",
+      "bash scripts/check-warm-rust-cache-reuse-real.sh",
+      "python3 scripts/test_script_guards.py",
+      "python3 scripts/test_coverage_budget_environment.py"
+    ]
   }
 }

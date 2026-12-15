@@ -846,7 +846,13 @@ def publish_crates(tag: ReleaseTag) -> None:
         command = [tool("cargo"), "publish", "-p", crate, "--locked", "--target-dir", str(ROOT / "target" / "crate-publication")]
         if alternate:
             command += ["--registry", alternate]
-        run(command, f"cargo could not publish {crate}", "fix what cargo reported above and rerun; published crates are skipped", env={**os.environ, "RUSTFLAGS": "-D warnings"})
+        run(command, f"cargo could not publish {crate}", "fix what cargo reported above and rerun; published crates are skipped", env={
+            **os.environ,
+            "RUSTFLAGS": "-D warnings",
+            # A caller may share intermediates for wheel builds. Verification must also
+            # keep its build lock out of the directory the ordinary test builds use.
+            "CARGO_BUILD_BUILD_DIR": str(ROOT / "target" / "crate-publication"),
+        })
     if kept:
         say(f"already on the registry, left alone: {', '.join(kept)}")
 

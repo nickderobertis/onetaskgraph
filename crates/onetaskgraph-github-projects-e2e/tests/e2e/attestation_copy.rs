@@ -36,15 +36,27 @@ fn check(plan: &Plan, kind: &str, id: &str, review: &str, bar: &str) -> Value {
 /// unchanged, and one after a reviewed task's content changed — and, of a reviewed plan, that its
 /// design document's review, whose body references an image the board serves at a URL of its
 /// own, reads valid on the board straight after the first copy.
-fn copies(reviewed: bool) -> [BTreeMap<String, usize>; 3] {
+fn copies(reviewed: bool, dependent_reviews: bool) -> [BTreeMap<String, usize>; 3] {
     let plan = Plan::new(0, Vec::new());
     if reviewed {
         for (kind, id) in [
             ("project", "notes:P"),
-            ("task", "notes:T-2"),
+            ("task", "notes:T-1"),
             ("document", "notes:D"),
         ] {
             attest(&plan, kind, id, "plan-review", "reviewer", "bar");
+        }
+        if dependent_reviews {
+            for n in 2..=8 {
+                attest(
+                    &plan,
+                    "task",
+                    &format!("notes:T-{n}"),
+                    "plan-review",
+                    "reviewer",
+                    "bar",
+                );
+            }
         }
     }
     let (_, document, first) = plan.copy();
@@ -52,7 +64,7 @@ fn copies(reviewed: bool) -> [BTreeMap<String, usize>; 3] {
         let design = format!("board:{}", landed(&document, "notes:D"));
         let checked = check(&plan, "document", &design, "plan-review", "bar");
         assert_eq!(checked["state"], "valid", "{checked}");
-        assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
+        assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
     }
     let (_, _, unchanged) = plan.copy();
     plan.write_task(2, "The second task, revised.\n", true);
@@ -61,13 +73,18 @@ fn copies(reviewed: bool) -> [BTreeMap<String, usize>; 3] {
 }
 
 #[test]
-fn every_copy_of_a_reviewed_plan_sends_what_an_unreviewed_one_sends() {
-    // A review the copy carries is settled over what it composed — a first copy's image uploaded
-    // ahead of its create, so the review is settled over the URL the create sends rather than in
-    // a write after it — and the destination's own record of a kind the source holds is replaced
-    // without its edges' far ends being named: so carrying reviews costs no copy any request at
-    // all — nor the copy of a task whose review its change voided.
-    assert_eq!(copies(true), copies(false));
+fn graph_reviews_reuse_every_copy_request() {
+    let plain = copies(false, false);
+    assert_eq!(
+        copies(true, false),
+        plain,
+        "reviews without dependencies need no later write"
+    );
+    assert_eq!(
+        copies(true, true),
+        plain,
+        "seven reviewed dependent tasks need no later rebinding write"
+    );
 }
 
 #[test]
@@ -191,11 +208,12 @@ fn copied_reviews_keep_the_existing_record_and_digest_contract() {
         assert_eq!(checked["state"], "valid", "{checked}");
         let mut record = checked["record"].clone();
         record["content_digest"] = original["content_digest"].clone();
+        record["digest_version"] = original["digest_version"].clone();
         assert_eq!(record, original);
-        assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
+        assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
         if kind == "task" {
             // `task digest` answers the version-1 digest it always has, of the copy as of its
-            // source: the record is a version-2 digest, and the two are not the same key.
+            // source: the record is a version-3 digest, and the two are not the same key.
             let digest = |id: &str| {
                 success(&plan.run(&[
                     "task",
@@ -266,7 +284,7 @@ fn a_legacy_record_is_checkable_before_and_after_github_copy() {
     // Valid where it was written, the record lands re-keyed under the canonical digest of what
     // the board holds, every other member as it was.
     let mut landed = checked["record"].clone();
-    assert_eq!(landed["digest_version"], 2, "{landed}");
+    assert_eq!(landed["digest_version"], 3, "{landed}");
     assert_ne!(landed["content_digest"], record["content_digest"]);
     let landed = landed.as_object_mut().expect("a record");
     landed.remove("digest_version");
@@ -279,33 +297,48 @@ fn reviews_of_tasks_linking_each_others_headings_read_valid_on_the_board() {
     // Each body links a heading of the other, so whichever the board takes first is sent with a
     // link it cannot yet address and has it finished by a later write of the same copy: each
     // review is settled over the body as finished, not as first sent.
-    let plan = Plan::new(0, Vec::new());
-    plan.write_task(
-        1,
-        "## Scope\n\nThe first task.\n\nIt follows [the second's scope](./T-2.md#scope).\n",
-        true,
-    );
-    plan.write_task(
-        2,
-        "## Scope\n\nThe second task.\n\nIt follows [the first's scope](./T-1.md#scope).\n",
-        true,
-    );
-    for id in ["notes:T-1", "notes:T-2"] {
-        attest(&plan, "task", id, "plan-review", "reviewer", "bar");
-    }
-    let (project, _, _) = plan.copy();
-    for id in ["notes:T-1", "notes:T-2"] {
-        let copy = format!("board:{}", landed(&project, id));
-        let checked = check(&plan, "task", &copy, "plan-review", "bar");
-        assert_eq!(checked["state"], "valid", "{id} at {copy}: {checked}");
-        assert_eq!(checked["record"]["digest_version"], 2, "{checked}");
-        let shown: Value =
-            serde_json::from_slice(&plan.run(&["task", "show", &copy, "--json"]).stdout).unwrap();
-        assert!(
-            shown["items"][0]["item"]["content"]
-                .as_str()
-                .is_some_and(|content| content.contains("#user-content-scope")),
-            "{id}'s link to the other's heading is finished on the board: {shown:#}"
+    let copied = |reviewed: bool| {
+        let plan = Plan::new(0, Vec::new());
+        plan.write_task(
+            1,
+            "## Scope\n\nThe first task.\n\nIt follows [the second's scope](./T-2.md#scope).\n",
+            true,
         );
-    }
+        plan.write_task(
+            2,
+            "## Scope\n\nThe second task.\n\nIt follows [the first's scope](./T-1.md#scope).\n",
+            true,
+        );
+        for id in ["notes:T-1", "notes:T-2"] {
+            if reviewed {
+                attest(&plan, "task", id, "plan-review", "reviewer", "bar");
+            }
+        }
+        let (project, _, calls) = plan.copy();
+        for id in ["notes:T-1", "notes:T-2"] {
+            let copy = format!("board:{}", landed(&project, id));
+            let checked = check(&plan, "task", &copy, "plan-review", "bar");
+            if reviewed {
+                assert_eq!(checked["state"], "valid", "{id} at {copy}: {checked}");
+                assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
+            } else {
+                assert_eq!(checked["state"], "absent");
+            }
+            let shown: Value =
+                serde_json::from_slice(&plan.run(&["task", "show", &copy, "--json"]).stdout)
+                    .unwrap();
+            assert!(
+                shown["items"][0]["item"]["content"]
+                    .as_str()
+                    .is_some_and(|content| content.contains("#user-content-scope")),
+                "{id}'s link to the other's heading is finished on the board: {shown:#}"
+            );
+        }
+        tally(&calls)
+    };
+    assert_eq!(
+        copied(true),
+        copied(false),
+        "graph rebinding shares the writes already finishing body references"
+    );
 }

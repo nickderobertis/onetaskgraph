@@ -15,7 +15,7 @@
 //!
 //! ```json
 //! {"design-approval": {"kind": "design-approval", "by": "<attester label>",
-//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "digest_version": 2,
+//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "digest_version": 3,
 //!   "bar": "<fingerprint>", "note": "<optional text>", "excludes": ["<caller key>", "…"]}}
 //! ```
 //!
@@ -26,7 +26,7 @@
 //!
 //! `content_digest` is computed by the store, never handed to it: `sha256:` and the lowercase
 //! hex SHA-256 of the canonical JSON (keys sorted at every depth, no insignificant whitespace)
-//! of the item's **authored content**. `digest_version` says which of two documents it is taken
+//! of the item's **authored content**. `digest_version` says which document it is taken
 //! over; a check computes the digest under the version the record names, and only that one.
 //!
 //! - **Version 1** ([`RAW_DIGEST`], the record naming none): `content` is the body as it is
@@ -36,9 +36,17 @@
 //!   reading the same bytes for the same item.
 //! - **Version 2** ([`CANONICAL_DIGEST`], [`canonical_content_digest`]): `content` is the body's
 //!   canonical Markdown form ([`canonical::canonical_markdown`]), or `null` for an item with no
-//!   body. `attest`, the three `attest` verbs, the document approval protocol and a copy carrying a
-//!   valid record write this on every record they write, so a tracker that only reformats what
-//!   it stores leaves a review valid while a real change still voids it.
+//!   body. This version retains the lineage-root dependency identity described below.
+//! - **Version 3** ([`VISIBLE_GRAPH_DIGEST`]): the same canonical content, but dependencies
+//!   name endpoints by their random destination-local [`GRAPH_IDENTITY_KEY`] when present,
+//!   otherwise by their visible qualified IDs (or opaque tracker designators and IDs). Only
+//!   endpoint metadata is read, reusing a project check's member listing; no lineage or private
+//!   correspondence is consulted. The document adds `digest_version: 3`; an identity is
+//!   spelled `id:<NUL>graph:<UUID>` (NUL is U+0000) at the released `AuthoredEdge` boundary,
+//!   a spelling no valid destination ID can carry. New
+//!   attestations and copies rebinding valid reviews write this version. A copy first checks
+//!   its source record under that record's version, then binds it to the actual destination
+//!   content and remapped graph. Absent and void reviews never gain clearance.
 //!
 //! A record naming any other version checks `void`, `content-moved`; a release predating the
 //! field reads a version-2 record as version 1 and answers the same, so neither ever reads valid
@@ -78,15 +86,15 @@
 //! text as a second, ordered list starting at 3 and the stored text as the item's own words, so
 //! the two differ in list structure and a record over one checks `void` over the other.
 //!
-//! The form is frozen once released: a change to it is a version 3, never an edit of version 2.
+//! Released digest algorithms are frozen; changing canonical Markdown requires another version.
 //!
-//! Both documents hold:
+//! All versions hold:
 //!
 //! - `title` and `content`, as above;
 //! - `answers_digest`: the `answers_digest` of the item's `onetaskgraph.template` entry — the
 //!   hash of the answers it was rendered from — or `null` for an item rendered from none;
 //! - `repositories`, sorted;
-//! - `depends_on`: the item's own forward dependency edges, each `[<edge kind>, <far end's
+//! - `depends_on`: the item's own forward dependency edges. Versions 1 and 2 use each `[<edge kind>, <far end's
 //!   kind>, <far end>]` sorted, where the far end is named by its lineage root: the qualified
 //!   id the far end records at `onetaskgraph.lineage`, else at `onetaskgraph.origin`, else its
 //!   own, for an item copied from nowhere. A copy files the far end under another id and
@@ -120,7 +128,8 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, SecondsFormat, SubsecRound as _, Utc};
 use onetaskgraph_plugin_api::{
-    DependencyKind, Designator, ItemKind, MetadataKey, Repository, StatusCategory,
+    DependencyEdge, DependencyKind, Designator, ItemKind, MetadataKey, Repository, SourceName,
+    StatusCategory,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -136,9 +145,105 @@ pub mod canonical;
 /// The digest version of the raw body: what a record naming no `digest_version` was taken under.
 pub const RAW_DIGEST: u32 = 1;
 
-/// The digest version of the body's canonical Markdown form, which every record this release
-/// writes is taken under.
+/// The frozen version-2 digest, with canonical Markdown and lineage-root edges.
 pub const CANONICAL_DIGEST: u32 = 2;
+
+/// Canonical content with dependency endpoints named by destination-local graph identities.
+/// No lineage or private-source lookup participates in this version.
+pub const VISIBLE_GRAPH_DIGEST: u32 = 3;
+
+/// The visible-ID fallback for a version-3 endpoint carrying no graph identity.
+#[must_use]
+pub fn visible_edge(near: &SourceName, edge: &DependencyEdge) -> AuthoredEdge {
+    let end = if let Some(designator) = edge.to.designator() {
+        FarEnd::Opaque {
+            designator: designator.clone(),
+            id: edge.to.id().to_owned(),
+        }
+    } else if edge.to.is_native() {
+        FarEnd::Id(format!("{near}:{}", edge.to.id()))
+    } else {
+        FarEnd::Id(edge.to.id().to_owned())
+    };
+    AuthoredEdge {
+        kind: edge.kind,
+        far: edge.to.kind,
+        end,
+    }
+}
+
+/// Public, destination-local identity assigned independently to every newly copied item.
+pub const GRAPH_IDENTITY_KEY: &str = "onetaskgraph.graph_identity";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "uuid::Uuid", into = "uuid::Uuid")]
+pub(crate) struct GraphIdentity(uuid::Uuid);
+
+impl GraphIdentity {
+    pub(crate) fn fresh() -> Self {
+        use std::hash::{BuildHasher, Hasher};
+        // Match create attempts' entropy source without adding another RNG dependency.
+        // Every identity has fresh random hasher keys; no source information is hashed.
+        let mut bytes = [0u8; 16];
+        for (index, chunk) in bytes.chunks_mut(8).enumerate() {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_usize(index);
+            hasher.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_nanos()),
+            );
+            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+        Self(uuid::Builder::from_random_bytes(bytes).into_uuid())
+    }
+}
+
+impl TryFrom<uuid::Uuid> for GraphIdentity {
+    type Error = String;
+    fn try_from(value: uuid::Uuid) -> Result<Self, Self::Error> {
+        if value.get_version_num() == 4 && value.get_variant() == uuid::Variant::RFC4122 {
+            Ok(Self(value))
+        } else {
+            Err("graph identity must be a random version-4 UUID".to_owned())
+        }
+    }
+}
+
+impl From<GraphIdentity> for uuid::Uuid {
+    fn from(value: GraphIdentity) -> Self {
+        value.0
+    }
+}
+
+pub(crate) fn graph_identity(
+    metadata: &BTreeMap<String, Value>,
+) -> Result<Option<GraphIdentity>, String> {
+    metadata
+        .get(GRAPH_IDENTITY_KEY)
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|error| format!("invalid {GRAPH_IDENTITY_KEY}: {error}"))
+        })
+        .transpose()
+}
+
+pub(crate) fn identified_edge(
+    near: &SourceName,
+    edge: &onetaskgraph_plugin_api::DependencyEdge,
+    identity: Option<GraphIdentity>,
+) -> AuthoredEdge {
+    let mut authored = visible_edge(near, edge);
+    if let Some(identity) = identity {
+        // llmlint: ignore[invalid_states_unrepresentable] The released public digest_at accepts AuthoredEdge/FarEnd, so this is its encoding boundary: GraphIdentity stays validated until here. Adding a FarEnd variant breaks exhaustive Rust callers in a fix release. The NUL tag cannot be a validated destination ID, and version 3's document discriminator separates older digest spellings.
+        authored.end = FarEnd::Id(format!("\0graph:{}", identity.0));
+    }
+    authored
+}
+
+pub(crate) fn names_identity(edge: &AuthoredEdge, identity: GraphIdentity) -> bool {
+    matches!(&edge.end, FarEnd::Id(value) if *value == format!("\0graph:{}", identity.0))
+}
 
 const fn raw_digest() -> u32 {
     RAW_DIGEST
@@ -351,7 +456,8 @@ pub struct Attestation {
     /// (see the module's documentation).
     pub content_digest: Sha256Digest,
     /// Which digest `content_digest` is: `1` over the raw body, the version a record naming none
-    /// is, or `2` over its canonical Markdown form. Left out when it is `1`.
+    /// is; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown
+    /// with destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.
     #[serde(default = "raw_digest", skip_serializing_if = "is_raw_digest")]
     #[schemars(!skip_serializing_if)]
     pub digest_version: u32,
@@ -594,7 +700,7 @@ impl TaskCheckFilter {
 
 /// What `task digest` answers: the version-1 digest of one task's authored content, the one a
 /// `digest_version` 1 attestation records as its `content_digest` for the same content and the
-/// same `excludes`, the same bytes in every release; a record this release writes is version 2.
+/// same `excludes`, the same bytes in every release; a record this release writes is version 3.
 ///
 /// A caller holding a settlement, a review or any other decision taken against a task's
 /// content records this, and a later read of it says whether the content is still the one the
@@ -689,7 +795,12 @@ pub struct Authored<'a> {
 /// keys `excludes` names. It answers the same bytes for the same item in every release.
 #[must_use]
 pub fn content_digest(authored: &Authored<'_>, excludes: &[MetadataKey]) -> Sha256Digest {
-    digest_over(authored, excludes, json!(authored.content))
+    digest_over(
+        authored,
+        excludes,
+        json!(authored.content),
+        DigestDocument::Legacy,
+    )
 }
 
 /// The version-2 digest of `authored`, over its body's canonical Markdown form, leaving out the
@@ -699,7 +810,7 @@ pub fn canonical_content_digest(authored: &Authored<'_>, excludes: &[MetadataKey
     let content = authored
         .content
         .map_or(Value::Null, canonical::canonical_markdown);
-    digest_over(authored, excludes, content)
+    digest_over(authored, excludes, content, DigestDocument::Legacy)
 }
 
 /// The digest of `authored` under digest `version`, or `None` for a version this release does
@@ -713,6 +824,9 @@ pub fn digest_at(
     match version {
         RAW_DIGEST => Some(content_digest(authored, excludes)),
         CANONICAL_DIGEST => Some(canonical_content_digest(authored, excludes)),
+        VISIBLE_GRAPH_DIGEST => Some(visible_content_digest_reusing(
+            authored, excludes, &mut None,
+        )),
         _ => None,
     }
 }
@@ -728,6 +842,9 @@ pub(crate) fn digest_at_reusing(
 ) -> Option<Sha256Digest> {
     match version {
         CANONICAL_DIGEST => Some(canonical_content_digest_reusing(
+            authored, excludes, canonical,
+        )),
+        VISIBLE_GRAPH_DIGEST => Some(visible_content_digest_reusing(
             authored, excludes, canonical,
         )),
         _ => digest_at(version, authored, excludes),
@@ -747,11 +864,37 @@ pub(crate) fn canonical_content_digest_reusing(
                 .map_or(Value::Null, canonical::canonical_markdown)
         })
         .clone();
-    digest_over(authored, excludes, content)
+    digest_over(authored, excludes, content, DigestDocument::Legacy)
 }
 
-/// The digest of the document both versions share, its `content` member `content`.
-fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value) -> Sha256Digest {
+/// The version-3 document is disjoint from both frozen legacy documents, even without edges.
+pub(crate) fn visible_content_digest_reusing(
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    canonical: &mut Option<Value>,
+) -> Sha256Digest {
+    let content = canonical
+        .get_or_insert_with(|| {
+            authored
+                .content
+                .map_or(Value::Null, canonical::canonical_markdown)
+        })
+        .clone();
+    digest_over(authored, excludes, content, DigestDocument::VisibleGraph)
+}
+
+enum DigestDocument {
+    Legacy,
+    VisibleGraph,
+}
+
+/// The authored document, with a discriminator only for version 3. Legacy documents are frozen.
+fn digest_over(
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    content: Value,
+    document_kind: DigestDocument,
+) -> Sha256Digest {
     let metadata: Map<String, Value> = authored
         .metadata
         .iter()
@@ -782,7 +925,7 @@ fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value
         .collect();
     edges.sort();
     edges.dedup();
-    let document = json!({
+    let mut document = json!({
         "title": authored.title,
         "content": content,
         "answers_digest": answers,
@@ -790,6 +933,9 @@ fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value
         "depends_on": edges,
         "metadata": metadata,
     });
+    if matches!(document_kind, DigestDocument::VisibleGraph) {
+        document["digest_version"] = json!(VISIBLE_GRAPH_DIGEST);
+    }
     Sha256Digest::of(canonical(&document).as_bytes())
 }
 
@@ -1487,7 +1633,7 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
         );
         // A version this release does not implement never reads valid.
         let unknown = Attestation {
-            digest_version: 3,
+            digest_version: 999,
             ..raw.clone()
         };
         assert_eq!(
