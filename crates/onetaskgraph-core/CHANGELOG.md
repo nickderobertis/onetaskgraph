@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.20.1...onetaskgraph-core-v0.20.2) - 2026-12-15
+
+### Fixed
+
+- *(linear)* anchor document approval comments with quoted text ([#4225](https://github.com/nickderobertis/onetaskgraph/pull/4225))
+
 ## [0.20.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.20.0...onetaskgraph-core-v0.20.1) - 2026-12-15
 
 ### Performance
