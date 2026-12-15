@@ -60,6 +60,107 @@ pub(super) const LARGE: usize = 20_000;
 const REVIEW: &str = "plan-review";
 const REVIEW_BAR: &str = "bar-1";
 
+#[test]
+fn a_public_review_uses_only_its_visible_graph_and_detects_each_authored_change_on_both_hosts() {
+    let plan = Plan::host(SMALL, Vec::new(), true);
+    let config_path = plan.sandbox.project().join("onetaskgraph.yaml");
+    let mut configured: Value =
+        serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
+    configured["sources"]["board"]
+        .as_object_mut()
+        .unwrap()
+        .remove("cache");
+    plan.sandbox.project_document(&configured.to_string());
+    plan.place_as_measured();
+    let reviews = plan.attest_every_record(Reviews::Linked);
+    let first = plan.copy_timed();
+    sends_what_a_host_copy_owes("reviewed private graph", 0, &first);
+    let at = counterparts(&first.project, &first.document);
+    let copy = format!("board:{}", at["T-2"]);
+    for native in at.values() {
+        let public = plan.github.body(native).to_string();
+        assert!(!public.contains("notes:"), "private identity in {public}");
+        assert!(
+            !public.contains(&plan.root.to_string_lossy().to_string()),
+            "private path in {public}"
+        );
+    }
+    let original = plan.github.body(&at["T-2"]).as_str().unwrap().to_owned();
+    let check_both = |state: &str| {
+        for private in [true, false] {
+            let mut host = configured.clone();
+            if !private {
+                host["sources"].as_object_mut().unwrap().remove("notes");
+            }
+            plan.sandbox.project_document(&host.to_string());
+            let before = plan.board.calls().len();
+            let output = plan.run(&[
+                "task",
+                "attestation",
+                "check",
+                &copy,
+                "--kind",
+                REVIEW,
+                "--bar",
+                REVIEW_BAR,
+                "--json",
+            ]);
+            assert_eq!(
+                output.status.code(),
+                Some(if state == "valid" { 0 } else { 3 }),
+                "{}",
+                stderr(&output)
+            );
+            let checked: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(checked["state"], state, "private={private}: {checked}");
+            assert_ne!(
+                checked["record"]["content_digest"], reviews["T-2"],
+                "a destination review does not expose its private graph digest"
+            );
+            let read = named_by_item_reads(&plan.board.calls()[before..]);
+            assert!(
+                !read.contains(&at["T-1"]),
+                "checking a review read its dependency endpoint: {read:?}"
+            );
+        }
+        plan.sandbox.project_document(&configured.to_string());
+    };
+    check_both("valid");
+    for change in ["body", "repositories", "quotes", "dependencies"] {
+        match change {
+            "body" => plan
+                .github
+                .edit_body(&at["T-2"], &format!("Tampered prose.\n{original}")),
+            "repositories" => record_repository(
+                &plan,
+                &at["T-2"],
+                "github.com/synthco/another-public-repository",
+            ),
+            "quotes" => plan.github.set_metadata(
+                &at["T-2"],
+                "plan.user-quotes",
+                json!(["A changed request."]),
+            ),
+            _ => {
+                success(&plan.run(&["task", "update", &copy, "--no-depends-on", "--json"]));
+            }
+        }
+        check_both("void");
+        if change == "dependencies" {
+            success(&plan.run(&[
+                "task",
+                "update",
+                &copy,
+                "--depends-on",
+                &format!("board:{}", at["T-1"]),
+                "--json",
+            ]));
+        }
+        plan.github.edit_body(&at["T-2"], &original);
+        check_both("valid");
+    }
+}
+
 /// The records whose review the budgets' own plan also checks through the binary, each by the
 /// noun that checks it: the task the changed re-copy edits, whose review goes void, and the
 /// project, whose review stays valid.
@@ -768,7 +869,7 @@ impl Plan {
                         .await
                         .unwrap_or_else(|error| panic!("attesting {id}: {error}"));
                     let attested = serde_json::to_value(attested).expect("a record serializes");
-                    assert_eq!(attested["record"]["digest_version"], 2, "{id}: {attested}");
+                    assert_eq!(attested["record"]["digest_version"], 3, "{id}: {attested}");
                     digests.insert(id, attested["record"]["content_digest"].clone());
                 }
                 digests
@@ -789,7 +890,7 @@ impl Plan {
                     REVIEW_BAR,
                     "--json",
                 ]);
-                assert_eq!(attested["record"]["digest_version"], 2, "{id}: {attested}");
+                assert_eq!(attested["record"]["digest_version"], 3, "{id}: {attested}");
                 (id, attested["record"]["content_digest"].clone())
             })
             .collect()
@@ -906,7 +1007,7 @@ impl Plan {
             );
             if void != Some(id.as_str()) {
                 assert_eq!(
-                    checked["record"]["digest_version"], 2,
+                    checked["record"]["digest_version"], 3,
                     "{what}: {id}'s review, copied to {copy}: {checked}"
                 );
             }
