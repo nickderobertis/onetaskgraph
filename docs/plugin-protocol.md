@@ -540,8 +540,8 @@ content and its provenance without the answers a regenerate needs. A plain-body 
 
 Document comments are not carried. There is no method for any of these, and none is sent:
 
-- `keeps_document_comments`, which the engine answers itself: a hosted source keeps none;
-- `document_comments`, `add_document_comment`, `edit_document_comment` and
+- `keeps_document_comments` and `batches_document_comments`, which the engine answers itself: a hosted source keeps none;
+- `document_comments`, `document_comments_many`, `add_document_comment`, `edit_document_comment` and
   `delete_document_comment`, the reads and writes of a document's comments that a document
   approval on a GitHub board or Linear is kept in.
 

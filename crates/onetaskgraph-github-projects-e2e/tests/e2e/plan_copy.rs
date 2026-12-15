@@ -937,9 +937,23 @@ impl Plan {
     /// configuration, read from the environment each of its commands is given, and attached to
     /// its simulated clock as its client, held present there as a command is — and detached, as
     /// a command's process exiting detaches, by the engine and its clock being dropped.
-    fn linked<T, F: std::future::Future<Output = T>>(
+    pub(super) fn linked<T, F: std::future::Future<Output = T>>(
         &self,
         work: impl FnOnce(onetaskgraph_core::Engine) -> F,
+    ) -> T {
+        self.linked_using(work, |loaded, clock| {
+            onetaskgraph_core::Engine::build_with_clock(&loaded.config, &loaded.secrets, clock)
+        })
+    }
+
+    /// Link through an older source contract adapter while keeping the same host and clock.
+    pub(super) fn linked_using<T, F: std::future::Future<Output = T>>(
+        &self,
+        work: impl FnOnce(onetaskgraph_core::Engine) -> F,
+        build: impl FnOnce(
+            &onetaskgraph_core::Loaded,
+            &onetaskgraph_plugin_api::SharedClock,
+        ) -> onetaskgraph_core::Engine,
     ) -> T {
         let lease = self.clock.lease(self.client);
         let attached = onetaskgraph_core::process_clock(
@@ -970,11 +984,7 @@ impl Plan {
             .enable_all()
             .build()
             .expect("a runtime")
-            .block_on(work(onetaskgraph_core::Engine::build_with_clock(
-                &loaded.config,
-                &loaded.secrets,
-                &attached,
-            )));
+            .block_on(work(build(&loaded, &attached)));
         drop(attached);
         lease.wait_for_detach();
         answer

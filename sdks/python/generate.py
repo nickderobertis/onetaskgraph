@@ -75,6 +75,7 @@ RESPONSE_ROOTS = {
     # The project's own record — or, with `tasks=True`, one entry per task of the project, the
     # alternate shape below.
     "project_attestation_check": "AttestationCheck",
+    "project_attestation_check_all": "ProjectAttestationBatch",
     # One project's status set on its own, as its source reads it back.
     "project_status_set": "ProjectStatusSet",
     "document_list": "QueryResponseOfQualifiedDocument",
@@ -560,6 +561,14 @@ COMMAND_OPTIONS: dict[tuple[str, ...], dict[str, OptionShape]] = {
     # `project attestation check --tasks` narrows its tasks by the categories each names.
     ("project", "attestation", "check"): {
         "kind": OptionShape(type="str", placeholder="KIND"),
+        "status": OptionShape(type="choice_list", placeholder="CATEGORY"),
+        "not_status": OptionShape(type="choice_list", placeholder="CATEGORY"),
+    },
+    ("project", "attestation", "check-all"): {
+        "require": OptionShape(type="list[str] | tuple[str, ...]", placeholder="KIND[=BAR]"),
+        "metadata": OptionShape(
+            type="list[str] | tuple[str, ...]", placeholder="KEY[/SEGMENT...]=VALUE"
+        ),
         "status": OptionShape(type="choice_list", placeholder="CATEGORY"),
         "not_status": OptionShape(type="choice_list", placeholder="CATEGORY"),
     },
@@ -1054,7 +1063,11 @@ def operands(command: tuple[str, ...]) -> tuple[str, ...]:
             return ("id", "key", "value")
         case ("task" | "project" | "document", "attest"):
             return ("id",)
-        case ("task" | "project" | "document", "attestation", "check"):
+        case ("task" | "project" | "document", "attestation", "check") | (
+            "project",
+            "attestation",
+            "check-all",
+        ):
             return ("id",)
         case ("task", "digest"):
             return ("id",)
@@ -1087,6 +1100,7 @@ def operands(command: tuple[str, ...]) -> tuple[str, ...]:
 # is still passed to the binary as the flag it is, so it is not an operand and is not in the
 # table `operands` answers.
 REQUIRED_OPTIONS: dict[tuple[str, ...], tuple[str, ...]] = {
+    ("project", "attestation", "check-all"): ("require",),
     ("task", "content", "set"): ("file",),
     ("task", "create"): ("project", "title"),
     ("document", "create"): ("project", "title"),

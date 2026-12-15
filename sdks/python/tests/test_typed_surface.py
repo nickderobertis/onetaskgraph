@@ -84,6 +84,7 @@ from onetaskgraph_sdk import (
     PartialWriteError,
     PlannedProject,
     Priority,
+    ProjectAttestationBatch,
     ProjectAttestationCheck,
     ProjectGraph,
     ProjectStatusSet,
@@ -318,6 +319,9 @@ from onetaskgraph_sdk._generated.models import (
     Priority as ModelsPriority,
 )
 from onetaskgraph_sdk._generated.models import (
+    ProjectAttestationBatch as ModelsProjectAttestationBatch,
+)
+from onetaskgraph_sdk._generated.models import (
     ProjectAttestationCheck as ModelsProjectAttestationCheck,
 )
 from onetaskgraph_sdk._generated.models import (
@@ -525,6 +529,7 @@ FROM_ROOT: dict[str, object] = {
     "DocumentApprovalRequest": DocumentApprovalRequest,
     "MemberDeclaration": MemberDeclaration,
     "PlannedProject": PlannedProject,
+    "ProjectAttestationBatch": ProjectAttestationBatch,
     "ProjectAttestationCheck": ProjectAttestationCheck,
     "VoidReason": VoidReason,
     "AuthorKind": AuthorKind,
@@ -646,6 +651,7 @@ FROM_MODELS: dict[str, object] = {
     "DocumentApprovalRequest": ModelsDocumentApprovalRequest,
     "MemberDeclaration": ModelsMemberDeclaration,
     "PlannedProject": ModelsPlannedProject,
+    "ProjectAttestationBatch": ModelsProjectAttestationBatch,
     "ProjectAttestationCheck": ModelsProjectAttestationCheck,
     "VoidReason": ModelsVoidReason,
     "AuthorKind": ModelsAuthorKind,
@@ -829,6 +835,7 @@ MODEL_CLASSES: dict[str, type[BaseModel]] = {
     "DocumentApprovalRequest": DocumentApprovalRequest,
     "MemberDeclaration": MemberDeclaration,
     "PlannedProject": PlannedProject,
+    "ProjectAttestationBatch": ProjectAttestationBatch,
     "ProjectAttestationCheck": ProjectAttestationCheck,
     "CacheCleared": CacheCleared,
     "CacheUse": CacheUse,
@@ -929,6 +936,7 @@ MODELS_MODEL_CLASSES: dict[str, type[BaseModel]] = {
     "DocumentApprovalRequest": ModelsDocumentApprovalRequest,
     "MemberDeclaration": ModelsMemberDeclaration,
     "PlannedProject": ModelsPlannedProject,
+    "ProjectAttestationBatch": ModelsProjectAttestationBatch,
     "ProjectAttestationCheck": ModelsProjectAttestationCheck,
     "CacheCleared": ModelsCacheCleared,
     "CacheUse": ModelsCacheUse,

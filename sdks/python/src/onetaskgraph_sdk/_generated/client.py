@@ -42,6 +42,7 @@ if TYPE_CHECKING:
         ParentsSet,
         PlannedProject,
         Priority,
+        ProjectAttestationBatch,
         ProjectAttestationCheck,
         ProjectGraph,
         ProjectStatusSet,
@@ -95,6 +96,7 @@ POSITIONALS: dict[tuple[str, ...], tuple[str, ...]] = {
     ("project", "answers"): ("id",),
     ("project", "attest"): ("id",),
     ("project", "attestation", "check"): ("id",),
+    ("project", "attestation", "check-all"): ("id",),
     ("project", "copy"): ("id",),
     ("project", "create"): ("source",),
     ("project", "deps"): ("id",),
@@ -2129,6 +2131,318 @@ class GeneratedClient:
             state=state,
             status=status,
             tasks=tasks,
+        )
+
+    @overload
+    async def project_attestation_check_all(
+        self,
+        id: GlobalId | str,
+        require: list[str] | tuple[str, ...],
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        metadata: list[str] | tuple[str, ...] | None = None,
+        not_status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[False] | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        state: list[Literal["valid", "void", "absent"]]
+        | tuple[Literal["valid", "void", "absent"], ...]
+        | None = None,
+        status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+    ) -> ProjectAttestationBatch: ...
+
+    @overload
+    async def project_attestation_check_all(
+        self,
+        id: GlobalId | str,
+        require: list[str] | tuple[str, ...],
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        metadata: list[str] | tuple[str, ...] | None = None,
+        not_status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: Literal[True],
+        set: list[str] | tuple[str, ...] | None = None,
+        state: list[Literal["valid", "void", "absent"]]
+        | tuple[Literal["valid", "void", "absent"], ...]
+        | None = None,
+        status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+    ) -> ProjectAttestationBatch | SanitizeDryRun: ...
+
+    @overload
+    async def project_attestation_check_all(
+        self,
+        id: GlobalId | str,
+        require: list[str] | tuple[str, ...],
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        metadata: list[str] | tuple[str, ...] | None = None,
+        not_status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        state: list[Literal["valid", "void", "absent"]]
+        | tuple[Literal["valid", "void", "absent"], ...]
+        | None = None,
+        status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+    ) -> ProjectAttestationBatch | SanitizeDryRun: ...
+
+    async def project_attestation_check_all(
+        self,
+        id: GlobalId | str,
+        require: list[str] | tuple[str, ...],
+        *,
+        default_sources: list[str] | tuple[str, ...] | None = None,
+        metadata: list[str] | tuple[str, ...] | None = None,
+        not_status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+        page_size: int | None = None,
+        reject: list[str] | tuple[str, ...] | None = None,
+        replace: list[str] | tuple[str, ...] | None = None,
+        sanitize_dry_run: bool | None = None,
+        set: list[str] | tuple[str, ...] | None = None,
+        state: list[Literal["valid", "void", "absent"]]
+        | tuple[Literal["valid", "void", "absent"], ...]
+        | None = None,
+        status: list[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ]
+        ]
+        | tuple[
+            Literal[
+                "draft",
+                "backlog",
+                "todo",
+                "queued",
+                "in-progress",
+                "in-review",
+                "done",
+                "cancelled",
+                "unknown",
+            ],
+            ...,
+        ]
+        | None = None,
+    ) -> ProjectAttestationBatch | SanitizeDryRun:
+        """Run ``onetaskgraph project attestation check-all``."""
+        return await self._invoke(
+            ["project", "attestation", "check-all"],
+            _models.ProjectAttestationBatch | _models.SanitizeDryRun,
+            id=id,
+            require=require,
+            default_sources=default_sources,
+            metadata=_strings("project_attestation_check_all", "metadata", metadata),
+            not_status=not_status,
+            page_size=page_size,
+            reject=reject,
+            replace=replace,
+            sanitize_dry_run=sanitize_dry_run,
+            set=set,
+            state=state,
+            status=status,
         )
 
     @overload

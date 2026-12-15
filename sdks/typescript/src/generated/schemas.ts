@@ -109,6 +109,7 @@ export type RuntimeSchemaRoot =
   | "Predicate"
   | "Priority"
   | "Project"
+  | "ProjectAttestationBatch"
   | "ProjectAttestationCheck"
   | "ProjectGraph"
   | "ProjectQuery"
@@ -16205,6 +16206,221 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "private"
           }
         ]
+      }
+    }
+  },
+  "ProjectAttestationBatch": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "ProjectAttestationBatch",
+    "description": "A project, its selected tasks and its selected documents, across all requested kinds.",
+    "type": "object",
+    "properties": {
+      "project": {
+        "description": "The project checked.",
+        "$ref": "#/$defs/GlobalId"
+      },
+      "entries": {
+        "description": "Item-major, then requirement order. Task state filters apply to each kind's answer.",
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/ProjectRecordCheck"
+        }
+      }
+    },
+    "required": [
+      "project",
+      "entries"
+    ],
+    "$defs": {
+      "GlobalId": {
+        "description": "One item, qualified by the source it came from.\n\nRendered `<source>:<native>` and parsed by splitting on the **first** colon,\nso a native id may contain colons freely.",
+        "type": "string"
+      },
+      "ProjectRecordCheck": {
+        "description": "One entry in a whole-project check.",
+        "type": "object",
+        "properties": {
+          "id": {
+            "description": "The qualified item id.",
+            "$ref": "#/$defs/GlobalId"
+          },
+          "record": {
+            "description": "Which record was checked.",
+            "$ref": "#/$defs/AttestationRecord"
+          },
+          "kind": {
+            "description": "The kind asked about.",
+            "$ref": "#/$defs/AttestationKind"
+          },
+          "state": {
+            "description": "What the check found.",
+            "$ref": "#/$defs/AttestationState"
+          },
+          "reason": {
+            "description": "Why the record is void; null for other states.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/VoidReason"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "attestation": {
+            "description": "The held attestation, omitted when absent.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/Attestation"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "required": [
+          "id",
+          "record",
+          "kind",
+          "state"
+        ]
+      },
+      "AttestationRecord": {
+        "description": "The record whose attestation a whole-project check answers.",
+        "oneOf": [
+          {
+            "description": "The project itself.",
+            "type": "string",
+            "const": "project"
+          },
+          {
+            "description": "A task filed under the project.",
+            "type": "string",
+            "const": "task"
+          },
+          {
+            "description": "A document of the project.",
+            "type": "string",
+            "const": "document"
+          }
+        ]
+      },
+      "AttestationKind": {
+        "description": "One kind of attestation, such as `plan-review` or `design-approval`: one to 200 letters,\ndigits, `.`, `_` or `-`.",
+        "type": "string"
+      },
+      "AttestationState": {
+        "description": "What a check of one kind of attestation found.",
+        "oneOf": [
+          {
+            "description": "A record of the kind is there, the item's authored content is the content it cleared,\nand the bar asked about, when one was, is the bar it cleared it against.",
+            "type": "string",
+            "const": "valid"
+          },
+          {
+            "description": "A record of the kind is there and no longer holds: `reason` says why.",
+            "type": "string",
+            "const": "void"
+          },
+          {
+            "description": "The item holds no record of the kind.",
+            "type": "string",
+            "const": "absent"
+          }
+        ]
+      },
+      "VoidReason": {
+        "description": "Why a record of an attestation no longer holds.",
+        "oneOf": [
+          {
+            "description": "The item's authored content is not the content the record cleared.",
+            "type": "string",
+            "const": "content-moved"
+          },
+          {
+            "description": "The bar asked about is not the bar the record cleared the content against.",
+            "type": "string",
+            "const": "bar-moved"
+          }
+        ]
+      },
+      "Attestation": {
+        "description": "One attestation: who cleared the item's authored content, when, which content and against\nwhich bar.",
+        "type": "object",
+        "properties": {
+          "kind": {
+            "description": "The kind of attestation this is; the key it is held under.",
+            "$ref": "#/$defs/AttestationKind"
+          },
+          "by": {
+            "description": "Who attested, as the caller labels them.",
+            "$ref": "#/$defs/AttestationLabel"
+          },
+          "at": {
+            "description": "When it was recorded, in RFC 3339 to the second.",
+            "type": "string",
+            "format": "date-time"
+          },
+          "content_digest": {
+            "description": "The digest of the item's authored content when it was recorded, computed by the store\n(see the module's documentation).",
+            "$ref": "#/$defs/Sha256Digest"
+          },
+          "digest_version": {
+            "description": "Which digest `content_digest` is: `1` over the raw body, the version a record naming none\nis, or `2` over its canonical Markdown form. Left out when it is `1`.",
+            "type": "integer",
+            "format": "uint32",
+            "minimum": 0,
+            "default": 1
+          },
+          "bar": {
+            "description": "The fingerprint of the bar the content was cleared against, as the caller gave it.",
+            "$ref": "#/$defs/AttestationLabel"
+          },
+          "note": {
+            "description": "What the attester added, when they added anything.",
+            "anyOf": [
+              {
+                "$ref": "#/$defs/AttestationNote"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "excludes": {
+            "description": "The caller-owned metadata keys left out of `content_digest`, sorted; empty when none\nwere.",
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/MetadataKey"
+            },
+            "default": []
+          }
+        },
+        "required": [
+          "kind",
+          "by",
+          "at",
+          "content_digest",
+          "bar"
+        ]
+      },
+      "AttestationLabel": {
+        "description": "Who attested, or the fingerprint of a bar: one line of one to 200 characters, not blank.",
+        "type": "string"
+      },
+      "Sha256Digest": {
+        "description": "`sha256:` and 64 lowercase hex digits.",
+        "type": "string",
+        "pattern": "^sha256:[0-9a-f]{64}$"
+      },
+      "AttestationNote": {
+        "description": "What an attester adds: text of any length and any number of lines, not blank.",
+        "type": "string"
+      },
+      "MetadataKey": {
+        "description": "One caller-owned metadata key: `<namespace>.<name>`, at least two non-empty segments\nseparated by dots, whose first segment is not [`MetadataKey::RESERVED_NAMESPACE`].\n\nValidated wherever one is built, deserialized included, so a plugin handed one never has\nto ask whether it names a key this product owns.",
+        "type": "string"
       }
     }
   },

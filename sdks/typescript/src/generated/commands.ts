@@ -52,6 +52,7 @@ export const binaryCommands = [
   "project metadata set",
   "project attest",
   "project attestation check",
+  "project attestation check-all",
   "project status set",
   "project create",
   "project render",

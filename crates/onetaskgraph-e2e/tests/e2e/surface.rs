@@ -335,7 +335,7 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 80);
+    assert_eq!(bundle["version"], 81);
     // Version 80: an attestation's `digest_version`, the digest its `content_digest` is.
     let attestation = &bundle["roots"]["Attestation"];
     assert!(
@@ -632,6 +632,7 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
             "project metadata set",
             "project attest",
             "project attestation check",
+            "project attestation check-all",
             "project status set",
             "project create",
             "project render",

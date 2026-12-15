@@ -921,8 +921,8 @@ pub fn largest_page_sizes() -> Variables {
         ("lookupFirst".to_owned(), ORIGIN_LOOKUPS_PAGE_SIZE),
         ("memberFirst".to_owned(), MEMBER_PAGE_SIZE),
     ]);
-    // Each slot of the batched search pages at most a whole page of GitHub's.
-    for slot in 0..SEARCH_BATCH {
+    // Each slot of a batched search or document comment read pages at most 100 rows.
+    for slot in 0..100 {
         sizes.insert(format!("first{slot}"), MAX_PAGE_SIZE);
     }
     for slot in 0..SEARCH_BATCH_ORIGINS {
@@ -2340,6 +2340,27 @@ pub mod graphql {
         issue_comment!(),
         r#"}pageInfo{hasNextPage endCursor}}}}}"#
     );
+    // Each connection has its own cursor; finished documents disappear on the next round.
+    macro_rules! document_comment_variables {
+        ($($n:literal)*) => { concat!($("$id", stringify!($n), ":ID!,$after", stringify!($n),
+            ":String,$first", stringify!($n), ":Int!,$send", stringify!($n), ":Boolean!,",)*) };
+    }
+    macro_rules! document_comment_slots {
+        ($($n:literal)*) => { concat!($("d", stringify!($n), ":node(id:$id", stringify!($n),
+            ") @include(if:$send", stringify!($n), "){__typename ... on Issue{comments(first:$first", stringify!($n), ",after:$after",
+            stringify!($n), "){nodes{", issue_comment!(), "}pageInfo{hasNextPage endCursor}}}}",)*) };
+    }
+
+    /// A page of comments on up to 100 listed documents, with the token's identity in the
+    /// same read. At most 10,000 comment nodes, below GitHub's 500,000-node ceiling.
+    pub const DOCUMENT_COMMENTS: &str = concat!(
+        "query(",
+        document_comment_variables!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99),
+        "){viewer{login}",
+        document_comment_slots!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99),
+        "}"
+    );
+
     /// One issue by its own node id, with a page of its comments: what `task show` and a
     /// comment listing read, in one request.
     ///
@@ -3170,7 +3191,7 @@ pub mod graphql {
     /// `documents_are_all_inventoried` reads this file back and fails naming any `pub
     /// const` here that this list omits, so the two cannot part — which is the same guard
     /// `CATEGORIES` carries, in the one shape available to a set of `&str` constants.
-    pub const DOCUMENTS: [(&str, &str); 73] = [
+    pub const DOCUMENTS: [(&str, &str); 74] = [
         (USER_IDS, "looking up the people an assignee write names"),
         (
             ISSUE_RELATIONS,
@@ -3279,6 +3300,7 @@ pub mod graphql {
         (DELETE_ISSUE, "deleting an issue"),
         (DELETE_ISSUES, "deleting several issues together"),
         (ISSUE_COMMENTS, "reading a task's or a document's comments"),
+        (DOCUMENT_COMMENTS, "reading document comments together"),
         (VIEWER_LOGIN, "reading the login the token signs in as"),
         (ISSUE_DETAIL, "reading one issue with its comments"),
         (
@@ -18222,6 +18244,96 @@ impl TaskSource for GitHubProjectsSource {
     /// A board's documents are issues, and an issue keeps comments.
     fn keeps_document_comments(&self) -> bool {
         true
+    }
+
+    fn batches_document_comments(&self) -> bool {
+        true
+    }
+
+    async fn document_comments_many(
+        &self,
+        documents: &[(NativeId, PageRequest)],
+    ) -> Result<Vec<Option<Page<DocumentComment>>>, SourceError> {
+        let mut answers = Vec::with_capacity(documents.len());
+        for batch in documents.chunks(100) {
+            let mut variables = json!({});
+            // A listing already resolved these ids. A direct caller may supply other ids;
+            // keep the single-document membership and draft checks at that boundary too.
+            let mut resolved = Vec::with_capacity(batch.len());
+            for (id, page) in batch {
+                validate_page(page)?;
+                let cached = self.resolved_cache()?.get(id).cloned();
+                resolved.push(match cached {
+                    Some(item) if item.kind != BoardKind::Document => None,
+                    Some(item) if item.content_kind == ContentKind::DraftIssue => {
+                        return Err(self.draft_has_no_comments(id));
+                    }
+                    Some(item) => Some(item.id),
+                    None => self.commented_document(id).await?,
+                });
+            }
+            if resolved.iter().all(Option::is_none) {
+                answers.extend(batch.iter().map(|_| None));
+                continue;
+            }
+            for index in 0..100 {
+                let entry = batch.get(index);
+                let issue = resolved.get(index).and_then(Option::as_ref);
+                variables[format!("id{index}")] = json!(issue.map_or("", |id| id.0.as_str()));
+                variables[format!("send{index}")] = json!(issue.is_some());
+                variables[format!("first{index}")] =
+                    json!(entry.map_or(1, |(_, page)| page.limit.min(MAX_PAGE_SIZE)));
+                variables[format!("after{index}")] = json!(
+                    entry
+                        .and_then(|(_, page)| page.cursor.as_ref())
+                        .map(|c| c.0.as_str())
+                );
+            }
+            let data = match self.graphql(graphql::DOCUMENT_COMMENTS, variables).await {
+                Ok(data) => data,
+                Err(error) if unresolvable_node(&error) => {
+                    // GitHub can refuse the whole nodes request when one id disappeared.
+                    // Preserve the single-document missing/error answer for each input.
+                    for (id, page) in batch {
+                        answers.push(self.document_comments(id, page).await?);
+                    }
+                    continue;
+                }
+                Err(error) => return Err(error),
+            };
+            let viewer = required_str(
+                data.get("viewer").ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub answered document comments without viewer".into(),
+                })?,
+                "login",
+            )?;
+            for (index, (id, page)) in batch.iter().enumerate() {
+                if resolved[index].is_none() {
+                    answers.push(None);
+                    continue;
+                }
+                let node = data
+                    .get(format!("d{index}"))
+                    .ok_or_else(|| SourceError::Malformed {
+                        message: format!("GitHub answered document comments without {}", id.0),
+                    })?;
+                if node.is_null() {
+                    answers.push(None);
+                } else {
+                    let read =
+                        comment_page(node, &id.0, page.cursor.as_ref().map(|c| c.0.as_str()))?;
+                    answers.push(Some(Page {
+                        items: read
+                            .items
+                            .into_iter()
+                            .map(|comment| written_by(comment, viewer))
+                            .collect(),
+                        next: read.next,
+                    }));
+                }
+            }
+        }
+        Ok(answers)
     }
 
     /// One page of the document issue's own comments, oldest first, by GitHub's own cursor —

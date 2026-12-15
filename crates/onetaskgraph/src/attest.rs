@@ -105,6 +105,58 @@ pub(crate) async fn check_project(
     Ok(exit(checked.is_valid()))
 }
 
+/// `project attestation check-all`.
+pub(crate) async fn check_project_batch(
+    out: &mut impl Write,
+    loaded: &Loaded,
+    args: &crate::cli::ProjectAttestationBatchArgs,
+) -> Result<u8, Failure> {
+    use onetaskgraph_core::attestation::{AttestationRequirement, ProjectAttestationBatch};
+    let id = qualified(&args.id)?;
+    let requirements = args
+        .requirements
+        .iter()
+        .map(|value| {
+            let (name, wanted) = value
+                .split_once('=')
+                .map_or((value.as_str(), None), |(kind, bar)| (kind, Some(bar)));
+            Ok(AttestationRequirement {
+                kind: kind(name)?,
+                bar: bar(wanted)?,
+            })
+        })
+        .collect::<Result<Vec<_>, Failure>>()?;
+    let filter = TaskCheckFilter {
+        statuses: args.status.iter().map(|status| status.category()).collect(),
+        not_statuses: args
+            .not_status
+            .iter()
+            .map(|status| status.category())
+            .collect(),
+        states: args.state.iter().map(|&state| state.into()).collect(),
+    };
+    let checked = engine(loaded)
+        .check_project_attestations_batch(&id, &requirements, &filter, &args.metadata)
+        .await
+        .map_err(|error| Failure::from(&error))?;
+    let text = |checked: &ProjectAttestationBatch| {
+        checked
+            .entries
+            .iter()
+            .map(|entry| {
+                format!(
+                    "{}\t{:?}\t{}\t{:?}\t{:?}",
+                    entry.id, entry.record, entry.kind, entry.state, entry.reason
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let rendered = rendering(loaded, &checked, text, "the batched attestation check")?;
+    emit(out, rendered.trim_end(), "the batched attestation check")?;
+    Ok(exit(checked.is_valid()))
+}
+
 /// `task digest`: the digest an attestation would record, read on its own — under `--json`,
 /// `{id, content_digest, excludes}`.
 pub(crate) async fn digest(

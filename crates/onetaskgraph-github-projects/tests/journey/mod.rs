@@ -799,6 +799,12 @@ pub fn dry_run_variables(document: &str) -> Value {
     for slot in 0..onetaskgraph_github_projects::DETAIL_BATCH {
         bind(&format!("id{slot}"), json!("node-count-reconciliation"));
     }
+    // The document-comment query prices a full page of documents, with every slot enabled.
+    for slot in 0..onetaskgraph_github_projects::MAX_PAGE_SIZE {
+        bind(&format!("id{slot}"), json!("node-count-reconciliation"));
+        bind(&format!("send{slot}"), json!(true));
+        bind(&format!("after{slot}"), Value::Null);
+    }
     // A read by issue reference names each of its slots, every one an issue of a repository.
     for slot in 0..onetaskgraph_github_projects::REFERENCE_BATCH {
         bind(&format!("owner{slot}"), json!("github"));
