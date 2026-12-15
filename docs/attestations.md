@@ -126,7 +126,11 @@ Body, repository, caller quote metadata and dependency changes still void the re
 Versions 1 and 2 keep their released algorithms, including lineage and private correspondence
 resolution. A legacy board review with dependencies may be valid on the authoring host and
 void on a host without its private source; a missing or ambiguous correspondence can also
-make it void on the authoring host. No legacy review is upgraded merely by checking it.
+make it void on the authoring host. For the released private-copy fixtures with no public
+origin and exactly one authoring-side correspondence, the dependent review is valid with
+authoring configured and void (`content-moved`) when authoring is absent or empty; changes
+to body, repositories, quote metadata or dependencies leave it void on both hosts.
+No legacy review is upgraded merely by checking it.
 Record one fresh attestation directly on the board copy to bind its visible graph under
 version 3: no authoring record is needed, and that review checks on either host. A changed
 body, repository, quote metadata or dependency never becomes valid through that compatibility
