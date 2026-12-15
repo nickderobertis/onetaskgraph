@@ -6,11 +6,15 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 import argparse
+from functools import cache
 import json
+import platform
 import shlex
 import subprocess
 import sys
 import time
+
+from release_products import bash_executable
 
 
 @dataclass(frozen=True)
@@ -44,14 +48,26 @@ def guards(project: Path) -> list[Guard]:
     return parsed
 
 
+@cache
+def bash() -> str:
+    return bash_executable(platform.system())
+
+
+def resolve(arguments: tuple[str, ...]) -> tuple[str, ...]:
+    # Without a shell, Windows finds System32's WSL launcher before Git Bash for a bare `bash`.
+    if arguments[0] == 'bash':
+        return (bash(), *arguments[1:])
+    return arguments
+
+
 def run(guard: Guard, root: Path) -> Result:
     try:
         completed = subprocess.run(
-            guard.arguments, cwd=root, capture_output=True, text=True,
+            resolve(guard.arguments), cwd=root, capture_output=True, text=True,
             encoding='utf-8', errors='replace', check=False,
         )
         return Result(guard, completed.returncode, completed.stdout + completed.stderr)
-    except OSError as error:
+    except (OSError, ValueError) as error:
         return Result(guard, 1, str(error))
 
 

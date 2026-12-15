@@ -1,7 +1,9 @@
 """Drive the bounded guard runner with real subprocesses and scratch manifests."""
 from pathlib import Path
 import json
+import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -118,6 +120,57 @@ if number == 1:
             self.assertIn('next:', result.stderr)
             self.assertTrue((root / 'completed').is_file())
 
+    def test_a_bash_guard_runs_git_bash_on_windows_even_when_a_wsl_launcher_comes_first(self):
+        with tempfile.TemporaryDirectory(prefix='script-guards-bash-') as directory:
+            # macOS hands out /var/folders, which the resolver reads as /private/var.
+            root = Path(directory).resolve()
+            (root / 'scripts').mkdir()
+            project = root / 'scripts' / 'project.json'
+            project.write_text(json.dumps({'metadata': {'testCommands': [
+                shlex.join(['bash', '-c', 'printf ran > ran']),
+            ]}}), encoding='utf-8')
+            if sys.platform == 'win32':
+                # The real runner on the real host: a bare `bash` would be System32's WSL launcher.
+                result = subprocess.run([PYTHON_EXECUTABLE, str(RUNNER), '--project', str(project)],
+                                        capture_output=True, text=True, encoding='utf-8', check=False, timeout=60)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertEqual((root / 'ran').read_text(encoding='utf-8'), 'ran')
+                return
+            # Elsewhere the runner is told it is on Windows, with a WSL-style launcher first on PATH
+            # and Git for Windows' layout after it, as the hosted Windows runner has them.
+            launchers = root / 'launchers'
+            launchers.mkdir()
+            wsl = launchers / 'bash'
+            wsl.write_text('#!/bin/sh\necho unexpected-WSL >&2\nexit 91\n', encoding='utf-8')
+            wsl.chmod(0o755)
+            git = root / 'Git' / 'cmd' / 'git'
+            git.parent.mkdir(parents=True)
+            git.write_text('#!/bin/sh\nexit 0\n', encoding='utf-8')
+            git.chmod(0o755)
+            selected = root / 'Git' / 'bin' / 'bash.exe'
+            selected.parent.mkdir()
+            shutil.copy2(shutil.which('bash'), selected)
+            as_windows = ('import platform, runpy, sys\n'
+                          'platform.system = lambda: "Windows"\n'
+                          'sys.argv = sys.argv[1:]\n'
+                          'sys.path.insert(0, str(__import__("pathlib").Path(sys.argv[0]).parent))\n'
+                          'runpy.run_path(sys.argv[0], run_name="__main__")\n')
+            command = [PYTHON_EXECUTABLE, '-c', as_windows, str(RUNNER), '--project', str(project)]
+            environment = {**os.environ, 'PATH': os.pathsep.join([str(launchers), str(git.parent)])}
+            result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
+                                    check=False, timeout=30, env=environment)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertNotIn('unexpected-WSL', result.stdout + result.stderr)
+            self.assertEqual((root / 'ran').read_text(encoding='utf-8'), 'ran')
+            (root / 'ran').unlink()
+            selected.unlink()
+            missing = subprocess.run(command, capture_output=True, text=True, encoding='utf-8',
+                                     check=False, timeout=30, env=environment)
+            self.assertEqual(missing.returncode, 1)
+            self.assertIn('Git Bash could not be found beside git', missing.stderr)
+            self.assertIn('next:', missing.stderr)
+            self.assertNotIn('unexpected-WSL', missing.stderr)
+            self.assertFalse((root / 'ran').exists())
 
 if __name__ == '__main__':
     unittest.main()
