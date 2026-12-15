@@ -68,7 +68,7 @@ def main() -> int:
         return 1
     started = time.monotonic()
     failed = False
-    # Each guard owns its scratch trees; bounding the lanes leaves a core for other CI work.
+    # Each guard owns its scratch trees; bound their IO and nested schedulers during CI.
     with ThreadPoolExecutor(max_workers=3) as pool:
         futures = [pool.submit(run, guard, project.parent.parent) for guard in pending]
         for future in as_completed(futures):
