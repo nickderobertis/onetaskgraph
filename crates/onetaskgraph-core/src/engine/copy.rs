@@ -5073,7 +5073,7 @@ impl Engine {
     ///
     /// Paged by this engine's own token for the reason the member walk above is, and the
     /// note there says why.
-    async fn project_documents(
+    pub(super) async fn project_documents(
         &self,
         project: &GlobalId,
     ) -> Result<Vec<Qualified<Document>>, EngineError> {

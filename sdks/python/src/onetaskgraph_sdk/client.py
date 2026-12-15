@@ -23,6 +23,7 @@ REPORTING_EXITS: dict[tuple[str, ...], frozenset[int]] = {
     # A migration answers its report on exit 1, when an item could not be rewritten.
     ("sources", "migrate"): frozenset({1}),
     # A check answers its record on exit 3 when it is not valid — void or absent.
+    ("project", "attestation", "check-all"): frozenset({3}),
     **{(noun, "attestation", "check"): frozenset({3}) for noun in ("task", "project", "document")},
     # A validation answers its refusal on exit 2, when the answers do not conform.
     ("template", "validate"): frozenset({2}),
@@ -169,6 +170,7 @@ NOT_PARTIAL_WRITE_COMMANDS: frozenset[tuple[str, ...]] = frozenset(
         # A read: exit 3 says the record is not valid, never that anything was written.
         ("task", "attestation", "check"),
         ("project", "attestation", "check"),
+        ("project", "attestation", "check-all"),
         ("document", "attestation", "check"),
         # A read of the key an approval is recorded by, writing nothing.
         ("document", "approval", "snapshot"),

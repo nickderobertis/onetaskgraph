@@ -479,6 +479,92 @@ impl ProjectAttestationCheck {
     }
 }
 
+/// One kind to check, with its own optional bar.
+#[derive(Debug, Clone)]
+pub struct AttestationRequirement {
+    /// The attestation kind.
+    pub kind: AttestationKind,
+    /// Require this bar when supplied.
+    pub bar: Option<AttestationLabel>,
+}
+
+/// The record whose attestation a whole-project check answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AttestationRecord {
+    /// The project itself.
+    Project,
+    /// A task filed under the project.
+    Task,
+    /// A document of the project.
+    Document,
+}
+
+impl From<onetaskgraph_plugin_api::MetadataRecord> for AttestationRecord {
+    fn from(record: onetaskgraph_plugin_api::MetadataRecord) -> Self {
+        use onetaskgraph_plugin_api::MetadataRecord;
+        match record {
+            MetadataRecord::Project => Self::Project,
+            MetadataRecord::Task => Self::Task,
+            MetadataRecord::Document => Self::Document,
+        }
+    }
+}
+
+/// One entry in a whole-project check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectRecordCheck {
+    /// The qualified item id.
+    pub id: GlobalId,
+    /// Which record was checked.
+    pub record: AttestationRecord,
+    /// The kind asked about.
+    pub kind: AttestationKind,
+    /// What the check found.
+    pub state: AttestationState,
+    /// Why the record is void; null for other states.
+    pub reason: Option<VoidReason>,
+    /// The held attestation, omitted when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attestation: Option<Attestation>,
+}
+
+impl ProjectRecordCheck {
+    pub(crate) fn new(
+        id: GlobalId,
+        record: onetaskgraph_plugin_api::MetadataRecord,
+        check: AttestationCheck,
+    ) -> Self {
+        Self {
+            id,
+            record: record.into(),
+            kind: check.kind,
+            state: check.state,
+            reason: check.reason,
+            attestation: check.record,
+        }
+    }
+}
+
+/// A project, its selected tasks and its selected documents, across all requested kinds.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ProjectAttestationBatch {
+    /// The project checked.
+    pub project: GlobalId,
+    /// Item-major, then requirement order. Task state filters apply to each kind's answer.
+    pub entries: Vec<ProjectRecordCheck>,
+}
+
+impl ProjectAttestationBatch {
+    /// Whether every included answer is valid.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        self.entries
+            .iter()
+            .all(|entry| entry.state == AttestationState::Valid)
+    }
+}
+
 /// Which tasks `project attestation check --tasks` keeps: `--status`, `--not-status` and
 /// `--state`. Each list left empty keeps every task; a task is kept when it passes all three.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

@@ -1573,6 +1573,13 @@ pub enum ProjectAttestationCommand {
     /// Check one kind of attestation on the project — or, with --tasks, on every task filed
     /// under it, one entry per task. Exit 0 only when every record checked is valid, else 3.
     Check(ProjectAttestationCheckArgs),
+    /// Check the project, its tasks and its documents together, for several kinds and bars.
+    /// Read each listing and document comments once across kinds. Exit 0 if all are valid, else 3.
+    ///
+    /// With --json, answers {project, entries}; each entry names its qualified id, record
+    /// (project, task or document), kind, state and reason. Each --require KIND[=BAR] checks
+    /// its own optional bar. Task filters apply only to tasks; --metadata selects documents.
+    CheckAll(ProjectAttestationBatchArgs),
 }
 
 /// `onetaskgraph task attestation check` and `document attestation check`.
@@ -1640,6 +1647,29 @@ pub struct ProjectAttestationCheckArgs {
     /// The exit is still 0 only when every task listed is `valid`.
     #[arg(long, value_name = "STATE", requires = "tasks")]
     pub state: Vec<CheckStateArg>,
+}
+
+/// `project attestation check-all`.
+#[derive(Debug, Args)]
+pub struct ProjectAttestationBatchArgs {
+    /// The project's qualified id.
+    #[arg(value_name = "ID")]
+    pub id: String,
+    /// Kind and optional bar, KIND[=BAR]. Repeat for several independent requirements.
+    #[arg(long = "require", value_name = "KIND[=BAR]", required = true)]
+    pub requirements: Vec<String>,
+    /// Keep tasks at these status categories; repeat for several.
+    #[arg(long, value_name = "CATEGORY")]
+    pub status: Vec<StatusArg>,
+    /// Leave out tasks at these status categories.
+    #[arg(long = "not-status", value_name = "CATEGORY")]
+    pub not_status: Vec<StatusArg>,
+    /// Keep task answers in these states, independently for each kind.
+    #[arg(long, value_name = "STATE")]
+    pub state: Vec<CheckStateArg>,
+    /// Keep documents matching every metadata predicate, as `document list --metadata`.
+    #[arg(long = "metadata", value_name = "KEY[/SEGMENT...]=VALUE", value_parser = metadata_match)]
+    pub metadata: Vec<MetadataMatch>,
 }
 
 /// An attestation check's state, as the command line spells it: a mirror of

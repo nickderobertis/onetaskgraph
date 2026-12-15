@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from .parents_set import ParentsSet as ParentsSet
     from .planned_project import PlannedProject as PlannedProject
     from .priority import Priority as Priority
+    from .project_attestation_batch import ProjectAttestationBatch as ProjectAttestationBatch
     from .project_attestation_check import ProjectAttestationCheck as ProjectAttestationCheck
     from .project_graph import ProjectGraph as ProjectGraph
     from .project_status_set import ProjectStatusSet as ProjectStatusSet
@@ -187,6 +188,7 @@ __all__ = [
     "ParentsSet",
     "PlannedProject",
     "Priority",
+    "ProjectAttestationBatch",
     "ProjectAttestationCheck",
     "ProjectGraph",
     "ProjectStatusSet",
@@ -303,6 +305,7 @@ _MODULES: dict[str, tuple[str, str]] = {
     "ParentsSet": ("parents_set", "ParentsSet"),
     "PlannedProject": ("planned_project", "PlannedProject"),
     "Priority": ("priority", "Priority"),
+    "ProjectAttestationBatch": ("project_attestation_batch", "ProjectAttestationBatch"),
     "ProjectAttestationCheck": ("project_attestation_check", "ProjectAttestationCheck"),
     "ProjectGraph": ("project_graph", "ProjectGraph"),
     "ProjectStatusSet": ("project_status_set", "ProjectStatusSet"),

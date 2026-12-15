@@ -276,3 +276,27 @@ def test_a_dependent_task_copied_out_of_a_private_folder_keeps_its_review(
     run(client.task_update(copies[1], depends_on=[copies[2]]))
     moved = run(client.task_attestation_check(copies[1], "plan-review", bar="bar-1"))
     assert (moved.state, moved.reason) == (AttestationState("void"), VoidReason("content-moved"))
+
+
+def test_whole_project_check_uses_each_bar_and_returns_absent_answers(
+    binary: Path, tmp_path: Path
+) -> None:
+    """Each kind has its own bar, with exit 3 still returned as a typed batch answer."""
+    setup = plan(binary, tmp_path)
+    run(setup.client.project_attest(setup.project, "batch-a", "reviewer", "bar-a"))
+    run(setup.client.task_attest(setup.task, "batch-b", "reviewer", "bar-b"))
+    answer = run(
+        setup.client.project_attestation_check_all(
+            setup.project, require=["batch-a=bar-a", "batch-b=wrong-bar"]
+        )
+    ).model_dump(mode="json")
+    assert len(answer["entries"]) == 4
+    assert {
+        (entry["record"], entry["kind"], entry["state"], entry["reason"])
+        for entry in answer["entries"]
+    } == {
+        ("project", "batch-a", "valid", None),
+        ("project", "batch-b", "absent", None),
+        ("task", "batch-a", "absent", None),
+        ("task", "batch-b", "void", "bar-moved"),
+    }

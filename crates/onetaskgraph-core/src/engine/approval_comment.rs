@@ -195,6 +195,30 @@ impl Engine {
         }
     }
 
+    /// Interpret an already read collection exactly as the single-document check does.
+    pub(super) fn read_comment_record(
+        id: &GlobalId,
+        kind: &AttestationKind,
+        comments: &[DocumentComment],
+    ) -> Result<Option<Attestation>, EngineError> {
+        let held: Vec<Found> = comments
+            .iter()
+            .filter_map(|comment| {
+                trusted(comment, kind)
+                    .filter(|record| record.board_copy == *id)
+                    .map(|record| Found {
+                        id: comment.comment.id.clone(),
+                        record,
+                    })
+            })
+            .collect();
+        match held.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one.record.attestation())),
+            several => Err(ambiguous(id, kind, several)),
+        }
+    }
+
     /// Every comment on the document `id` its source's own credential wrote carrying a record
     /// of `kind` for that document, across every page, in the order read.
     async fn approval_comments(

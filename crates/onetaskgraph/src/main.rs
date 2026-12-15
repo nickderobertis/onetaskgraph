@@ -976,6 +976,12 @@ async fn run_inner(
                     command: ProjectAttestationCommand::Check(args),
                 },
         } => attest::check_project(out, loaded, args).await,
+        Command::Project {
+            command:
+                ProjectCommand::Attestation {
+                    command: ProjectAttestationCommand::CheckAll(args),
+                },
+        } => attest::check_project_batch(out, loaded, args).await,
         Command::Document {
             command: DocumentCommand::Approval { command },
         } => attest::approval(out, loaded, command).await,
