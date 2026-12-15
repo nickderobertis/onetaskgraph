@@ -3324,6 +3324,23 @@ fn several_kind_checks_share_visible_graph_semantics_with_single_checks() {
     ] {
         plan.attest(noun, id);
     }
+    let shown = plan.json(&["task", "show", &seeded.ship]);
+    let mut legacy =
+        shown["items"][0]["item"]["metadata"]["onetaskgraph.attestations"][KIND].clone();
+    legacy["kind"] = json!("second-review");
+    legacy["content_digest"] = plan.json(&["task", "digest", &seeded.ship, "--exclude", EXCLUDED])
+        ["content_digest"]
+        .clone();
+    legacy.as_object_mut().unwrap().remove("digest_version");
+    let text = std::fs::read_to_string(plan.notes.join("tasks/ship.md")).unwrap();
+    let header = text
+        .lines()
+        .find(|line| line.contains("onetaskgraph.attestations"))
+        .unwrap();
+    let mut reviews = shown["items"][0]["item"]["metadata"]["onetaskgraph.attestations"].clone();
+    reviews["second-review"] = legacy;
+    let key = header.split_once(':').unwrap().0;
+    plan.hand_edit("tasks", &seeded.ship, header, &format!("{key}: {reviews}"));
     let answer = batch_matches_single_checks(&plan, &seeded.project);
     assert!(
         answer["entries"]
