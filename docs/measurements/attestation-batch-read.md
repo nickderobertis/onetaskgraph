@@ -157,3 +157,14 @@ test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 378 filtered out
 The one request over the original 241 is the single `DOCUMENT_COMMENTS` capability
 pricing probe of the batched comment read, adding 10,000 nodes. No live journey
 operation or budget limit changed.
+
+Final post-ruling verification on the corrected tree:
+
+```text
+just ci-lint
+(exit 0)
+ci-job: lint: ran ... scripts:distribution-test ... workspace:lint ...
+```
+
+The successful invocation ran affected format, lint and type checks, SDK generation,
+dependency checks, and the complete distribution/fixture-discrimination phase.
