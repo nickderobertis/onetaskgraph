@@ -543,7 +543,7 @@ try:
     environment = json.loads(pathlib.Path(sys.argv[1]).read_text())
     layout = json.loads(subprocess.check_output(
         ["bash", "scripts/coverage-unit.sh", "--cargo", "--", "metadata", "--no-deps", "--format-version=1"],
-        cwd=sys.argv[2], text=True,
+        cwd=sys.argv[2], text=True, encoding="utf-8",
     ))
     if environment["CARGO_TARGET_DIR"] != layout["target_directory"]:
         raise ValueError(f"budget reporters did not reuse the coverage builder's directory: {environment}")

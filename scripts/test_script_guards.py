@@ -103,7 +103,7 @@ if number == 1:
                         project.unlink(missing_ok=True)
                     else:
                         project.write_text(contents, encoding='utf-8')
-                    result = subprocess.run(command, capture_output=True, text=True, check=False)
+                    result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', check=False)
                     self.assertEqual(result.returncode, 1)
                     self.assertEqual(result.stdout, '')
                     self.assertIn('cannot read the test commands', result.stderr)
@@ -112,7 +112,7 @@ if number == 1:
                 shlex.join([str(root / 'missing-executable')]),
                 shlex.join([PYTHON_EXECUTABLE, '-c', "open('completed', 'w').close()"]),
             ]}}), encoding='utf-8')
-            result = subprocess.run(command, capture_output=True, text=True, check=False)
+            result = subprocess.run(command, capture_output=True, text=True, encoding='utf-8', check=False)
             self.assertEqual(result.returncode, 1)
             self.assertIn('missing-executable', result.stderr)
             self.assertIn('next:', result.stderr)
