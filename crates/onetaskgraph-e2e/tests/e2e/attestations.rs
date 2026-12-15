@@ -846,10 +846,10 @@ fn records_survive_a_project_copy_with_its_documents_and_go_void_where_they_land
             };
             let checked = plan.check(noun, &copy, Some(BAR));
             assert_eq!(
-                (&checked["state"], &checked["record"]),
-                (&json!("valid"), record),
-                "{destination}: the copy of {id}, {copy}, holds the source's record and it holds"
+                checked["state"], "valid",
+                "{destination}: {id} at {copy}: {checked}"
             );
+            same_review(checked["record"].clone(), record.clone());
         }
 
         // Where they landed, the records go void as they do where they were written.
@@ -1690,11 +1690,8 @@ fn a_task_record_with_edges_survives_two_hops_of_copying() {
     let second = plan.json(&["project", "copy", &on_board, "--to", "linear"]);
     let ship = landed(&second, &landed(&first, &seeded.ship));
     let checked = plan.check("task", &ship, Some(BAR));
-    assert_eq!(
-        (&checked["state"], &checked["record"]),
-        (&json!("valid"), &record),
-        "two hops from where it was recorded, the record still holds"
-    );
+    assert_eq!(checked["state"], "valid");
+    same_review(checked["record"].clone(), record);
 }
 
 #[test]
@@ -1758,7 +1755,7 @@ fn deleting_a_copy_between_a_far_end_and_its_root_leaves_the_record_valid() {
     );
     let copied_here = {
         let checked = plan.check("task", &ship_in_last, Some(BAR));
-        assert_eq!(checked["record"], record, "the record the copies carried");
+        same_review(checked["record"].clone(), record.clone());
         checked
     };
 
@@ -1782,8 +1779,8 @@ fn deleting_a_copy_between_a_far_end_and_its_root_leaves_the_record_valid() {
     // And a record made where the chain is broken agrees with one made where it is whole.
     let recorded_after = plan.attest("task", &ship_in_last);
     assert_eq!(
-        recorded_after["content_digest"], record["content_digest"],
-        "the content Ship's copy holds names Build's root as Ship does in `notes`"
+        recorded_after["content_digest"], copied_here["record"]["content_digest"],
+        "deleting an intermediate copy does not change the visible graph"
     );
 }
 
@@ -1884,12 +1881,7 @@ fn a_copy_hands_on_the_root_its_source_records_as_the_source_holds_it() {
         "the malformed root is carried verbatim"
     );
     for near in ["notes:on-garbled", &landed(&report, "notes:on-garbled")] {
-        let refused = plan.exits(
-            &[
-                "task", "attest", near, "--kind", KIND, "--by", "ada", "--bar", BAR,
-            ],
-            1,
-        );
+        let refused = plan.exits(&["task", "digest", near], 1);
         assert!(
             stderr(&refused).contains("records the onetaskgraph.lineage \"not a qualified id\""),
             "{near}: {}",
@@ -1914,7 +1906,7 @@ fn a_copy_hands_on_the_root_its_source_records_as_the_source_holds_it() {
 }
 
 #[test]
-fn a_far_end_whose_lineage_cannot_be_named_refuses_the_attestation_writing_nothing() {
+fn a_legacy_digest_refuses_an_unreadable_lineage_while_a_visible_review_needs_no_endpoint() {
     let plan = Plan::new(false);
     plan.sandbox.project_document(&document(&json!({
         "notes": {"plugin": "local-md", "config": {"root": plan.notes}},
@@ -1959,12 +1951,7 @@ fn a_far_end_whose_lineage_cannot_be_named_refuses_the_attestation_writing_nothi
             tasks.join(format!("{}.md", near.split_once(':').expect("qualified").1)),
         )
         .expect("the near task");
-        let refused = plan.exits(
-            &[
-                "task", "attest", &near, "--kind", KIND, "--by", "ada", "--bar", BAR,
-            ],
-            1,
-        );
+        let refused = plan.exits(&["task", "digest", &near], 1);
         assert!(
             stderr(&refused).contains(says),
             "{near}: {}",
@@ -1975,8 +1962,14 @@ fn a_far_end_whose_lineage_cannot_be_named_refuses_the_attestation_writing_nothi
         )
         .expect("the near task");
         assert_eq!(after, before, "{near}: nothing written");
-        let check = plan.exits(&["task", "attestation", "check", &near, "--kind", KIND], 1);
-        assert!(stderr(&check).contains(says), "{near}: {}", stderr(&check));
+        plan.attest("task", &near);
+        plan.holds(
+            "task",
+            &near,
+            "valid",
+            Value::Null,
+            "visible identity needs no lineage read",
+        );
     }
 }
 
@@ -2067,6 +2060,18 @@ fn sorted(mut states: Vec<(String, Value, Value)>) -> Vec<(String, Value, Value)
 /// A `valid` entry of [`task_states`].
 fn valid(id: &str) -> (String, Value, Value) {
     (id.to_owned(), json!("valid"), Value::Null)
+}
+
+fn same_review(mut destination: Value, mut source: Value) {
+    destination
+        .as_object_mut()
+        .expect("record")
+        .remove("content_digest");
+    source
+        .as_object_mut()
+        .expect("record")
+        .remove("content_digest");
+    assert_eq!(destination, source);
 }
 
 /// Where the outcome copying `source` landed, in a copy's report.
@@ -2197,6 +2202,43 @@ fn a_reviewed_plan_copied_onto_boards_keeps_every_review_valid_until_its_content
         task_states(&plan, &on_board),
         reviewed([&board_a, &board_b, &board_c]),
         "on the board, B's copy — whose edge names A's copy — holds its review"
+    );
+
+    // The second machine has only the public board. An empty authoring source is equally
+    // unable to supply provenance; neither configuration changes the destination identity.
+    let configured: Value = serde_json::from_str(
+        &std::fs::read_to_string(plan.sandbox.project().join("onetaskgraph.yaml"))
+            .expect("configuration"),
+    )
+    .expect("JSON configuration");
+    for empty in [false, true] {
+        let mut remote = configured.clone();
+        if empty {
+            remote["sources"]["authoring"]["config"]["root"] =
+                json!(plan.sandbox.subdirectory("empty-authoring"));
+        } else {
+            remote["sources"]
+                .as_object_mut()
+                .expect("sources")
+                .remove("authoring");
+        }
+        plan.sandbox.project_document(&remote.to_string());
+        assert_eq!(
+            task_states(&plan, &on_board),
+            reviewed([&board_a, &board_b, &board_c]),
+            "the public graph checks identically with authoring empty={empty}"
+        );
+    }
+    plan.sandbox.project_document(&configured.to_string());
+
+    // Refresh the authored plan from the board, then publish it again. Both remappings
+    // retain the review while giving it the graph identity visible at that destination.
+    copy_plan(&plan, &on_board, "authoring");
+    assert_eq!(task_states(&plan, project), reviewed([&a, &b, &c]));
+    copy_plan(&plan, project, "plans");
+    assert_eq!(
+        task_states(&plan, &on_board),
+        reviewed([&board_a, &board_b, &board_c])
     );
 
     // Copied on from the board, A's copy gets a second new identity: B's edge still names A.
@@ -2349,19 +2391,12 @@ fn a_record_the_previous_release_wrote_reads_valid_and_travels_through_a_copy() 
 }
 
 #[test]
-fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_unambiguously() {
-    // Every answer the private side's correspondence gives, through the binary over folders of
-    // Markdown: `authoring` and `vault` declared private, beside a private Linear workspace that
-    // answers every request rate limited and one whose credential is absent; `published` and
-    // `onward` declared public. Authoring's `a` records `vault:root-a` as its root, and `b`
-    // depends on it; project `downstream` depends on project `upstream`, listed after sixty
-    // other projects so the one linking to its copy is past the first page.
+fn private_correspondence_and_unreadable_intermediate_copies_cannot_change_visible_reviews() {
     let plan = Plan::new(false);
     let vault = plan.sandbox.subdirectory("vault");
     let published = plan.sandbox.subdirectory("published");
     let onward = plan.sandbox.subdirectory("onward");
     let (limited, _) = linear_rate_limited(&plan.sandbox);
-    // A private workspace whose credential is not there at all.
     let (mut keyless, _) = linear_rate_limited(&plan.sandbox);
     keyless["api_key_env"] = json!("ONETASKGRAPH_TEST_NO_SUCH_KEY");
     let mut configured: Value = serde_json::from_str(&document(&json!({
@@ -2432,8 +2467,6 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
         "where it was reviewed",
     );
 
-    // The copy of `a` names no root: `authoring:a` links to it — past a private source that
-    // cannot be asked — and the root `authoring:a` records is what B's copy names.
     let first = copy_plan(&plan, "authoring:launch", "published");
     let (copy_a, copy_b) = (landed(&first, "authoring:a"), landed(&first, "authoring:b"));
     plan.holds(
@@ -2443,13 +2476,10 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
         Value::Null,
         "by the root of the private item its far end was copied from",
     );
-    // Copied on, A's copy's copy records A's copy, which is read once for the root behind it.
     let second = copy_plan(&plan, &landed(&first, "authoring:launch"), "onward");
     let onward_b = landed(&second, &copy_b);
     plan.holds("task", &onward_b, "valid", Value::Null, "two copies on");
 
-    // A second private item linking to A's copy is no confident answer: the edge names the
-    // copy itself, and the record goes void until it is gone.
     let copy_native = copy_a.split_once(':').expect("qualified").1;
     write(
         &vault,
@@ -2462,34 +2492,23 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
     plan.holds(
         "task",
         &copy_b,
-        "void",
-        json!("content-moved"),
-        "two private items link to its far end",
+        "valid",
+        Value::Null,
+        "private ambiguity does not change the visible endpoint",
     );
     std::fs::remove_file(vault.join("tasks/decoy.md")).expect("the decoy goes");
     plan.holds("task", &copy_b, "valid", Value::Null, "one link again");
 
-    // A root that is no qualified id is refused, never guessed — on the private item found,
-    // and on the copy read for the root behind it.
-    let refused = |id: &str, naming: &str, why: &str| {
-        let output = plan.run(&["task", "attestation", "check", id, "--kind", KIND]);
-        assert_ne!(output.status.code(), Some(0), "{why}: {}", stdout(&output));
-        assert!(
-            stderr(&output).contains(naming) && stderr(&output).contains("not a qualified id"),
-            "{why}: {:?}\n{}\n{}",
-            output.status.code(),
-            stdout(&output),
-            stderr(&output)
-        );
+    let unaffected = |id: &str, _naming: &str, why: &str| {
+        plan.holds("task", id, "valid", Value::Null, why);
     };
-    // `a`'s file now holds the link the copy recorded beside its root: it is edited in place.
     let linked = std::fs::read_to_string(plan.notes.join("tasks/a.md")).expect("a's file");
     write(
         &plan.notes,
         "tasks/a.md",
         &linked.replacen("vault:root-a", "nowhere", 1),
     );
-    refused(
+    unaffected(
         &copy_b,
         "authoring:a",
         "the private item records a malformed root",
@@ -2507,13 +2526,11 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
         ),
     )
     .expect("an edit");
-    refused(
+    unaffected(
         &onward_b,
         &copy_a,
         "the recorded root records a malformed root",
     );
-    // A's copy deleted, as a person deletes a file: the root it would have recorded is gone,
-    // and `authoring:a`'s link to it still names the item it was copied from.
     std::fs::remove_file(&held).expect("A's copy deleted");
     plan.holds(
         "task",
@@ -2524,9 +2541,6 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
     );
     std::fs::write(&held, text).expect("restored");
 
-    // A project's edge. The copy writes `downstream` without its edge to a project outside it,
-    // so the edge is given to the copy by hand, naming the copy of `upstream` — which names no
-    // root, and which `authoring:upstream` links to.
     let upstream = landed(
         &copy_plan(&plan, "authoring:upstream", "published"),
         "authoring:upstream",
@@ -2538,9 +2552,9 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
     plan.holds(
         "project",
         &downstream,
-        "void",
-        json!("content-moved"),
-        "the copy holds no edge",
+        "valid",
+        Value::Null,
+        "the copy review binds the destination's visible graph",
     );
     let file = published.join("projects/downstream.md");
     let text = std::fs::read_to_string(&file).expect("downstream's copy");
@@ -2557,12 +2571,11 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
     plan.holds(
         "project",
         &downstream,
-        "valid",
-        Value::Null,
-        "its edge names the copy of the project it depended on",
+        "void",
+        json!("content-moved"),
+        "adding a visible edge changes the reviewed graph",
     );
-    // A second project of the same private source linking to that copy — on the page before
-    // the one `authoring:upstream` is listed on — is no confident answer either.
+    plan.attest("project", &downstream);
     write(
         &plan.notes,
         "projects/aa-decoy.md",
@@ -2574,14 +2587,12 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
     plan.holds(
         "project",
         &downstream,
-        "void",
-        json!("content-moved"),
-        "two projects link to its far end",
+        "valid",
+        Value::Null,
+        "private project ambiguity cannot change visible identity",
     );
     std::fs::remove_file(plan.notes.join("projects/aa-decoy.md")).expect("the decoy goes");
 
-    // Copied on, the copy of `upstream`'s copy records it, and it is read for the root behind
-    // it; a read of it that fails fails the check.
     let onward_upstream = landed(&copy_plan(&plan, &upstream, "onward"), &upstream);
     let onward_downstream = landed(&copy_plan(&plan, &downstream, "onward"), &downstream);
     let file = onward.join(format!(
@@ -2612,22 +2623,9 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
         "--kind",
         KIND,
     ]);
-    assert_ne!(
-        unread.status.code(),
-        Some(0),
-        "the recorded project unreadable: {}",
-        stdout(&unread)
-    );
-    assert!(
-        stderr(&unread).contains("published"),
-        "the failure names the source holding it: {}",
-        stderr(&unread)
-    );
+    assert_eq!(unread.status.code(), Some(0), "{}", stderr(&unread));
     std::fs::write(&upstream_file, upstream_text).expect("restored");
 
-    // A far end in a public source that nothing private links to is named by its own id, so a
-    // record taken over it holds; a private source failing for any other reason than being
-    // unreachable fails the check rather than reading as no link.
     write(
         &published,
         "tasks/p.md",
@@ -2661,21 +2659,9 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
         "--kind",
         KIND,
     ]);
-    assert_ne!(
-        broken.status.code(),
-        Some(0),
-        "a private source failing: {}",
-        stdout(&broken)
-    );
-    assert!(
-        stderr(&broken).contains("vault"),
-        "the failure names the private source: {}",
-        stderr(&broken)
-    );
+    assert_eq!(broken.status.code(), Some(0), "{}", stderr(&broken));
     std::fs::remove_file(vault.join("tasks/broken.md")).expect("the broken file goes");
 
-    // Copied on, Q's copy's far end records `published:p`, which is read for the root it
-    // records in turn — `vault:root-p` — and a read of it that fails fails the check.
     let tasks = plan.json(&[
         "task",
         "copy",
@@ -2697,17 +2683,7 @@ fn the_item_a_private_copy_was_made_from_is_found_only_when_its_link_says_so_una
     let p_text = std::fs::read_to_string(&p_file).expect("p's file");
     std::fs::write(&p_file, "---\ntitle: [unclosed\n---\n").expect("a broken file");
     let unread = plan.run(&["task", "attestation", "check", &onward_q, "--kind", KIND]);
-    assert_ne!(
-        unread.status.code(),
-        Some(0),
-        "the recorded root unreadable: {}",
-        stdout(&unread)
-    );
-    assert!(
-        stderr(&unread).contains("published"),
-        "the failure names the source holding it: {}",
-        stderr(&unread)
-    );
+    assert_eq!(unread.status.code(), Some(0), "{}", stderr(&unread));
     std::fs::write(&p_file, p_text).expect("restored");
     plan.holds(
         "task",
@@ -2819,6 +2795,100 @@ const V0_19_2: [(&str, &str, &str); 5] = [
 
 /// The kind the design document is approved under, through the approval protocol.
 const APPROVAL: &str = "design-approval";
+
+#[test]
+fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
+    for fixture in [
+        include_str!("fixtures/attestations/v0.19.2-board.json"),
+        include_str!("fixtures/attestations/v0.20.0-board.json"),
+    ] {
+        let fixture: Value = serde_json::from_str(fixture).expect("released board fixture");
+        let plan = private_authoring("authoring");
+        let items = fixture["items"].as_array().unwrap().clone();
+        let (board_config, board) =
+            crate::fixtures::github_projects_with_items(&plan.sandbox, items);
+        board.block("ISSUE-3", &["ISSUE-2".to_owned()]);
+        let mut configured: Value = serde_json::from_str(
+            &std::fs::read_to_string(plan.sandbox.project().join("onetaskgraph.yaml")).unwrap(),
+        )
+        .unwrap();
+        configured["sources"]["plans"]["config"] = board_config;
+        plan.sandbox.project_document(&configured.to_string());
+        for (file, text) in fixture["files"].as_object().unwrap() {
+            let path = plan.notes.join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text.as_str().unwrap()).unwrap();
+        }
+        let copy = "plans:ISSUE-3";
+        let original = board.body("ISSUE-3").as_str().unwrap().to_owned();
+        let check_hosts = |changed: bool, fresh: bool| {
+            for private in [true, false] {
+                let mut host = configured.clone();
+                if !private {
+                    host["sources"].as_object_mut().unwrap().remove("authoring");
+                }
+                plan.sandbox.project_document(&host.to_string());
+                plan.checked_record(
+                    "task",
+                    copy,
+                    KIND,
+                    if !changed && (private || fresh) {
+                        "valid"
+                    } else {
+                        "void"
+                    },
+                    if !changed && (private || fresh) {
+                        Value::Null
+                    } else {
+                        json!("content-moved")
+                    },
+                );
+            }
+            plan.sandbox.project_document(&configured.to_string());
+        };
+        check_hosts(false, false);
+        for change in ["body", "repositories", "quotes", "dependencies"] {
+            match change {
+                "body" => board.edit_body("ISSUE-3", &format!("Changed wording.\n{original}")),
+                "repositories" => board.set_metadata(
+                    "ISSUE-3",
+                    "onetaskgraph.repositories",
+                    json!(["github.com/nickderobertis/another"]),
+                ),
+                "quotes" => {
+                    board.set_metadata("ISSUE-3", "plan.user-quotes", json!(["A changed request."]))
+                }
+                _ => {
+                    plan.exits(&["task", "update", copy, "--no-depends-on"], 0);
+                }
+            }
+            check_hosts(true, false);
+            if change == "dependencies" {
+                board.block("ISSUE-3", &["ISSUE-2".to_owned()]);
+            }
+            board.edit_body("ISSUE-3", &original);
+            check_hosts(false, false);
+        }
+        std::fs::remove_dir_all(&plan.notes).unwrap();
+        std::fs::create_dir_all(&plan.notes).unwrap();
+        let mut board_only = configured.clone();
+        board_only["sources"]
+            .as_object_mut()
+            .unwrap()
+            .remove("authoring");
+        plan.sandbox.project_document(&board_only.to_string());
+        assert_eq!(plan.attest("task", copy)["digest_version"], 3);
+        check_hosts(false, true);
+        board.edit_body(
+            "ISSUE-3",
+            &format!(
+                "Changed after fresh review.\n{}",
+                board.body("ISSUE-3").as_str().unwrap()
+            ),
+        );
+        check_hosts(true, true);
+    }
+}
 
 /// The folder `notes` holding [`V0_19_2`], beside an empty loopback Linear `linear`.
 fn the_plan_v0_19_2_wrote() -> Plan {
@@ -2971,7 +3041,7 @@ fn a_record_the_release_before_digest_versions_wrote_checks_under_version_one() 
         "projects",
         "notes:launch",
         "\"bar\":\"bar-1\"}",
-        "\"bar\":\"bar-1\",\"digest_version\":3}",
+        "\"bar\":\"bar-1\",\"digest_version\":999}",
     );
     plan.checked_record(
         "project",
@@ -3030,7 +3100,7 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     );
 
     for id in ["notes:follow-up", "notes:launch-it"] {
-        assert_eq!(plan.attest("task", id)["digest_version"], 2, "{id}");
+        assert_eq!(plan.attest("task", id)["digest_version"], 3, "{id}");
     }
     plan.approve("notes:design");
 
@@ -3042,8 +3112,8 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     );
     for (id, version) in [
         ("notes:carry-reviews", Value::Null),
-        ("notes:follow-up", json!(2)),
-        ("notes:launch-it", json!(2)),
+        ("notes:follow-up", json!(3)),
+        ("notes:launch-it", json!(3)),
     ] {
         let record = plan.checked_record("task", id, KIND, "valid", Value::Null);
         assert_eq!(
@@ -3090,7 +3160,7 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     for id in &copies {
         let record = plan.checked_record("task", id, KIND, "valid", Value::Null);
         assert_eq!(
-            record["digest_version"], 2,
+            record["digest_version"], 3,
             "{id}: re-keyed under version 2"
         );
     }
@@ -3101,9 +3171,9 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         "valid",
         Value::Null,
     );
-    assert_eq!(project["digest_version"], 2);
+    assert_eq!(project["digest_version"], 3);
     let design = plan.checked_record("document", &landed_design, APPROVAL, "valid", Value::Null);
-    assert_eq!(design["digest_version"], 2);
+    assert_eq!(design["digest_version"], 3);
 
     // A word changed on the copy voids that copy's record and no other.
     let native = follow_up.split_once(':').expect("qualified").1;

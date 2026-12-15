@@ -15,7 +15,7 @@
 //!
 //! ```json
 //! {"design-approval": {"kind": "design-approval", "by": "<attester label>",
-//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "digest_version": 2,
+//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "digest_version": 3,
 //!   "bar": "<fingerprint>", "note": "<optional text>", "excludes": ["<caller key>", "…"]}}
 //! ```
 //!
@@ -26,7 +26,7 @@
 //!
 //! `content_digest` is computed by the store, never handed to it: `sha256:` and the lowercase
 //! hex SHA-256 of the canonical JSON (keys sorted at every depth, no insignificant whitespace)
-//! of the item's **authored content**. `digest_version` says which of two documents it is taken
+//! of the item's **authored content**. `digest_version` says which document it is taken
 //! over; a check computes the digest under the version the record names, and only that one.
 //!
 //! - **Version 1** ([`RAW_DIGEST`], the record naming none): `content` is the body as it is
@@ -36,9 +36,13 @@
 //!   reading the same bytes for the same item.
 //! - **Version 2** ([`CANONICAL_DIGEST`], [`canonical_content_digest`]): `content` is the body's
 //!   canonical Markdown form ([`canonical::canonical_markdown`]), or `null` for an item with no
-//!   body. `attest`, the three `attest` verbs, the document approval protocol and a copy carrying a
-//!   valid record write this on every record they write, so a tracker that only reformats what
-//!   it stores leaves a review valid while a real change still voids it.
+//!   body. This version retains the lineage-root dependency identity described below.
+//! - **Version 3** ([`VISIBLE_GRAPH_DIGEST`]): the same canonical content, but dependencies
+//!   name only their visible qualified endpoint IDs (or opaque tracker designators and IDs),
+//!   through [`visible_edge`]. No endpoint, lineage or private correspondence is read. New
+//!   attestations and copies rebinding valid reviews write this version. A copy first checks
+//!   its source record under that record's version, then binds it to the actual destination
+//!   content and remapped graph. Absent and void reviews never gain clearance.
 //!
 //! A record naming any other version checks `void`, `content-moved`; a release predating the
 //! field reads a version-2 record as version 1 and answers the same, so neither ever reads valid
@@ -78,15 +82,15 @@
 //! text as a second, ordered list starting at 3 and the stored text as the item's own words, so
 //! the two differ in list structure and a record over one checks `void` over the other.
 //!
-//! The form is frozen once released: a change to it is a version 3, never an edit of version 2.
+//! Released digest algorithms are frozen; changing canonical Markdown requires another version.
 //!
-//! Both documents hold:
+//! All versions hold:
 //!
 //! - `title` and `content`, as above;
 //! - `answers_digest`: the `answers_digest` of the item's `onetaskgraph.template` entry — the
 //!   hash of the answers it was rendered from — or `null` for an item rendered from none;
 //! - `repositories`, sorted;
-//! - `depends_on`: the item's own forward dependency edges, each `[<edge kind>, <far end's
+//! - `depends_on`: the item's own forward dependency edges. Versions 1 and 2 use each `[<edge kind>, <far end's
 //!   kind>, <far end>]` sorted, where the far end is named by its lineage root: the qualified
 //!   id the far end records at `onetaskgraph.lineage`, else at `onetaskgraph.origin`, else its
 //!   own, for an item copied from nowhere. A copy files the far end under another id and
@@ -120,7 +124,8 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, SecondsFormat, SubsecRound as _, Utc};
 use onetaskgraph_plugin_api::{
-    DependencyKind, Designator, ItemKind, MetadataKey, Repository, StatusCategory,
+    DependencyEdge, DependencyKind, Designator, ItemKind, MetadataKey, Repository, SourceName,
+    StatusCategory,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -136,9 +141,32 @@ pub mod canonical;
 /// The digest version of the raw body: what a record naming no `digest_version` was taken under.
 pub const RAW_DIGEST: u32 = 1;
 
-/// The digest version of the body's canonical Markdown form, which every record this release
-/// writes is taken under.
+/// The frozen version-2 digest, with canonical Markdown and lineage-root edges.
 pub const CANONICAL_DIGEST: u32 = 2;
+
+/// Canonical content with dependency endpoints named only by their destination-visible IDs.
+/// No lineage or private-source lookup participates in this version.
+pub const VISIBLE_GRAPH_DIGEST: u32 = 3;
+
+/// An edge as version 3 reads it, without reading its endpoint or any private source.
+#[must_use]
+pub fn visible_edge(near: &SourceName, edge: &DependencyEdge) -> AuthoredEdge {
+    let end = if let Some(designator) = edge.to.designator() {
+        FarEnd::Opaque {
+            designator: designator.clone(),
+            id: edge.to.id().to_owned(),
+        }
+    } else if edge.to.is_native() {
+        FarEnd::Id(format!("{near}:{}", edge.to.id()))
+    } else {
+        FarEnd::Id(edge.to.id().to_owned())
+    };
+    AuthoredEdge {
+        kind: edge.kind,
+        far: edge.to.kind,
+        end,
+    }
+}
 
 const fn raw_digest() -> u32 {
     RAW_DIGEST
@@ -351,7 +379,8 @@ pub struct Attestation {
     /// (see the module's documentation).
     pub content_digest: Sha256Digest,
     /// Which digest `content_digest` is: `1` over the raw body, the version a record naming none
-    /// is, or `2` over its canonical Markdown form. Left out when it is `1`.
+    /// is; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown
+    /// with destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.
     #[serde(default = "raw_digest", skip_serializing_if = "is_raw_digest")]
     #[schemars(!skip_serializing_if)]
     pub digest_version: u32,
@@ -508,7 +537,7 @@ impl TaskCheckFilter {
 
 /// What `task digest` answers: the version-1 digest of one task's authored content, the one a
 /// `digest_version` 1 attestation records as its `content_digest` for the same content and the
-/// same `excludes`, the same bytes in every release; a record this release writes is version 2.
+/// same `excludes`, the same bytes in every release; a record this release writes is version 3.
 ///
 /// A caller holding a settlement, a review or any other decision taken against a task's
 /// content records this, and a later read of it says whether the content is still the one the
@@ -626,7 +655,9 @@ pub fn digest_at(
 ) -> Option<Sha256Digest> {
     match version {
         RAW_DIGEST => Some(content_digest(authored, excludes)),
-        CANONICAL_DIGEST => Some(canonical_content_digest(authored, excludes)),
+        CANONICAL_DIGEST | VISIBLE_GRAPH_DIGEST => {
+            Some(canonical_content_digest(authored, excludes))
+        }
         _ => None,
     }
 }
@@ -641,7 +672,7 @@ pub(crate) fn digest_at_reusing(
     canonical: &mut Option<Value>,
 ) -> Option<Sha256Digest> {
     match version {
-        CANONICAL_DIGEST => Some(canonical_content_digest_reusing(
+        CANONICAL_DIGEST | VISIBLE_GRAPH_DIGEST => Some(canonical_content_digest_reusing(
             authored, excludes, canonical,
         )),
         _ => digest_at(version, authored, excludes),
@@ -1401,7 +1432,7 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
         );
         // A version this release does not implement never reads valid.
         let unknown = Attestation {
-            digest_version: 3,
+            digest_version: 999,
             ..raw.clone()
         };
         assert_eq!(

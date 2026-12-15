@@ -5,11 +5,8 @@
 //! `onetaskgraph.attestations` entry, through the same seam `metadata set` writes through, so
 //! a public write is screened exactly as that one is. A document's write takes the read rather
 //! than reading again. Checking one is the read alone. A task's or a project's own forward
-//! edges are read beside it, and each far end read once for the root of its chain of copies,
-//! which the digest names it by. Where a source is declared private, a far end in a source
-//! that is not, recording no root a copy out of a private source could have withheld, also
-//! costs a query of each source declared private for the item linking to it
-//! (`withheld_root`).
+//! edges are read beside it. Version 3 names endpoints directly, without reading them.
+//! Versions 1 and 2 retain their frozen lineage and withheld-root lookup behavior.
 
 use onetaskgraph_plugin_api::{
     DependencyEdge, Document, ItemKind, MetadataKey, MetadataMatch, MetadataRecord, Repository,
@@ -24,9 +21,9 @@ use super::{Engine, EngineError, Filters, Paging, ProjectRequest, ProjectSelecto
 use crate::GlobalId;
 use crate::attestation::{
     Attestation, AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, Attested,
-    Authored, AuthoredEdge, CANONICAL_DIGEST, FarEnd, ProjectAttestationCheck,
-    TaskAttestationCheck, TaskCheckFilter, TaskContentDigest, canonical_content_digest, check,
-    content_digest, digest_at, now, record_of, records,
+    Authored, AuthoredEdge, FarEnd, ProjectAttestationCheck, TaskAttestationCheck, TaskCheckFilter,
+    TaskContentDigest, VISIBLE_GRAPH_DIGEST, canonical_content_digest, check, content_digest,
+    digest_at, now, record_of, records,
 };
 use crate::config::SourceVisibility;
 use crate::resolve::ResolvedSource;
@@ -52,6 +49,14 @@ pub struct AttestRequest {
     pub if_version: Option<String>,
 }
 
+/// Which released dependency identity a read needs.
+#[derive(Clone, Copy)]
+enum Identity {
+    Visible,
+    Legacy,
+    Recorded,
+}
+
 /// What a task, a project or a document holds that the digest reads.
 pub(super) struct Held {
     title: String,
@@ -68,6 +73,7 @@ pub(super) enum Read {
     Work {
         held: Held,
         edges: Vec<AuthoredEdge>,
+        legacy_edges: Vec<AuthoredEdge>,
     },
     /// A document, as it was read.
     Document(Document),
@@ -90,27 +96,35 @@ impl Read {
 
     /// The version-1 digest, over the raw body: what `task digest` answers.
     pub(super) fn digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
-        content_digest(&self.authored(), excludes)
+        content_digest(&self.authored_at(crate::attestation::RAW_DIGEST), excludes)
     }
 
-    /// The version-2 digest, over the body's canonical form: what every record is written under.
+    /// The version-3 digest, over canonical content and visible dependency endpoints.
     pub(super) fn canonical_digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
-        canonical_content_digest(&self.authored(), excludes)
+        canonical_content_digest(&self.authored_at(VISIBLE_GRAPH_DIGEST), excludes)
     }
 
     /// The digest under `version`, or `None` for one this release does not implement.
     pub(super) fn digest_at(&self, version: u32, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
-        digest_at(version, &self.authored(), excludes)
+        digest_at(version, &self.authored_at(version), excludes)
     }
 
-    fn authored(&self) -> Authored<'_> {
+    fn authored_at(&self, version: u32) -> Authored<'_> {
         match self {
-            Self::Work { held, edges } => Authored {
+            Self::Work {
+                held,
+                edges,
+                legacy_edges,
+            } => Authored {
                 title: &held.title,
                 content: held.content.as_deref(),
                 repositories: &held.repositories,
                 metadata: &held.metadata,
-                depends_on: edges.clone(),
+                depends_on: if version == VISIBLE_GRAPH_DIGEST {
+                    edges.clone()
+                } else {
+                    legacy_edges.clone()
+                },
             },
             Self::Document(document) => Authored {
                 title: &document.title,
@@ -142,7 +156,9 @@ impl Engine {
     ) -> Result<Attested, EngineError> {
         let id = &request.id;
         let source = self.metadata_writable(id, record)?;
-        let mut read = self.read_authored(source, record, id).await?;
+        let mut read = self
+            .read_authored(source, record, id, Identity::Visible)
+            .await?;
         if let Some(expected) = &request.if_version {
             let at = read.version().unwrap_or_default().to_owned();
             if source.source().order_versions(&at, expected) != Some(std::cmp::Ordering::Equal) {
@@ -164,7 +180,9 @@ impl Engine {
         // digest is taken over, leaving the record void the moment it lands: that is done
         // first, and the task read again as it then stands.
         if record == MetadataRecord::Task && self.sanitise_stored_task(source, id).await? {
-            read = self.read_authored(source, record, id).await?;
+            read = self
+                .read_authored(source, record, id, Identity::Visible)
+                .await?;
         }
         let mut excludes = request.excludes.clone();
         excludes.sort();
@@ -174,7 +192,7 @@ impl Engine {
             by: request.by.clone(),
             at: now(),
             content_digest: read.canonical_digest(&excludes),
-            digest_version: CANONICAL_DIGEST,
+            digest_version: VISIBLE_GRAPH_DIGEST,
             bar: request.bar.clone(),
             note: request.note.clone(),
             excludes,
@@ -242,7 +260,9 @@ impl Engine {
         excludes: &[MetadataKey],
     ) -> Result<TaskContentDigest, EngineError> {
         let source = self.built(&id.source)?;
-        let read = self.read_authored(source, MetadataRecord::Task, id).await?;
+        let read = self
+            .read_authored(source, MetadataRecord::Task, id, Identity::Legacy)
+            .await?;
         let mut excludes = excludes.to_vec();
         excludes.sort();
         excludes.dedup();
@@ -280,7 +300,9 @@ impl Engine {
                 kind: source.kind().to_owned(),
             });
         }
-        let read = self.read_authored(source, record, id).await?;
+        let read = self
+            .read_authored(source, record, id, Identity::Recorded)
+            .await?;
         // An approval a hosted document holds is a comment on it, never in its body, and
         // answers before any record its body holds.
         let commented =
@@ -357,6 +379,7 @@ impl Engine {
                         metadata: task.item.metadata,
                         version: task.item.version,
                     },
+                    Identity::Recorded,
                 )
                 .await?;
             let checked = check(
@@ -385,6 +408,7 @@ impl Engine {
         source: &ResolvedSource,
         record: MetadataRecord,
         id: &GlobalId,
+        identity: Identity,
     ) -> Result<Read, EngineError> {
         let missing = || match record {
             MetadataRecord::Task => EngineError::NoSuchTask { id: id.to_string() },
@@ -438,7 +462,8 @@ impl Engine {
                 return Ok(Read::Document(document));
             }
         };
-        self.authored_from(source, id, kind, authoring).await
+        self.authored_from(source, id, kind, authoring, identity)
+            .await
     }
 
     /// `authoring`, with its forward edges read and each far end named.
@@ -448,18 +473,32 @@ impl Engine {
         id: &GlobalId,
         kind: ItemKind,
         authoring: Held,
+        identity: Identity,
     ) -> Result<Read, EngineError> {
         let level = match kind {
             ItemKind::Task => Level::Task,
             ItemKind::Project => Level::Project,
         };
+        let legacy = matches!(identity, Identity::Legacy)
+            || (matches!(identity, Identity::Recorded)
+                && crate::attestation::records(&authoring.metadata)
+                    .values()
+                    .any(|value| {
+                        serde_json::from_value::<Attestation>(value.clone())
+                            .is_ok_and(|record| record.digest_version < VISIBLE_GRAPH_DIGEST)
+                    }));
         let mut edges = Vec::new();
+        let mut legacy_edges = Vec::new();
         for edge in forward_edges(source, &id.native, level).await? {
-            edges.push(self.edge_entry(source.name(), &edge).await?);
+            edges.push(crate::attestation::visible_edge(source.name(), &edge));
+            if legacy {
+                legacy_edges.push(self.edge_entry(source.name(), &edge).await?);
+            }
         }
         Ok(Read::Work {
             held: authoring,
             edges,
+            legacy_edges,
         })
     }
 

@@ -79,13 +79,13 @@ standard error, rather than being read as no filter.
 
 Copy validates each source record against the actual source authored inputs, under the digest
 version the record names, before transferring it. It preserves kind, attester, timestamp, bar, note
-and exclusions, and writes the record as `digest_version` 2: the digest taken over the canonical
+and exclusions, and writes the record as `digest_version` 3: the digest taken over the canonical
 Markdown form of the content the destination reports storing, by the dependency lineage rules
 as before. It does so wherever that content is canonically equal to the source's or equivalent
 under the comparison below — or equal once each link Linear made of an address the source held
 bare is read as that address: an issue's under its identifier, and a document's or a project's
 under the title the copy wrote it with — a document or project the copy did not write is not read
-for its title, so its address relabelled is a change of wording — so a record from any release, version 1 included, is carried onto a
+for its title, so its address relabelled is a change of wording — so a record from any release, version 1 included, is rebound onto a
 copy that checks valid under its tracker's later rewrites. Invalid source records are carried unchanged and cannot
 acquire clearance through copying; if destination formatting would accidentally validate a stale record, it is
 omitted instead. Malformed records stay malformed; only JSON objects are eligible for re-keying.
@@ -109,3 +109,19 @@ On re-copy, a valid destination-only attestation, including design approval, als
 approved body is formatting-equivalent to the incoming body and all other authored inputs match. Title, template
 answers digest, caller metadata except explicit exclusions, repositories and dependency lineage
 remain significant. Copy never refreshes a void approval or waives stored-content divergence.
+
+
+Version 3 binds dependency endpoints to the qualified IDs visible on the destination board,
+without following lineage or consulting private sources. A reviewed private graph copied to a
+public board therefore checks identically with its authoring source configured, absent, or
+empty. Copying back to authoring and copying again rebinds only reviews valid at each copy.
+Body, repository, caller quote metadata and dependency changes still void the review.
+
+Versions 1 and 2 keep their released algorithms, including lineage and private correspondence
+resolution. A legacy board review with dependencies may be valid on the authoring host and
+void on a host without its private source; a missing or ambiguous correspondence can also
+make it void on the authoring host. No legacy review is upgraded merely by checking it.
+Record one fresh attestation directly on the board copy to bind its visible graph under
+version 3: no authoring record is needed, and that review checks on either host. A changed
+body, repository, quote metadata or dependency never becomes valid through that compatibility
+path without a fresh review.
