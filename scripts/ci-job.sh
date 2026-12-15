@@ -93,6 +93,9 @@ case "$JOB" in
     # `budgets` reads it. Their `test` has already run in this job, so it is not run again,
     # and the cache cannot answer for telemetry its key never saw.
     #
+    # The workspace guards also get a phase: their scratch-clone work must overlap the
+    # GitHub live lane's change-token wait instead of queuing behind its occupied slots.
+    #
     # The workflow suites have a phase of their own too, with a slot for each of their four
     # journeys: their release CD journeys are the job's longest single task, and queued behind
     # the other suites' slots they started eleven minutes in and ran the job past its timeout.
@@ -105,7 +108,8 @@ case "$JOB" in
     phases="0 affected test-uncovered *,!tag:layer:sdk
 1 affected test tag:test-in-coverage:*,onetaskgraph-linear,onetaskgraph-linear-e2e,github-workflows
 1 affected test *,!github-workflows --parallel=4
-1 affected test *,!onetaskgraph-linear,!onetaskgraph-linear-e2e
+1 affected test *,!onetaskgraph-linear,!onetaskgraph-linear-e2e,workspace
+1 affected test *,!workspace
 1 affected coverage *,!tag:layer:sdk
 1 run scripts:distribution-check -"
     # Without Rust coverage, a budget whose telemetry only a `coverage` target records has

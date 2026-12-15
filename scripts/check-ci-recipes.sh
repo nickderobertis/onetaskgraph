@@ -362,6 +362,7 @@ HANDED_OUTPUT="$(cd "$REPO" && INTERPRETER_RECORD="$scratch/interpreter-record" 
   || fail "the distribution journey under the relative interpreter did not hand itself to check-relative-interpreter.sh (exit $HANDED_STATUS, recorded '$(cat "$scratch/interpreter-record")'): it said: $HANDED_OUTPUT"
 git -C "$REPO" checkout --quiet -- .
 
+copy_tracked_files "$ROOT" "$REPO" scripts/ci-job.sh
 record_targets
 git -C "$REPO" commit --quiet --no-verify -am "test: record every target"
 BASE="$(git -C "$REPO" rev-parse HEAD)"
@@ -529,6 +530,42 @@ expect_status "test-linux judging budgets after coverage" 0
 expect "test-linux judging budgets after coverage" ran "onetaskgraph-linear-e2e:budgets"
 [ "$(cat "$ORDER/tests" 2>/dev/null)" = ran ] \
   || fail "test-linux judging budgets after coverage: onetaskgraph-linear-e2e:test ran $(wc -l <"$ORDER/tests" 2>/dev/null || echo 0) times, not once"
+
+# Both tasks must start before either finishes, even when the live task takes its whole
+# scheduler. This proves overlap through the real recipe and Nx, without timing a run.
+git -C "$REPO" reset --quiet --hard "$BASE"
+mkdir -p "$scratch/overlap"
+cat >"$scratch/overlap/barrier.py" <<'PY2'
+import pathlib, sys, time
+root, own, peer = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+(root / own).touch()
+deadline = time.monotonic() + 30
+while not (root / peer).exists():
+    if time.monotonic() >= deadline:
+        raise SystemExit(f"{own}: never overlapped {peer}")
+    time.sleep(0.05)
+PY2
+"$PYTHON" - "$REPO" "$scratch/overlap" "$PYTHON" <<'PY2'
+import json, pathlib, shlex, sys
+repo, barrier, python = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2]), sys.argv[3]
+for file, own, peer in [
+    ("workspace/project.json", "workspace", "live"),
+    ("crates/onetaskgraph-github-projects/project.json", "live", "workspace"),
+]:
+    path = repo / file
+    project = json.loads(path.read_text())
+    target = project["targets"]["test"]
+    target["options"] = {"command": shlex.join([python, str(barrier / "barrier.py"), str(barrier), own, peer])}
+    if own == "live":
+        target["parallelism"] = False
+    path.write_text(json.dumps(project))
+PY2
+git -C "$REPO" commit --quiet --no-verify -am "test: require workspace and live task overlap"
+recipe ci-test-linux
+expect_status "test-linux overlapping workspace guards with the live wait" 0
+for participant in workspace live; do
+  [ -f "$scratch/overlap/$participant" ] || fail "overlap: $participant never started"
+done
 
 # 4. Nx answering with something other than a task graph fails the recipe rather than reading
 #    as a phase with nothing to run. The stand-in is Nx's own executable, so everything the
