@@ -24,6 +24,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { root } from "../workflow-graph.mjs";
 
 const checkout = fileURLToPath(root);
@@ -1313,7 +1314,8 @@ for name, members in [
     env,
   );
   expectStatus(retriedCrates, 0, "the crates re-run");
-  const verification = refusedCrate.output + retriedCrates.output;
+  // CI's cargo colours its status words, so a status line is matched with its escapes removed.
+  const verification = stripVTControlCharacters(refusedCrate.output + retriedCrates.output);
   for (const crate of order)
     assert.ok(
       verification.includes(`Verifying ${crate} v${version}`),
