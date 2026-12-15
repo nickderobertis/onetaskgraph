@@ -1148,6 +1148,21 @@ impl TaskSource for HeldOff {
         self.inner.keeps_document_comments()
     }
 
+    fn batches_document_comments(&self) -> bool {
+        self.inner.batches_document_comments()
+    }
+
+    async fn document_comments_many(
+        &self,
+        documents: &[(NativeId, PageRequest)],
+    ) -> Result<Vec<Option<Page<onetaskgraph_plugin_api::DocumentComment>>>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.document_comments_many(documents).await)
+        })
+        .await
+    }
+
     async fn document_comments(
         &self,
         document: &NativeId,

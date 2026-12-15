@@ -171,3 +171,23 @@ test("a kind the binary refuses rejects with its failure", async () => {
   const refused = client.taskAttest(task, "two words", "ada", "bar-1");
   await expect(refused).rejects.toBeInstanceOf(OnetaskgraphExecutionError);
 });
+
+test("whole-project checks retain each kind's bar and absent answers", async () => {
+  await client.projectCreate("notes", "P-batch", "Batch plan");
+  const created = await client.taskCreate("notes", "P-batch", "Batch task");
+  const batchTask = created.items[0]?.id ?? "";
+  await client.projectAttest("notes:P-batch", "batch-a", "reviewer", "bar-a");
+  await client.taskAttest(batchTask, "batch-b", "reviewer", "bar-b");
+  const answer = await client.projectAttestationCheckAll("notes:P-batch", [
+    "batch-a=bar-a",
+    "batch-b=wrong-bar",
+  ]);
+  expect(
+    answer.entries.map((entry) => [entry.record, entry.kind, entry.state, entry.reason]),
+  ).toEqual([
+    ["project", "batch-a", "valid", null],
+    ["project", "batch-b", "absent", null],
+    ["task", "batch-a", "absent", null],
+    ["task", "batch-b", "void", "bar-moved"],
+  ]);
+});

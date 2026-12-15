@@ -5,6 +5,37 @@ status vocabulary.
 
 <!-- llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] Every claim below is held by the journeys in `crates/onetaskgraph-e2e/tests/e2e/attestation_filters.rs` — `each_filter_lists_exactly_the_tasks_it_keeps_in_listing_order`, `a_filter_without_tasks_is_refused_as_an_invocation` and `task_list_not_status_drops_the_categories_it_names` — which drive the binary and fail when the behaviour stated here moves. -->
 
+## Checking a project and its outputs together
+
+```sh
+onetaskgraph project attestation check-all board:ISSUE-1 \
+  --require plan-review=bar-1 --require design-approval=bar-2 \
+  --status todo --not-status done --state void --metadata output/type=design --json
+```
+
+`check-all` checks the project itself, every task filed under it, and its documents.
+Repeat `--require KIND[=BAR]` for independent kinds and optional bars. Task `--status`,
+`--not-status` and `--state` filters have the same meaning as `check --tasks`; the state
+filter applies to each kind's answer. `--metadata KEY[/SEGMENT...]=VALUE` keeps documents
+matching every predicate, as `document list --metadata` does. Neither filter removes the
+project's own answers.
+
+JSON answers `{project, entries}`. Each entry carries `id` (qualified), `record`
+(`project`, `task` or `document`), `kind`, `state` and `reason` (null unless void), plus
+`attestation` when present. Exit 0 means every included answer is valid; exit 3 means at
+least one is void or absent. Source errors and ambiguous approval comments still refuse
+the check with exit 1.
+
+The engine reads the project and the listings once across kinds, preserving the existing
+forward-edge and lineage digest reads. GitHub shares one paged `SUB_ISSUES` listing between
+tasks and documents, then reads document approval comments together with the token's identity.
+With no dependencies and each connection fitting one page, that is three requests at one
+GitHub point each, independent of the number of kinds and records within the page. Each
+further listing or comment page adds one request. Sources implementing only per-document
+comment reads answer identically through that fallback, without the bounded request count.
+Library callers use `Engine::check_project_attestations_batch` with one
+`AttestationRequirement` per kind/bar, a `TaskCheckFilter` and document `MetadataMatch` values.
+
 ## `project attestation check --tasks` and its three filters
 
 ```sh
@@ -113,9 +144,9 @@ remain significant. Copy never refreshes a void approval or waives stored-conten
 
 Version 3 binds dependency endpoints to their destination-local `onetaskgraph.graph_identity`
 when present, otherwise to their visible qualified IDs, without following lineage or consulting
-private sources. Every item a copy creates receives a fresh random version-4 UUID in its initial
-body, independent of all source names, IDs and paths; existing items never acquire one through
-copying. Each destination keeps its own identity on later copies. The producer's create intent
+private sources. A dependency endpoint needed by a valid copied review receives a fresh random
+version-4 UUID when the copy creates it, independent of all source names, IDs and paths;
+existing items never acquire one through copying. Each destination keeps its own identity on later copies. The producer's create intent
 retains that destination identity across a retry, and a recovered counterpart supplies the
 identity it actually holds. Sources without an intent retain their existing retry guarantees.
 The source-derived version-5 `onetaskgraph.create_key` is never reused for this purpose. A reviewed private graph copied to a

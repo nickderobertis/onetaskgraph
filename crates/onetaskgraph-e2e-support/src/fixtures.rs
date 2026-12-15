@@ -5922,6 +5922,24 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
         let id = variables["id"].clone();
         return json!({"node": board.detail_node(&id, &variables["after"], &variables["first"], true)});
     }
+    if query == onetaskgraph_github_projects::graphql::DOCUMENT_COMMENTS {
+        let mut answered = serde_json::Map::new();
+        answered.insert("viewer".into(), json!({"login":GITHUB_COMMENTER}));
+        for index in 0..100 {
+            if variables[format!("send{index}")] != true {
+                continue;
+            }
+            let id = &variables[format!("id{index}")];
+            let node = match board.items.iter().find(|item| item["id"] == *id) {
+                None => Value::Null,
+                Some(item) if GitHubBoard::is_draft(item) => json!({"__typename":"DraftIssue"}),
+                Some(_) => json!({"__typename":"Issue", "comments":board.comment_connection(
+                    id, &variables[format!("after{index}")], &variables[format!("first{index}")])}),
+            };
+            answered.insert(format!("d{index}"), node);
+        }
+        return Value::Object(answered);
+    }
     if query.contains("comments(first:$first,after:$after)") {
         let id = variables["id"].clone();
         let Some(item) = board.items.iter().find(|item| item["id"] == id) else {

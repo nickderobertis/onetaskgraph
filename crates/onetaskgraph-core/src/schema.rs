@@ -59,7 +59,7 @@ use crate::{
 /// that it moves whenever [`schema_bundle`] below emits a different document. The golden
 /// that holds it to that is `PUBLISHED_BUNDLES` in `tests/engine.rs`, which records every
 /// root's schema by digest from this version on.
-pub const SCHEMA_BUNDLE_VERSION: u32 = 81;
+pub const SCHEMA_BUNDLE_VERSION: u32 = 82;
 
 /// The same typed envelope the command line serializes, keeping the payload's root name.
 pub(crate) fn write_answer_schema<T: schemars::JsonSchema>() -> Schema {
@@ -78,6 +78,10 @@ pub(crate) fn write_answer_schema<T: schemars::JsonSchema>() -> Schema {
 pub fn schema_bundle() -> Value {
     let mut roots: BTreeMap<&'static str, Schema> = BTreeMap::new();
 
+    roots.insert(
+        "ProjectAttestationBatch",
+        schema_for!(crate::attestation::ProjectAttestationBatch),
+    );
     roots.insert("Task", schema_for!(Task));
     // llmlint: ignore[code_lands_in_the_domain_that_owns_it] The repository deliberately centralizes every schema root beside its append-only version golden. This single line registers the projection domain's own list; its declarations and schema derivation remain in that domain.
     roots.extend(crate::task_projection::schemas());

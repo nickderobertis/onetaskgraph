@@ -35,6 +35,7 @@ import type {
   ParentsSet,
   PlannedProject,
   Priority,
+  ProjectAttestationBatch,
   ProjectAttestationCheck,
   ProjectGraph,
   ProjectStatusSet,
@@ -412,6 +413,7 @@ export const commandResponseRoots: Readonly<Record<string, keyof typeof runtimeS
   // The attestation record written, and one kind of attestation checked.
   "project attest": "Attested",
   "project attestation check": "AttestationCheck",
+  "project attestation check-all": "ProjectAttestationBatch",
   // One project's status set on its own, as its source reads it back.
   "project status set": "ProjectStatusSet",
   // A created project as `project show` answers with it.
@@ -505,6 +507,7 @@ const partialResponseCommands = new Set(
       command !== "task project-human" &&
       !command.endsWith(" attest") &&
       !command.endsWith(" attestation check") &&
+      command !== "project attestation check-all" &&
       !command.startsWith("document approval ") &&
       command !== "task digest" &&
       command !== "project create" &&
@@ -2213,6 +2216,24 @@ export class OnetaskgraphClient {
     for (const state of stringList(method, "states", options.states)) args.push("--state", state);
     return this.run("project attestation check", args);
   }
+  projectAttestationCheckAll(
+    id: string,
+    requirements: string[],
+    options: ProjectAttestationTaskFilters & { metadata?: string[] } = {},
+  ): Promise<ProjectAttestationBatch> {
+    const method = "projectAttestationCheckAll";
+    const args = [stringOption(method, "id", id)];
+    for (const requirement of stringList(method, "requirements", requirements))
+      args.push("--require", requirement);
+    for (const status of stringList(method, "statuses", options.statuses))
+      args.push("--status", status);
+    for (const status of stringList(method, "notStatuses", options.notStatuses))
+      args.push("--not-status", status);
+    for (const state of stringList(method, "states", options.states)) args.push("--state", state);
+    for (const metadata of stringList(method, "metadata", options.metadata))
+      args.push("--metadata", metadata);
+    return this.run("project attestation check-all", args);
+  }
   labelList(options: QueryOptions = {}): Promise<QueryResponseOfQualifiedLabel> {
     const args: string[] = [];
     addQuery(args, options);
@@ -2566,7 +2587,9 @@ export class OnetaskgraphClient {
         const reporting =
           ((command === "sources sanitize" && (code === 1 || code === 3)) ||
             (command === "sources migrate" && code === 1) ||
-            (command.endsWith(" attestation check") && code === 3) ||
+            ((command.endsWith(" attestation check") ||
+              command === "project attestation check-all") &&
+              code === 3) ||
             // A validation answers its refusal on exit 2, when the answers do not conform.
             (command === "template validate" && code === 2)) &&
           !("failure" in (safeParse(stdout) ?? { failure: true }));

@@ -2000,6 +2000,30 @@ pub trait TaskSource: Send + Sync {
         Err(commentless(self.kind()))
     }
 
+    /// Whether [`document_comments_many`](Self::document_comments_many) reads a batch
+    /// natively. The default preserves the single-document read on older sources.
+    fn batches_document_comments(&self) -> bool {
+        false
+    }
+
+    /// Read one page for each document, in input order, with independent cursors. Every
+    /// input must receive one answer; `None` has the same meaning as `document_comments`.
+    /// A native implementation bounds requests by batch pages rather than document count.
+    ///
+    /// # Errors
+    ///
+    /// As [`document_comments`](Self::document_comments).
+    async fn document_comments_many(
+        &self,
+        documents: &[(NativeId, PageRequest)],
+    ) -> Result<Vec<Option<Page<crate::DocumentComment>>>, SourceError> {
+        let mut answers = Vec::with_capacity(documents.len());
+        for (id, page) in documents {
+            answers.push(self.document_comments(id, page).await?);
+        }
+        Ok(answers)
+    }
+
     /// Add one comment, saying `body`, to the document `document` as this source's credential,
     /// answering with it as the source now holds it — or `None` when this source holds no such
     /// document.

@@ -406,3 +406,12 @@ session, so the three `graphql::ISSUE_DEPENDENCIES` reads those writes sent are 
 and the record moved by them, to 241 requests and a node count 600 lower. What moved this is the plan-copy fix
 that keeps a write from sending a link the issue already holds, which GitHub refuses as "Target
 issue has already been taken".
+
+## Batched document approval reads, 2026-12-15
+
+The query-pricing reconciliation now exercises the batched document comment query,
+including its viewer identity read. With all required variables bound, its two
+pricing rounds have identical inputs and share one probe. This adds one request
+and 10,000 nodes, bringing the session to 242 requests and 346,057 nodes. The live
+journey itself sends no new reads; this records the added pricing probe rather than
+changing a budget limit.

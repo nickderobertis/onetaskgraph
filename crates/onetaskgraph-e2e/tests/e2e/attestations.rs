@@ -2847,6 +2847,9 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
                     host["sources"].as_object_mut().unwrap().remove("authoring");
                 }
                 plan.sandbox.project_document(&host.to_string());
+                if !changed && !fresh {
+                    batch_matches_single_checks(&plan, "plans:ISSUE-1");
+                }
                 plan.checked_record(
                     "task",
                     copy,
@@ -2866,6 +2869,7 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
             plan.sandbox.project_document(&configured.to_string());
         };
         check_hosts(false, false);
+        batch_matches_single_checks(&plan, "plans:ISSUE-1");
         let legacy_endpoint = board.body("ISSUE-2");
         board.set_metadata("ISSUE-2", "onetaskgraph.graph_identity", json!(false));
         let legacy_project = plan.json(&[
@@ -2885,6 +2889,7 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
                 .all(|task| task["state"] == "valid"),
             "legacy algorithms ignore newer reserved metadata: {legacy_project}"
         );
+        batch_matches_single_checks(&plan, "plans:ISSUE-1");
         board.edit_body("ISSUE-2", legacy_endpoint.as_str().unwrap());
 
         for change in ["body", "repositories", "quotes", "dependencies"] {
@@ -3168,6 +3173,7 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         "an approval records the canonical digest"
     );
 
+    batch_matches_single_checks(&plan, "notes:launch");
     let copied = copy_plan(&plan, "notes:launch", "linear");
 
     // Linear stored each body otherwise than it was sent, relabelled addresses included.
@@ -3265,5 +3271,76 @@ fn a_record_void_where_it_was_written_is_still_void_on_a_rewriting_linear() {
         record.get("digest_version"),
         None,
         "a void record is carried as it was, never re-keyed: {record}"
+    );
+}
+
+fn batch_matches_single_checks(plan: &Plan, project: &str) -> Value {
+    let answer = plan.json_exiting(
+        &[
+            "project",
+            "attestation",
+            "check-all",
+            project,
+            "--require",
+            KIND,
+            "--require",
+            "second-review",
+            "--require",
+            APPROVAL,
+        ],
+        3,
+    );
+    let entries = answer["entries"].as_array().unwrap();
+    for noun in ["project", "task"] {
+        assert!(
+            entries.iter().any(|entry| entry["record"] == noun),
+            "{answer}"
+        );
+    }
+    for entry in entries {
+        let noun = entry["record"].as_str().unwrap();
+        let id = entry["id"].as_str().unwrap();
+        let kind = entry["kind"].as_str().unwrap();
+        let single = plan.json_exiting(
+            &[noun, "attestation", "check", id, "--kind", kind],
+            if entry["state"] == "valid" { 0 } else { 3 },
+        );
+        assert_eq!(entry["state"], single["state"], "{entry}");
+        assert_eq!(entry["reason"], single["reason"], "{entry}");
+        assert_eq!(entry["attestation"], single["record"], "{entry}");
+    }
+    answer
+}
+
+#[test]
+fn several_kind_checks_share_visible_graph_semantics_with_single_checks() {
+    let plan = Plan::new(true);
+    let seeded = plan.seed("notes");
+    for (noun, id) in [
+        ("project", &seeded.project),
+        ("task", &seeded.build),
+        ("task", &seeded.ship),
+        ("document", &seeded.design),
+    ] {
+        plan.attest(noun, id);
+    }
+    let answer = batch_matches_single_checks(&plan, &seeded.project);
+    assert!(
+        answer["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["record"] == "document" && entry["state"] == "valid"),
+        "{answer}"
+    );
+    plan.exits(&["task", "update", &seeded.ship, "--title", "Changed"], 0);
+    let answer = batch_matches_single_checks(&plan, &seeded.project);
+    assert!(
+        answer["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["id"] == seeded.ship && entry["state"] == "void"),
+        "{answer}"
     );
 }

@@ -293,7 +293,7 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 81
+    assert emitted_bundle["version"] == 82
     # Version 80: an attestation names the digest version it was taken under, 1 when absent.
     attestation = emitted_bundle["roots"]["Attestation"]
     assert attestation["properties"]["digest_version"]["default"] == 1
