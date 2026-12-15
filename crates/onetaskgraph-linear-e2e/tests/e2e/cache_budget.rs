@@ -334,6 +334,10 @@ fn document_id(n: usize) -> String {
 impl Workload {
     fn new(scale: Scale, cache: bool) -> Self {
         let sandbox = Sandbox::new();
+        // These endpoints use loopback HTTP, so loading the machine's TLS roots on every
+        // subprocess adds startup work without exercising any certificate verification.
+        std::fs::write(sandbox.project().join("empty-roots.pem"), "").unwrap();
+        sandbox.subdirectory("empty-roots");
         let issues = (0..scale.issues())
             .map(|n| {
                 let mut extra = json!({"project": project_id(n % scale.projects())});
@@ -401,6 +405,11 @@ impl Workload {
         let output = self
             .sandbox
             .command()
+            .env(
+                "SSL_CERT_FILE",
+                self.sandbox.project().join("empty-roots.pem"),
+            )
+            .env("SSL_CERT_DIR", self.sandbox.project().join("empty-roots"))
             .env(
                 "XDG_CACHE_HOME",
                 self.sandbox.subdirectory(&format!("host-{host}")),
