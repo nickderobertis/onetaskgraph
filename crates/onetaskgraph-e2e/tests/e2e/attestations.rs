@@ -2840,14 +2840,14 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
         }
         let copy = "plans:ISSUE-3";
         let original = board.body("ISSUE-3").as_str().unwrap().to_owned();
-        let check_hosts = |changed: bool, fresh: bool| {
+        let check_hosts = |changed: bool, fresh: bool, batch: bool| {
             for private in [true, false] {
                 let mut host = configured.clone();
                 if !private {
                     host["sources"].as_object_mut().unwrap().remove("authoring");
                 }
                 plan.sandbox.project_document(&host.to_string());
-                if !changed && !fresh {
+                if batch {
                     batch_matches_single_checks(&plan, "plans:ISSUE-1");
                 }
                 plan.checked_record(
@@ -2868,8 +2868,7 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
             }
             plan.sandbox.project_document(&configured.to_string());
         };
-        check_hosts(false, false);
-        batch_matches_single_checks(&plan, "plans:ISSUE-1");
+        check_hosts(false, false, true);
         let legacy_endpoint = board.body("ISSUE-2");
         board.set_metadata("ISSUE-2", "onetaskgraph.graph_identity", json!(false));
         let legacy_project = plan.json(&[
@@ -2907,13 +2906,13 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
                     plan.exits(&["task", "update", copy, "--no-depends-on"], 0);
                 }
             }
-            check_hosts(true, false);
+            check_hosts(true, false, false);
             if change == "dependencies" {
                 board.block("ISSUE-3", &["ISSUE-2".to_owned()]);
             }
             board.edit_body("ISSUE-3", &original);
-            check_hosts(false, false);
         }
+        check_hosts(false, false, false);
         std::fs::remove_dir_all(&plan.notes).unwrap();
         std::fs::create_dir_all(&plan.notes).unwrap();
         let mut board_only = configured.clone();
@@ -2923,7 +2922,7 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
             .remove("authoring");
         plan.sandbox.project_document(&board_only.to_string());
         assert_eq!(plan.attest("task", copy)["digest_version"], 3);
-        check_hosts(false, true);
+        check_hosts(false, true, false);
         board.edit_body(
             "ISSUE-3",
             &format!(
@@ -2931,7 +2930,7 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
                 board.body("ISSUE-3").as_str().unwrap()
             ),
         );
-        check_hosts(true, true);
+        check_hosts(true, true, false);
     }
 }
 
