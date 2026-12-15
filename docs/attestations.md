@@ -111,8 +111,14 @@ answers digest, caller metadata except explicit exclusions, repositories and dep
 remain significant. Copy never refreshes a void approval or waives stored-content divergence.
 
 
-Version 3 binds dependency endpoints to the qualified IDs visible on the destination board,
-without following lineage or consulting private sources. A reviewed private graph copied to a
+Version 3 binds dependency endpoints to their destination-local `onetaskgraph.graph_identity`
+when present, otherwise to their visible qualified IDs, without following lineage or consulting
+private sources. Every item a copy creates receives a fresh random version-4 UUID in its initial
+body, independent of all source names, IDs and paths; existing items never acquire one through
+copying. Each destination keeps its own identity on later copies. The producer's create intent
+retains that destination identity across a retry, and a recovered counterpart supplies the
+identity it actually holds. Sources without an intent retain their existing retry guarantees.
+The source-derived version-5 `onetaskgraph.create_key` is never reused for this purpose. A reviewed private graph copied to a
 public board therefore checks identically with its authoring source configured, absent, or
 empty. Copying back to authoring and copying again rebinds only reviews valid at each copy.
 Body, repository, caller quote metadata and dependency changes still void the review.
@@ -125,3 +131,8 @@ Record one fresh attestation directly on the board copy to bind its visible grap
 version 3: no authoring record is needed, and that review checks on either host. A changed
 body, repository, quote metadata or dependency never becomes valid through that compatibility
 path without a fresh review.
+
+A single-item check reads only its endpoints, so duplicate identities elsewhere are detected by
+the project check (`project attestation check --tasks`), which checks uniqueness across every
+listed member before applying output filters. Every review naming a duplicated identity goes
+void; changing or removing an endpoint's identity also voids reviews naming it.

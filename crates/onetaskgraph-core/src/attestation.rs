@@ -38,8 +38,12 @@
 //!   canonical Markdown form ([`canonical::canonical_markdown`]), or `null` for an item with no
 //!   body. This version retains the lineage-root dependency identity described below.
 //! - **Version 3** ([`VISIBLE_GRAPH_DIGEST`]): the same canonical content, but dependencies
-//!   name only their visible qualified endpoint IDs (or opaque tracker designators and IDs),
-//!   through [`visible_edge`]. No endpoint, lineage or private correspondence is read. New
+//!   name endpoints by their random destination-local [`GRAPH_IDENTITY_KEY`] when present,
+//!   otherwise by their visible qualified IDs (or opaque tracker designators and IDs). Only
+//!   endpoint metadata is read, reusing a project check's member listing; no lineage or private
+//!   correspondence is consulted. The document adds `digest_version: 3`; an identity is
+//!   spelled `id:<NUL>graph:<UUID>` (NUL is U+0000) at the released `AuthoredEdge` boundary,
+//!   a spelling no valid destination ID can carry. New
 //!   attestations and copies rebinding valid reviews write this version. A copy first checks
 //!   its source record under that record's version, then binds it to the actual destination
 //!   content and remapped graph. Absent and void reviews never gain clearance.
@@ -144,11 +148,11 @@ pub const RAW_DIGEST: u32 = 1;
 /// The frozen version-2 digest, with canonical Markdown and lineage-root edges.
 pub const CANONICAL_DIGEST: u32 = 2;
 
-/// Canonical content with dependency endpoints named only by their destination-visible IDs.
+/// Canonical content with dependency endpoints named by destination-local graph identities.
 /// No lineage or private-source lookup participates in this version.
 pub const VISIBLE_GRAPH_DIGEST: u32 = 3;
 
-/// An edge as version 3 reads it, without reading its endpoint or any private source.
+/// The visible-ID fallback for a version-3 endpoint carrying no graph identity.
 #[must_use]
 pub fn visible_edge(near: &SourceName, edge: &DependencyEdge) -> AuthoredEdge {
     let end = if let Some(designator) = edge.to.designator() {
@@ -166,6 +170,79 @@ pub fn visible_edge(near: &SourceName, edge: &DependencyEdge) -> AuthoredEdge {
         far: edge.to.kind,
         end,
     }
+}
+
+/// Public, destination-local identity assigned independently to every newly copied item.
+pub const GRAPH_IDENTITY_KEY: &str = "onetaskgraph.graph_identity";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "uuid::Uuid", into = "uuid::Uuid")]
+pub(crate) struct GraphIdentity(uuid::Uuid);
+
+impl GraphIdentity {
+    pub(crate) fn fresh() -> Self {
+        use std::hash::{BuildHasher, Hasher};
+        // Match create attempts' entropy source without adding another RNG dependency.
+        // Every identity has fresh random hasher keys; no source information is hashed.
+        let mut bytes = [0u8; 16];
+        for (index, chunk) in bytes.chunks_mut(8).enumerate() {
+            let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+            hasher.write_usize(index);
+            hasher.write_u128(
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |since| since.as_nanos()),
+            );
+            chunk.copy_from_slice(&hasher.finish().to_le_bytes());
+        }
+        Self(uuid::Builder::from_random_bytes(bytes).into_uuid())
+    }
+}
+
+impl TryFrom<uuid::Uuid> for GraphIdentity {
+    type Error = String;
+    fn try_from(value: uuid::Uuid) -> Result<Self, Self::Error> {
+        if value.get_version_num() == 4 && value.get_variant() == uuid::Variant::RFC4122 {
+            Ok(Self(value))
+        } else {
+            Err("graph identity must be a random version-4 UUID".to_owned())
+        }
+    }
+}
+
+impl From<GraphIdentity> for uuid::Uuid {
+    fn from(value: GraphIdentity) -> Self {
+        value.0
+    }
+}
+
+pub(crate) fn graph_identity(
+    metadata: &BTreeMap<String, Value>,
+) -> Result<Option<GraphIdentity>, String> {
+    metadata
+        .get(GRAPH_IDENTITY_KEY)
+        .map(|value| {
+            serde_json::from_value(value.clone())
+                .map_err(|error| format!("invalid {GRAPH_IDENTITY_KEY}: {error}"))
+        })
+        .transpose()
+}
+
+pub(crate) fn identified_edge(
+    near: &SourceName,
+    edge: &onetaskgraph_plugin_api::DependencyEdge,
+    identity: Option<GraphIdentity>,
+) -> AuthoredEdge {
+    let mut authored = visible_edge(near, edge);
+    if let Some(identity) = identity {
+        // llmlint: ignore[invalid_states_unrepresentable] The released public digest_at accepts AuthoredEdge/FarEnd, so this is its encoding boundary: GraphIdentity stays validated until here. Adding a FarEnd variant breaks exhaustive Rust callers in a fix release. The NUL tag cannot be a validated destination ID, and version 3's document discriminator separates older digest spellings.
+        authored.end = FarEnd::Id(format!("\0graph:{}", identity.0));
+    }
+    authored
+}
+
+pub(crate) fn names_identity(edge: &AuthoredEdge, identity: GraphIdentity) -> bool {
+    matches!(&edge.end, FarEnd::Id(value) if *value == format!("\0graph:{}", identity.0))
 }
 
 const fn raw_digest() -> u32 {
@@ -632,7 +709,12 @@ pub struct Authored<'a> {
 /// keys `excludes` names. It answers the same bytes for the same item in every release.
 #[must_use]
 pub fn content_digest(authored: &Authored<'_>, excludes: &[MetadataKey]) -> Sha256Digest {
-    digest_over(authored, excludes, json!(authored.content))
+    digest_over(
+        authored,
+        excludes,
+        json!(authored.content),
+        DigestDocument::Legacy,
+    )
 }
 
 /// The version-2 digest of `authored`, over its body's canonical Markdown form, leaving out the
@@ -642,7 +724,7 @@ pub fn canonical_content_digest(authored: &Authored<'_>, excludes: &[MetadataKey
     let content = authored
         .content
         .map_or(Value::Null, canonical::canonical_markdown);
-    digest_over(authored, excludes, content)
+    digest_over(authored, excludes, content, DigestDocument::Legacy)
 }
 
 /// The digest of `authored` under digest `version`, or `None` for a version this release does
@@ -655,9 +737,10 @@ pub fn digest_at(
 ) -> Option<Sha256Digest> {
     match version {
         RAW_DIGEST => Some(content_digest(authored, excludes)),
-        CANONICAL_DIGEST | VISIBLE_GRAPH_DIGEST => {
-            Some(canonical_content_digest(authored, excludes))
-        }
+        CANONICAL_DIGEST => Some(canonical_content_digest(authored, excludes)),
+        VISIBLE_GRAPH_DIGEST => Some(visible_content_digest_reusing(
+            authored, excludes, &mut None,
+        )),
         _ => None,
     }
 }
@@ -672,7 +755,10 @@ pub(crate) fn digest_at_reusing(
     canonical: &mut Option<Value>,
 ) -> Option<Sha256Digest> {
     match version {
-        CANONICAL_DIGEST | VISIBLE_GRAPH_DIGEST => Some(canonical_content_digest_reusing(
+        CANONICAL_DIGEST => Some(canonical_content_digest_reusing(
+            authored, excludes, canonical,
+        )),
+        VISIBLE_GRAPH_DIGEST => Some(visible_content_digest_reusing(
             authored, excludes, canonical,
         )),
         _ => digest_at(version, authored, excludes),
@@ -692,11 +778,37 @@ pub(crate) fn canonical_content_digest_reusing(
                 .map_or(Value::Null, canonical::canonical_markdown)
         })
         .clone();
-    digest_over(authored, excludes, content)
+    digest_over(authored, excludes, content, DigestDocument::Legacy)
 }
 
-/// The digest of the document both versions share, its `content` member `content`.
-fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value) -> Sha256Digest {
+/// The version-3 document is disjoint from both frozen legacy documents, even without edges.
+pub(crate) fn visible_content_digest_reusing(
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    canonical: &mut Option<Value>,
+) -> Sha256Digest {
+    let content = canonical
+        .get_or_insert_with(|| {
+            authored
+                .content
+                .map_or(Value::Null, canonical::canonical_markdown)
+        })
+        .clone();
+    digest_over(authored, excludes, content, DigestDocument::VisibleGraph)
+}
+
+enum DigestDocument {
+    Legacy,
+    VisibleGraph,
+}
+
+/// The authored document, with a discriminator only for version 3. Legacy documents are frozen.
+fn digest_over(
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    content: Value,
+    document_kind: DigestDocument,
+) -> Sha256Digest {
     let metadata: Map<String, Value> = authored
         .metadata
         .iter()
@@ -727,7 +839,7 @@ fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value
         .collect();
     edges.sort();
     edges.dedup();
-    let document = json!({
+    let mut document = json!({
         "title": authored.title,
         "content": content,
         "answers_digest": answers,
@@ -735,6 +847,9 @@ fn digest_over(authored: &Authored<'_>, excludes: &[MetadataKey], content: Value
         "depends_on": edges,
         "metadata": metadata,
     });
+    if matches!(document_kind, DigestDocument::VisibleGraph) {
+        document["digest_version"] = json!(VISIBLE_GRAPH_DIGEST);
+    }
     Sha256Digest::of(canonical(&document).as_bytes())
 }
 

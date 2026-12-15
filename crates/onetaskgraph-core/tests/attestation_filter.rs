@@ -19,6 +19,31 @@ use onetaskgraph_plugin_api::{
 use secrecy::SecretString;
 use serde_json::json;
 
+#[test]
+fn the_visible_graph_digest_cannot_be_a_legacy_document_even_without_dependencies() {
+    use onetaskgraph_core::attestation::{Authored, digest_at};
+    let metadata = BTreeMap::new();
+    let authored = Authored {
+        title: "Reviewed work",
+        content: Some("Body.\n"),
+        repositories: &[],
+        metadata: &metadata,
+        depends_on: Vec::new(),
+    };
+    let visible = digest_at(3, &authored, &[]).expect("the current digest");
+    for legacy in [1, 2] {
+        assert_ne!(
+            Some(&visible),
+            digest_at(legacy, &authored, &[]).as_ref(),
+            "version 3 has a distinct document domain"
+        );
+    }
+    assert!(
+        digest_at(999, &authored, &[]).is_none(),
+        "unknown versions still refuse"
+    );
+}
+
 struct NoSecrets;
 
 impl SecretResolver for NoSecrets {

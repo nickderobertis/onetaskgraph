@@ -122,6 +122,9 @@ fn of_version(uuid: uuid::Uuid, version: usize) -> Result<uuid::Uuid, String> {
 pub(crate) struct Intent {
     /// The create's key.
     pub(crate) key: CreateKey,
+    /// Destination-local graph identity, retained when a create is retried.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) graph_identity: Option<crate::attestation::GraphIdentity>,
     /// When the key was first taken, to the second.
     #[serde(with = "seconds")]
     pub(crate) at: DateTime<Utc>,
@@ -605,6 +608,12 @@ impl Engine {
             .map_or(now, |held| held.at);
         let intent = Intent {
             key,
+            graph_identity: Some(
+                held.as_ref()
+                    .filter(|held| held.key == key)
+                    .and_then(|held| held.graph_identity)
+                    .unwrap_or_else(crate::attestation::GraphIdentity::fresh),
+            ),
             at,
             attempt: self.attempt,
             lease_until: lease_until.unwrap_or(now + self.create_settings(&id.source).lease()),

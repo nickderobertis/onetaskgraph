@@ -140,7 +140,7 @@ budgets:
     threshold: 32
   - id: plan-copy-seconds-first
     description: >-
-      Simulated seconds a person waits for one first `project copy --documents` of the generated 10-item plan onto a loopback board modelling GitHub's latency per request kind, local processes excluded — an inner measure, because a shared host's whole wait is not a consistent one. It protects the wait for every plan filed onto a board.
+      Publishing the reviewed generated 10-item plan and its documents through the loopback GitHub board. It protects the wait for publishing reviewed work, excluding local process overhead.
     labels: [github]
     measure: reported
     # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects a report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with; the task registering this budget names this one generic entry. It reads only the telemetry `plan_copy.rs` recorded during the crate's test run, refuses a recording of another plan, board, scenario or copy command, and hands the figure to onebudgetspec, which alone judges it.
@@ -150,7 +150,7 @@ budgets:
     threshold: 32
   - id: plan-copy-seconds-changed
     description: >-
-      Simulated seconds a person waits for one `project copy --documents` re-copy of the generated 10-item plan after one task changed, against the same loopback, local processes excluded — an inner measure, because a shared host's whole wait is not a consistent one. It protects the wait for every plan revision filed onto a board.
+      Publishing a revision of the reviewed generated 10-item plan and its documents after one task body changes. It protects the wait for publishing revisions, excluding local process overhead.
     labels: [github]
     measure: reported
     # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects a report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with; the task registering this budget names this one generic entry. It reads only the telemetry `plan_copy.rs` recorded during the crate's test run, refuses a recording of another plan, board, scenario or copy command, and hands the figure to onebudgetspec, which alone judges it.
@@ -160,7 +160,7 @@ budgets:
     threshold: 8
   - id: plan-copy-seconds-unchanged
     description: >-
-      Simulated seconds a person waits for one `project copy --documents` re-copy of the unchanged generated 10-item plan, against the same loopback, local processes excluded — an inner measure, because a shared host's whole wait is not a consistent one. It protects the wait for a re-copy that changes nothing.
+      Confirming the reviewed generated 10-item plan and its documents when nothing changes. It protects the wait for checking published work, excluding local process overhead.
     labels: [github]
     measure: reported
     # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects a report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with; the task registering this budget names this one generic entry. It reads only the telemetry `plan_copy.rs` recorded during the crate's test run, refuses a recording of another plan, board, scenario or copy command, and hands the figure to onebudgetspec, which alone judges it.

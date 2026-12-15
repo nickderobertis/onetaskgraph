@@ -295,6 +295,8 @@ impl Engine {
         let (repository, filed) = match (unfiled, project) {
             (Some(_), Some(project)) => {
                 let planned = Planned {
+                    graph_identity: None,
+                    review_edges: None,
                     attestations: Vec::new(),
                     status_policy: copy.status_policy,
                     writes: super::CopyWrites::default(),

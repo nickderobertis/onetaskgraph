@@ -1906,7 +1906,7 @@ fn a_copy_hands_on_the_root_its_source_records_as_the_source_holds_it() {
 }
 
 #[test]
-fn a_legacy_digest_refuses_an_unreadable_lineage_while_a_visible_review_needs_no_endpoint() {
+fn a_visible_review_ignores_lineage_but_requires_its_endpoint() {
     let plan = Plan::new(false);
     plan.sandbox.project_document(&document(&json!({
         "notes": {"plugin": "local-md", "config": {"root": plan.notes}},
@@ -1962,14 +1962,24 @@ fn a_legacy_digest_refuses_an_unreadable_lineage_while_a_visible_review_needs_no
         )
         .expect("the near task");
         assert_eq!(after, before, "{near}: nothing written");
-        plan.attest("task", &near);
-        plan.holds(
-            "task",
-            &near,
-            "valid",
-            Value::Null,
-            "visible identity needs no lineage read",
-        );
+        if says == "broken" {
+            let refused = plan.exits(
+                &[
+                    "task", "attest", &near, "--kind", KIND, "--by", "ada", "--bar", BAR,
+                ],
+                1,
+            );
+            assert!(stderr(&refused).contains("broken"));
+        } else {
+            plan.attest("task", &near);
+            plan.holds(
+                "task",
+                &near,
+                "valid",
+                Value::Null,
+                "visible identity ignores lineage",
+            );
+        }
     }
 }
 
@@ -2391,7 +2401,7 @@ fn a_record_the_previous_release_wrote_reads_valid_and_travels_through_a_copy() 
 }
 
 #[test]
-fn private_correspondence_and_unreadable_intermediate_copies_cannot_change_visible_reviews() {
+fn private_correspondence_cannot_change_visible_reviews_and_unreadable_endpoints_refuse() {
     let plan = Plan::new(false);
     let vault = plan.sandbox.subdirectory("vault");
     let published = plan.sandbox.subdirectory("published");
@@ -2623,7 +2633,8 @@ fn private_correspondence_and_unreadable_intermediate_copies_cannot_change_visib
         "--kind",
         KIND,
     ]);
-    assert_eq!(unread.status.code(), Some(0), "{}", stderr(&unread));
+    assert_eq!(unread.status.code(), Some(1), "{}", stderr(&unread));
+    assert!(stderr(&unread).contains("published"));
     std::fs::write(&upstream_file, upstream_text).expect("restored");
 
     write(
@@ -2847,6 +2858,27 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
             plan.sandbox.project_document(&configured.to_string());
         };
         check_hosts(false, false);
+        let legacy_endpoint = board.body("ISSUE-2");
+        board.set_metadata("ISSUE-2", "onetaskgraph.graph_identity", json!(false));
+        let legacy_project = plan.json(&[
+            "project",
+            "attestation",
+            "check",
+            "plans:ISSUE-1",
+            "--tasks",
+            "--kind",
+            KIND,
+        ]);
+        assert!(
+            legacy_project["tasks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|task| task["state"] == "valid"),
+            "legacy algorithms ignore newer reserved metadata: {legacy_project}"
+        );
+        board.edit_body("ISSUE-2", legacy_endpoint.as_str().unwrap());
+
         for change in ["body", "repositories", "quotes", "dependencies"] {
             match change {
                 "body" => board.edit_body("ISSUE-3", &format!("Changed wording.\n{original}")),

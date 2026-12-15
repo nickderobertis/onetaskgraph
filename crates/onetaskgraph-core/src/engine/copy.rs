@@ -2112,6 +2112,7 @@ struct CopyAttestation {
     repositories: Vec<Repository>,
     metadata: BTreeMap<String, Value>,
     edges: Vec<crate::attestation::AuthoredEdge>,
+    landing_edges: Option<Vec<crate::attestation::AuthoredEdge>>,
     origin: AttestationOrigin,
     state: AttestationValidity,
 }
@@ -2272,7 +2273,7 @@ fn transfer_attestations(
             continue;
         }
         attestation.lend_canonical(content, &mut canonical);
-        let rekeyed = crate::attestation::canonical_content_digest_reusing(
+        let rekeyed = crate::attestation::visible_content_digest_reusing(
             &here(item, content, edges),
             &attestation.record.excludes,
             &mut canonical,
@@ -2310,10 +2311,15 @@ fn settle_reviews(
     }) {
         return;
     }
-    let authored: Vec<_> = edges
+    let authored = attestations
         .iter()
-        .map(|edge| crate::attestation::visible_edge(near, edge))
-        .collect();
+        .find_map(|record| record.landing_edges.clone())
+        .unwrap_or_else(|| {
+            edges
+                .iter()
+                .map(|edge| crate::attestation::visible_edge(near, edge))
+                .collect()
+        });
     let settled: Vec<CopyAttestation> = attestations
         .iter()
         .cloned()
@@ -2331,6 +2337,8 @@ fn settle_reviews(
 
 /// One item, read and resolved, on its way into the destination.
 struct Planned {
+    graph_identity: Option<crate::attestation::GraphIdentity>,
+    review_edges: Option<Vec<crate::attestation::AuthoredEdge>>,
     attestations: Vec<CopyAttestation>,
     /// The caller's status policy, applied at comparison and write.
     status_policy: StatusPolicy,
@@ -6232,6 +6240,7 @@ impl Engine {
                 }
             }
         }
+        self.prepare_review_graph(&mut planned, running).await?;
         intent::stop_at("after-intent");
 
         if project.is_none() {
@@ -6509,6 +6518,91 @@ impl Engine {
             let record = record_of(item, landing, edges, destination.name(), None, digested);
             record.stamp(metadata_of(landing));
         }
+    }
+
+    /// Choose the whole destination graph before any create, using only destination-local
+    /// random identities for new endpoints and the identities already read for existing ones.
+    async fn prepare_review_graph(
+        &self,
+        planned: &mut [Planned],
+        running: &Running,
+    ) -> Result<(), EngineError> {
+        for item in planned.iter_mut() {
+            if matches!(item.target, Target::Create)
+                && let Some(identity) = item
+                    .intent
+                    .as_ref()
+                    .and_then(|intent| intent.graph_identity)
+            {
+                item.graph_identity = Some(identity);
+            }
+        }
+        let names: HashMap<_, _> = planned
+            .iter()
+            .filter(|item| !item.skipped || matches!(item.target, Target::Update { .. }))
+            .filter_map(|item| {
+                let kind = match item.item.level() {
+                    Level::Task => ItemKind::Task,
+                    Level::Project => ItemKind::Project,
+                    Level::Document => return None,
+                };
+                Some((
+                    (item.to.clone(), kind, item.source.clone()),
+                    item.graph_identity,
+                ))
+            })
+            .collect();
+        let mut known = HashMap::new();
+        for item in planned.iter() {
+            if let Target::Update { id, .. } = &item.target {
+                let kind = match item.item.level() {
+                    Level::Task => ItemKind::Task,
+                    Level::Project => ItemKind::Project,
+                    Level::Document => continue,
+                };
+                known.insert(
+                    (kind, GlobalId::new(item.to.clone(), id.clone())),
+                    item.graph_identity,
+                );
+            }
+        }
+        for item in planned.iter_mut() {
+            if item.attestations.is_empty() {
+                continue;
+            }
+            let shown = self.shown_edges(
+                &item.to,
+                &item.source,
+                mapped_edges(
+                    &item.edges,
+                    &item.source.source,
+                    &item.to,
+                    &running.resolvable,
+                    &running.counterparts,
+                ),
+                &running.private,
+            );
+            let mut edges = Vec::new();
+            for (edge, mapped) in item.edges.iter().zip(shown) {
+                let planned_identity = far_end(&edge.to, &item.source.source)
+                    .and_then(|far| names.get(&(item.to.clone(), edge.to.kind, far)).copied())
+                    .flatten();
+                if let Some(identity) = planned_identity {
+                    edges.push(crate::attestation::identified_edge(
+                        &item.to,
+                        edge,
+                        Some(identity),
+                    ));
+                } else if let Some(mapped) = mapped {
+                    edges.push(self.graph_edge(&item.to, &mapped, &mut known).await?);
+                }
+            }
+            for attestation in &mut item.attestations {
+                attestation.landing_edges = Some(edges.clone());
+            }
+            item.review_edges = Some(edges);
+        }
+        Ok(())
     }
 
     /// Create, together, the tasks of `planned` that land as new items at a destination creating
@@ -8226,7 +8320,15 @@ impl Engine {
         // screens every other value it writes.
         let mut item = item;
         writes.apply(metadata_of(&mut item));
+        let graph_identity = match (&target, held.as_ref()) {
+            (Target::Create, _) => Some(crate::attestation::GraphIdentity::fresh()),
+            (_, Some(held)) => crate::attestation::graph_identity(described(&held.item).1)
+                .map_err(|message| refused(destination, SourceError::Malformed { message }))?,
+            _ => None,
+        };
         Ok(Planned {
+            graph_identity,
+            review_edges: None,
             attestations,
             status_policy: request.status_policy,
             writes,
@@ -11385,10 +11487,31 @@ impl Engine {
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let visible_edges: Vec<_> = edges
-            .iter()
-            .map(|edge| crate::attestation::visible_edge(source, edge))
-            .collect();
+        let mut visible_edges = Vec::new();
+        if records.values().any(|value| {
+            serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
+                |record| record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST,
+            )
+        }) {
+            let mut known = HashMap::new();
+            for edge in edges {
+                visible_edges.push(self.graph_edge(source, edge, &mut known).await?);
+            }
+            let mut seen = std::collections::HashSet::new();
+            if known
+                .values()
+                .flatten()
+                .any(|identity| !seen.insert(*identity))
+            {
+                return Err(EngineError::SourceFailed {
+                    name: source.to_string(),
+                    error: SourceError::Malformed {
+                        message: "multiple dependency endpoints carry one graph identity"
+                            .to_owned(),
+                    },
+                });
+            }
+        }
         let mut authored_edges = Vec::new();
         if records.values().any(|value| {
             serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
@@ -11424,6 +11547,7 @@ impl Engine {
                 repositories: repositories_of(item).to_vec(),
                 metadata: described(item).1.clone(),
                 edges: record_edges,
+                landing_edges: None,
                 origin,
                 state: AttestationValidity::Valid,
             };
@@ -11450,10 +11574,17 @@ impl Engine {
         while let Some(mut follow) = owed.pop_front() {
             let destination = self.writable(&follow.at)?;
             if !follow.attestations.is_empty() {
-                let mut edges = Vec::new();
-                for edge in &follow.edges {
-                    edges.push(crate::attestation::visible_edge(&follow.at, edge));
-                }
+                let edges = follow
+                    .attestations
+                    .iter()
+                    .find_map(|record| record.landing_edges.clone())
+                    .unwrap_or_else(|| {
+                        follow
+                            .edges
+                            .iter()
+                            .map(|edge| crate::attestation::visible_edge(&follow.at, edge))
+                            .collect()
+                    });
                 let titles = journal.titles.get(&follow.at).cloned().unwrap_or_default();
                 transfer_attestations(&mut follow.item, &edges, &follow.attestations, &titles);
             }
@@ -12700,10 +12831,12 @@ fn outgoing(
             ..(**document).clone()
         })),
     };
-    let edges: Vec<_> = destination_edges
-        .iter()
-        .map(|edge| crate::attestation::visible_edge(&item.to, edge))
-        .collect();
+    let edges = item.review_edges.clone().unwrap_or_else(|| {
+        destination_edges
+            .iter()
+            .map(|edge| crate::attestation::visible_edge(&item.to, edge))
+            .collect()
+    });
     metadata_of(&mut outgoing).remove(MetadataKey::ATTESTATIONS_KEY);
     if let Some(value) = described(&item.item).1.get(MetadataKey::ATTESTATIONS_KEY) {
         metadata_of(&mut outgoing).insert(MetadataKey::ATTESTATIONS_KEY.to_owned(), value.clone());
@@ -12731,6 +12864,15 @@ fn outgoing(
 
 /// A create carries its key, written with the create itself.
 fn created_with(metadata: &mut BTreeMap<String, Value>, item: &Planned, held: Option<&Prior>) {
+    if matches!(item.target, Target::Create)
+        && held.is_none()
+        && let Some(identity) = item.graph_identity
+    {
+        metadata.insert(
+            crate::attestation::GRAPH_IDENTITY_KEY.to_owned(),
+            serde_json::json!(identity),
+        );
+    }
     if let (Some(intent), None, Target::Create) = (&item.intent, held, &item.target) {
         metadata.insert(
             MetadataKey::CREATE_KEY.to_owned(),
@@ -12971,7 +13113,8 @@ const SETTLED_BY_THE_COPY: [&str; 7] = [
 
 /// The reserved keys a copy keeps as the destination item holds them, never as its source does —
 /// together with [`record::KEYS`].
-const DESTINATIONS_OWN: [&str; 10] = [
+const DESTINATIONS_OWN: [&str; 11] = [
+    crate::attestation::GRAPH_IDENTITY_KEY,
     MetadataKey::CREATE_KEY,
     MetadataKey::COPIES_KEY,
     MetadataKey::COPY_LOCATIONS_KEY,
