@@ -106,9 +106,9 @@ case "$JOB" in
     # 42914613065 found the SDK missing from that environment. It takes seconds and builds
     # nothing, so the job's other phases start that much later and no more.
     phases="0 affected test-uncovered *,!tag:layer:sdk
-1 affected test tag:test-in-coverage:*,onetaskgraph-linear,onetaskgraph-linear-e2e,github-workflows
+1 affected test tag:test-in-coverage:*,onetaskgraph-linear,onetaskgraph-linear-e2e,github-workflows,workspace
 1 affected test *,!github-workflows --parallel=4
-1 affected test *,!onetaskgraph-linear,!onetaskgraph-linear-e2e,workspace
+1 affected test *,!onetaskgraph-linear,!onetaskgraph-linear-e2e
 1 affected test *,!workspace
 1 affected coverage *,!tag:layer:sdk
 1 run scripts:distribution-check -"

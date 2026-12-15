@@ -538,7 +538,8 @@ mkdir -p "$scratch/overlap"
 cat >"$scratch/overlap/barrier.py" <<'PY2'
 import pathlib, sys, time
 root, own, peer = pathlib.Path(sys.argv[1]), sys.argv[2], sys.argv[3]
-(root / own).touch()
+with (root / own).open("a") as started:
+    started.write("started\n")
 deadline = time.monotonic() + 30
 while not (root / peer).exists():
     if time.monotonic() >= deadline:
@@ -564,7 +565,8 @@ git -C "$REPO" commit --quiet --no-verify -am "test: require workspace and live 
 recipe ci-test-linux
 expect_status "test-linux overlapping workspace guards with the live wait" 0
 for participant in workspace live; do
-  [ -f "$scratch/overlap/$participant" ] || fail "overlap: $participant never started"
+  [ "$(wc -l <"$scratch/overlap/$participant" 2>/dev/null || echo 0)" -eq 1 ] \
+    || fail "overlap: $participant must run exactly once"
 done
 
 # 4. Nx answering with something other than a task graph fails the recipe rather than reading
