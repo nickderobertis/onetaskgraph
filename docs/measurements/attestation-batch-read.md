@@ -168,3 +168,69 @@ ci-job: lint: ran ... scripts:distribution-test ... workspace:lint ...
 
 The successful invocation ran affected format, lint and type checks, SDK generation,
 dependency checks, and the complete distribution/fixture-discrimination phase.
+
+## Windows publication repair, attempt 3
+
+The preserved Windows log (`a-554d6f93e447`) showed stale contract expectations:
+CLI inventories omitted `project attestation check-all`, the subprocess schema
+test expected bundle 80 rather than the already-versioned 81, Python's exhaustive
+typed export tables omitted `ProjectAttestationBatch`, and reconciliation tests
+expected 35 documents instead of the reported 36. These expectations now cover
+the batch surface. The original Windows failures supply their red proof.
+
+After the document-count assertion passed locally, the next assertion reported
+`left: 39, right: 38` at `live_pair.rs:654`. The `DOCUMENT_COMMENTS` pricing probe
+accounts for this additional request; the exact expectation is now 39. No budget
+threshold or enforcement rule changed. This repair changes tests and this report.
+
+Commands and final output on Linux:
+
+```text
+cargo test -p onetaskgraph --all-features --locked --no-run
+Finished `test` profile
+
+cargo test -p onetaskgraph --all-features --locked --bin onetaskgraph
+test result: ok. 8 passed; 0 failed
+
+cargo test -p onetaskgraph-e2e --test e2e schema_emits_a_bundle_covering_every_contract_root_and_plugin_config --offline
+test result: ok. 1 passed; 0 failed
+
+cargo test -p onetaskgraph-github-projects --test plugin --test live --offline --no-run
+Finished `test` profile
+
+cargo test -p onetaskgraph-github-projects-e2e --test live --offline --no-run
+Finished `test` profile
+
+cargo test -p onetaskgraph-github-projects-e2e --test live_pair --offline
+test result: ok. 15 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 13.84s
+
+cargo test -p onetaskgraph-github-projects-e2e --test e2e attestation --offline
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 595 filtered out; finished in 7.23s
+
+cargo test -p onetaskgraph-e2e --test e2e attestation --offline
+test result: ok. 33 passed; 0 failed; 0 ignored; 0 measured; 1233 filtered out; finished in 7.70s
+
+cargo test -p onetaskgraph-core --all-features --test engine --test attestation_filter --test document_approval --offline
+test result: ok. 1 passed; 0 failed
+test result: ok. 9 passed; 0 failed
+test result: ok. 12 passed; 0 failed
+
+uv run --frozen --directory sdks/python pytest tests/test_typed_surface.py --no-cov
+6 passed in 6.93s
+
+uv run --frozen --directory sdks/python ruff check tests/test_typed_surface.py
+All checks passed!
+
+uv run --frozen --directory sdks/python ty check
+All checks passed!
+
+cargo fmt --all -- --check
+(exit 0; no output)
+
+git diff --check
+(exit 0; no output)
+```
+
+Initial direct session-pair invocations lacked prebuilt subprocess executables;
+after the prerequisite builds above, the complete suite passed. Windows is not
+available on this host; its required lane must verify this commit after publication.
