@@ -1307,11 +1307,18 @@ for name, members in [
   );
   control({ releases: [tag] });
   mark = requests().length;
-  expectStatus(
-    recipe("publish", ["publish", "--to", "crates", "--tag", tag, "--dist", independent], env),
-    0,
-    "the crates re-run",
+  const retriedCrates = recipe(
+    "publish",
+    ["publish", "--to", "crates", "--tag", tag, "--dist", independent],
+    env,
   );
+  expectStatus(retriedCrates, 0, "the crates re-run");
+  const verification = refusedCrate.output + retriedCrates.output;
+  for (const crate of order)
+    assert.ok(
+      verification.includes(`Verifying ${crate} v${version}`),
+      `${crate} was not verified from its packaged source:\n${verification}`,
+    );
   assert.deepEqual(
     sent().map((r) => r.package),
     order.slice(6),
