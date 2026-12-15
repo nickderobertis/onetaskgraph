@@ -97,6 +97,8 @@ NOT_METHODS = {
     "kind": "settled by the handshake response's `kind` field",
     "keeps_document_comments": DOCUMENT_COMMENTS_REASON,
     "document_comments": DOCUMENT_COMMENTS_REASON,
+    "batches_document_comments": DOCUMENT_COMMENTS_REASON,
+    "document_comments_many": DOCUMENT_COMMENTS_REASON,
     "add_document_comment": DOCUMENT_COMMENTS_REASON,
     "edit_document_comment": DOCUMENT_COMMENTS_REASON,
     "delete_document_comment": DOCUMENT_COMMENTS_REASON,
