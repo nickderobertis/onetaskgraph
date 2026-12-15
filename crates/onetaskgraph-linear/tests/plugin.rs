@@ -91,7 +91,19 @@ fn response_server(responses: Vec<serde_json::Value>) -> (String, mpsc::Receiver
             let n = stream.read(&mut bytes).unwrap();
             bytes.truncate(n);
             let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
-            let body = serde_json::to_string(&serde_json::json!({"data":response})).unwrap();
+            let request = sent(&String::from_utf8_lossy(&bytes));
+            let response = if request["query"]
+                == onetaskgraph_linear::graphql::DOCUMENT_COMMENT_CREATE
+                && request["variables"]["input"]["quotedText"]
+                    .as_str()
+                    .is_none_or(str::is_empty)
+            {
+                serde_json::json!({"data":null,"errors":[{"message":MISSING_HIGHLIGHT,
+                    "extensions":{"code":"INPUT_ERROR","statusCode":400}}]})
+            } else {
+                serde_json::json!({"data":response})
+            };
+            let body = serde_json::to_string(&response).unwrap();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
     });
@@ -249,7 +261,7 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
         ),
         (
             "CommentCreateInput",
-            &["body", "issueId", "documentContentId"][..],
+            &["body", "issueId", "documentContentId", "quotedText"][..],
         ),
         ("CommentUpdateInput", &["body"][..]),
     ] {
@@ -8415,4 +8427,102 @@ async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_
         matches!(edited, Err(SourceError::Malformed { .. })),
         "{edited:?}"
     );
+}
+
+#[tokio::test]
+async fn new_document_comments_quote_only_the_current_terminal_metadata_heading_over_http() {
+    let body = CommentBody::new("Approved — unchanged.\n").unwrap();
+    let slot = "+++ onetaskgraph metadata\n\n`{}`\n\n+++";
+    let rendered = slot.replace("{}", "{\"caller.size\":1}");
+    let (endpoint, wire) = response_server(vec![
+        held_document("d1", "<!-- onetaskgraph.metadata `{\"caller.size\":1}` -->"),
+        serde_json::json!({"documentUpdate":{"success":true,
+            "document":held_document("d1", &rendered)["document"]}}),
+    ]);
+    source(&endpoint)
+        .remove_record_metadata(
+            onetaskgraph_plugin_api::MetadataRecord::Document,
+            &"d1".into(),
+            &MetadataKey::new("caller.absent").unwrap(),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    let rendered_requests: Vec<_> = wire.iter().collect();
+    let rendered = sent(&rendered_requests[1])["variables"]["input"]["content"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    for raw in [slot.to_owned(), rendered, format!("**Résumé** 🎨\n\n{slot}"),
+        "+++ Fields\n\nSize: 1\n\n+++\n\n+++ onetaskgraph metadata\n\n`onetaskgraph.fields`\n\n`{\"caller.size\":1}`\n\n+++".to_owned()] {
+        let mut written = document_comment_node("c1", Some("u-self"));
+        written["body"] = serde_json::json!(body.as_str());
+        let (endpoint, wire) = response_server(vec![
+            held_document("d1", &raw),
+            held_document("d1", &raw),
+            viewer(),
+            document_comments_page("d1", vec![], serde_json::json!({"hasNextPage":false})),
+            serde_json::json!({"commentCreate":{"success":true,"comment":written}}),
+        ]);
+        let added = source(&endpoint)
+            .add_document_comment(&"d1".into(), &body)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(added.comment.body, body.as_str());
+        let requests: Vec<_> = wire.iter().collect();
+        let sent: serde_json::Value =
+            serde_json::from_str(requests.last().unwrap().split("\r\n\r\n").nth(1).unwrap())
+                .unwrap();
+        assert_eq!(
+            sent["variables"]["input"],
+            serde_json::json!({
+                "documentContentId":"dc1", "body":body.as_str(), "quotedText":"onetaskgraph metadata"
+            })
+        );
+    }
+    for raw in [
+        String::new(),
+        "Prose says onetaskgraph metadata.".into(),
+        format!("```markdown\n{slot}\n```"),
+        format!("```markdown\n{slot}"),
+        format!("{slot}\n\nMore prose."),
+        slot.replace("onetaskgraph metadata", "onetaskgraph metadata renamed"),
+        "<!-- onetaskgraph.metadata `{}` -->".into(),
+    ] {
+        let (endpoint, wire) = response_server(vec![held_document("d1", &raw)]);
+        let error = source(&endpoint)
+            .add_document_comment(&"d1".into(), &body)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, SourceError::Refused { .. }),
+            "{raw:?}: {error}"
+        );
+        let requests: Vec<_> = wire.iter().collect();
+        assert_eq!(requests.len(), 1);
+        assert!(!requests[0].contains("mutation"));
+    }
+}
+
+const MISSING_HIGHLIGHT: &str = "comment thread on document content without a highlight: New comment threads on documents and descriptions must highlight text. Reply to an existing thread instead.";
+
+#[tokio::test]
+async fn document_comment_http_double_reproduces_the_missing_highlight_input_error() {
+    let (endpoint, _) = response_server(vec![serde_json::json!({})]);
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(endpoint)
+        .json(&serde_json::json!({
+            "query": onetaskgraph_linear::graphql::DOCUMENT_COMMENT_CREATE,
+            "variables":{"input":{"documentContentId":"dc1","body":"Approved."}}
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(response["errors"][0]["message"], MISSING_HIGHLIGHT);
+    assert_eq!(response["errors"][0]["extensions"]["code"], "INPUT_ERROR");
 }

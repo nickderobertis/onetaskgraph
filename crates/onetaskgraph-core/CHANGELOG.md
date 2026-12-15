@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.20.0...onetaskgraph-core-v0.20.1) - 2026-12-15
+
+### Performance
+
+- *(attestation)* check a project's, its tasks' and its documents' attestations of several kinds in fixed reads ([#4221](https://github.com/nickderobertis/onetaskgraph/pull/4221))
+
 ## [0.20.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.19.3...onetaskgraph-core-v0.20.0) - 2026-12-13
 
 ### Added
