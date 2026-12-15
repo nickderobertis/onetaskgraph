@@ -409,8 +409,9 @@ issue has already been taken".
 
 ## Batched document approval reads, 2026-12-15
 
-The query-pricing reconciliation now exercises both forms of the batched document
-comment query, including its viewer identity read. Those two probes add two requests
-and 20,000 nodes, bringing the session to 243 requests and 356,057 nodes. The live
-journey itself sends no new reads; this records the added pricing probes rather than
+The query-pricing reconciliation now exercises the batched document comment query,
+including its viewer identity read. With all required variables bound, its two
+pricing rounds have identical inputs and share one probe. This adds one request
+and 10,000 nodes, bringing the session to 242 requests and 346,057 nodes. The live
+journey itself sends no new reads; this records the added pricing probe rather than
 changing a budget limit.

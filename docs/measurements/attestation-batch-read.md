@@ -101,8 +101,9 @@ this report does not claim the full Python suite passed on this host.
 The rejected lint run exposed two missing bookkeeping updates: the protocol guard's
 explicit inventory of methods the subprocess protocol does not carry, and the
 whole-session query-pricing measurement. Both are reconciled without changing a
-budget limit or weakening a guard. The added pricing probes account for the
-session's move from 241 requests / 336,057 nodes to 243 requests / 356,057 nodes.
+budget limit or weakening a guard. After binding every required probe variable,
+the single batched document-comment pricing probe accounts for the session's move
+from 241 requests / 336,057 nodes to 242 requests / 346,057 nodes.
 
 Commands rerun on the repaired tree:
 
@@ -127,3 +128,32 @@ test result: ok. 1 passed; 0 failed
 test result: ok. 9 passed; 0 failed
 test result: ok. 12 passed; 0 failed
 ```
+
+The first full local `just ci-lint` rerun passed the affected format/lint/type
+checks, SDK generation and dependency checks, but its distribution check exposed
+unbound required variables in the new query's dry-run pricing probe. The probe
+now binds all 100 document ids, selectors and cursors, at the existing full-page
+price. The existing regression test was observed red before the fix and green
+after it:
+
+```text
+cargo test -p onetaskgraph-github-projects --test reconciliation_gate --offline
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+```
+
+The next full run caught a fixture restating the design-title prefix; it now uses
+the plugin's shared constant, and all 10 GitHub attestation journeys pass again.
+Binding the pricing variables also makes the new query's two probe rounds
+identical, so they share one request. Manager ruling `a116` authorized reconciling
+the measurement only after three identical runs. Each of three repetitions of
+the session-cost command above reported:
+
+```text
+requests 242: 156 read, 86 write; 241 answered, 1 refused, 0 rate-limited
+node count 346057 over 226 GraphQL requests that have one
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 378 filtered out
+```
+
+The one request over the original 241 is the single `DOCUMENT_COMMENTS` capability
+pricing probe of the batched comment read, adding 10,000 nodes. No live journey
+operation or budget limit changed.
