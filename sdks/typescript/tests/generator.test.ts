@@ -1,7 +1,8 @@
-import { expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import {
   appendFileSync,
   chmodSync,
+  cpSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -75,31 +76,65 @@ function withGenerated(body: (run: Generate, generated: string) => void) {
   }
 }
 
-function generateInto(run: Generate) {
-  const generatedResult = run();
-  expectExited(generatedResult);
-  expect(generatedResult.status, String(generatedResult.stderr)).toBe(0);
+// The real binary's bundle is generated once for the suite: one generation compiles the whole
+// bundle, and so does each `--check`, which on a loaded runner takes up to half the shared hang
+// timeout. Each `--check` assertion is a case of its own over its own copy of that one tree, so no
+// case or hook generates or checks the real bundle more than once.
+let realTree: string | undefined;
+
+beforeAll(() => {
+  realTree = mkdtempSync(resolve(tmpdir(), "onetaskgraph-generated-"));
+  const result = generateWith(binary, realTree);
+  expectExited(result);
+  expect(result.status, String(result.stderr)).toBe(0);
+});
+
+afterAll(() => {
+  if (realTree) rmSync(realTree, { recursive: true, force: true });
+});
+
+function checkCopyOfRealTree(alter: (generated: string) => void) {
+  if (!realTree) throw new Error("the suite's generation from the real binary did not run");
+  const generated = mkdtempSync(resolve(tmpdir(), "onetaskgraph-generated-"));
+  try {
+    cpSync(realTree, generated, { recursive: true });
+    alter(generated);
+    const result = spawnSync("bun", ["scripts/generate.ts", "--check"], {
+      cwd: packageRoot,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        NODE_ENV: "test",
+        ONETASKGRAPH_BIN: binary,
+        ONETASKGRAPH_GENERATED_DIR: generated,
+      },
+    });
+    expectExited(result);
+    return result;
+  } finally {
+    rmSync(generated, { recursive: true, force: true });
+  }
 }
 
 test("generation from the real binary passes its own clean check", () => {
-  withGenerated((run) => {
-    generateInto(run);
-    expect(run("--check").status).toBe(0);
-  });
+  const clean = checkCopyOfRealTree(() => {});
+  expect(clean.status, String(clean.stderr)).toBe(0);
 });
 
-test("a stale or a missing generated file fails the check", () => {
-  withGenerated((run, generated) => {
-    generateInto(run);
+test("a stale generated file fails the check", () => {
+  const stale = checkCopyOfRealTree((generated) => {
     appendFileSync(resolve(generated, "commands.ts"), "// stale\n");
-    const stale = run("--check");
-    expect(stale.status).toBe(1);
-    expect(stale.stderr).toContain("commands.ts would change");
-    rmSync(resolve(generated, "commands.ts"));
-    const missing = run("--check");
-    expect(missing.status).toBe(1);
-    expect(missing.stderr).toContain("commands.ts would change");
   });
+  expect(stale.status).toBe(1);
+  expect(stale.stderr).toContain("commands.ts would change");
+});
+
+test("a missing generated file fails the check", () => {
+  const missing = checkCopyOfRealTree((generated) => {
+    rmSync(resolve(generated, "commands.ts"));
+  });
+  expect(missing.status).toBe(1);
+  expect(missing.stderr).toContain("commands.ts would change");
 });
 
 test("an unknown argument is refused", () => {
