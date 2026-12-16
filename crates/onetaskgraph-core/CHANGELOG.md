@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.3](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.20.2...onetaskgraph-core-v0.20.3) - 2026-12-15
+
+### Fixed
+
+- preserve valid reviews across private board copies ([#4222](https://github.com/nickderobertis/onetaskgraph/pull/4222))
+
 ## [0.20.2](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.20.1...onetaskgraph-core-v0.20.2) - 2026-12-15
 
 ### Fixed
