@@ -257,6 +257,13 @@
 //! derived from a rich-text document, so what an add or an edit answers with is what Linear
 //! now holds rather than an echo of what was sent.
 //!
+//! ## Ruling: a document's comment is kept on the document's project
+//!
+//! Linear refuses every new comment thread on a document through its API, so a document's
+//! comment is written on the project it is filed in, opening with a line that names and links
+//! the document, and one for a document filed in no project is refused before any write. See
+//! the `document_comments` module for how it is found again.
+//!
 //! ## Ruling: a project's filter is not an issue's, and neither is its status
 //!
 //! Linear's `IssueFilter` and `ProjectFilter` read as one filter over two kinds of row.
@@ -587,6 +594,7 @@ pub mod live_artifact;
 
 mod assignees;
 mod batch;
+mod document_comments;
 mod fields;
 mod migrate;
 mod origins;
@@ -674,6 +682,12 @@ pub mod graphql {
     pub const DOCUMENT_NOT_FOUND_MESSAGE: &str = "Entity not found: Document";
     /// Its user-facing alternative, on the terms of [`ISSUE_NOT_FOUND_PRESENTABLE`].
     pub const DOCUMENT_NOT_FOUND_PRESENTABLE: &str = "Could not find referenced Document.";
+    /// The same error for a comment a read addresses, on the terms of
+    /// [`PROJECT_NOT_FOUND_MESSAGE`]: what `comment(id:)` answers once the comment is deleted,
+    /// which the live capability journey reads in its `fresh` document mode.
+    pub const COMMENT_NOT_FOUND_MESSAGE: &str = "Entity not found: Comment";
+    /// Its user-facing alternative, on the terms of [`ISSUE_NOT_FOUND_PRESENTABLE`].
+    pub const COMMENT_NOT_FOUND_PRESENTABLE: &str = "Could not find referenced Comment.";
     /// Linear's refusal of a page asked for `after` (or `before`) a cursor it cannot find, as the
     /// live capability journey met it on 2026-11-11 (run 43027479734) — `cursor not found`, whose
     /// `userPresentableMessage` reads `Could not find cursor '<cursor>'.` — partway through a walk
@@ -993,15 +1007,19 @@ pub mod graphql {
     /// Remove a comment.
     pub const COMMENT_DELETE: &str = "mutation($id:String!){ commentDelete(id:$id){success} }";
 
-    /// One page of a document's comments, with the id of the content record they hang off —
-    /// what a comment is created on — and each comment's author by id, so a reader can tell
-    /// the comments this source's own key wrote. Linear's `Document.comments` takes `first` and
+    /// One page of the comments on a document itself, with the id of the content record they hang
+    /// off and each comment's author by id, so a reader can tell the comments this source's own
+    /// key wrote. Linear's `Document.comments` takes `first` and
     /// `after` as every other connection does.
-    pub const DOCUMENT_COMMENTS: &str = "query($id:String!,$first:Int,$after:String){ document(id:$id){ id documentContentId comments(first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} } }";
-    /// Place one comment: which document content record it is on, if any.
-    pub const DOCUMENT_COMMENT: &str =
-        "query($id:String){ comment(id:$id){ id body archivedAt documentContentId } }";
-    /// Add a comment to a document's content record, answering its author by id.
+    pub const DOCUMENT_COMMENTS: &str = "query($id:String!,$first:Int,$after:String){ document(id:$id){ id title url archivedAt project{id} documentContentId comments(first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} } }";
+    /// One page of the comments on a project, each author by id. The root query rather than
+    /// `Project.comments`, which leaves out a comment created on the project; see the note on
+    /// `Project` in `tests/fixtures/schema.graphql`.
+    pub const PROJECT_COMMENTS: &str = "query($projectId:ID!,$first:Int,$after:String){ comments(filter:{project:{id:{eq:$projectId}}},first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} }";
+    /// Place one comment against one document — which document content record or project it is
+    /// on, if either, beside the document's own — and read it.
+    pub const DOCUMENT_COMMENT: &str = "query($document:String!,$id:String){ document(id:$document){ id title url archivedAt project{id} documentContentId } comment(id:$id){ id body url createdAt updatedAt archivedAt documentContentId projectId user{id displayName} } }";
+    /// Add a document's comment, answering its author by id.
     pub const DOCUMENT_COMMENT_CREATE: &str = "mutation($input:CommentCreateInput!){ commentCreate(input:$input){success comment{id body url createdAt updatedAt user{id displayName}}} }";
     /// Replace a document comment's body, answering its author by id.
     pub const DOCUMENT_COMMENT_UPDATE: &str = "mutation($id:String!,$input:CommentUpdateInput!){ commentUpdate(id:$id,input:$input){success comment{id body url createdAt updatedAt user{id displayName}}} }";
@@ -2021,7 +2039,8 @@ fn resumes_a_page(variables: &Value) -> bool {
 }
 
 /// How long Linear's filtered reads may go on missing a comment after it was made or edited,
-/// which a read of the comments made since an instant sets its watermark back by.
+/// which a read of the comments made since an instant sets its watermark back by and
+/// [`document_comments`] remembers its own writes for.
 const COMMENT_FILTER_LAG: std::time::Duration = std::time::Duration::from_secs(60);
 
 struct LinearSource {
@@ -2135,6 +2154,8 @@ struct LinearSource {
     /// The id of the user this source's key acts as, read once, on the first document comment
     /// call that needs it: who Linear records as the author of every comment this source writes.
     viewer: std::sync::OnceLock<String>,
+    /// The project comments this source lately wrote; see [`document_comments`].
+    recent_comments: std::sync::Mutex<document_comments::Recent>,
 }
 
 /// One item's dependency read in one direction, as [`LinearSource::edges_versions`] keys it.
@@ -2204,6 +2225,7 @@ impl LinearSource {
             vocabulary: std::sync::Mutex::new(None),
             attached: std::sync::atomic::AtomicBool::new(false),
             viewer: std::sync::OnceLock::new(),
+            recent_comments: std::sync::Mutex::new(document_comments::Recent::default()),
             edges_versions: std::sync::Mutex::new(std::collections::HashMap::new()),
             stored: std::sync::Mutex::new(std::collections::HashMap::new()),
             written: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -2460,6 +2482,15 @@ impl Refusal {
         self.missing(
             graphql::DOCUMENT_NOT_FOUND_MESSAGE,
             graphql::DOCUMENT_NOT_FOUND_PRESENTABLE,
+        )
+    }
+
+    /// Whether Linear refused because the comment the request addressed is not there, on the
+    /// terms of [`Self::entity_missing`].
+    fn comment_missing(&self) -> bool {
+        self.missing(
+            graphql::COMMENT_NOT_FOUND_MESSAGE,
+            graphql::COMMENT_NOT_FOUND_PRESENTABLE,
         )
     }
 
@@ -2977,6 +3008,7 @@ impl LinearSource {
                     refusal.entity_missing()
                         || refusal.project_missing()
                         || refusal.document_missing()
+                        || refusal.comment_missing()
                         || refusal.cursor_missing()
                 })
             {
@@ -5681,7 +5713,8 @@ impl TaskSource for LinearSource {
         mutation_payload(&data, MutationRoot::CommentDelete)?;
         Ok(Some(comment.clone()))
     }
-    /// A Linear document keeps comments on its content record.
+    /// A document's comments are on its project, and on the document where an earlier release
+    /// left one; see [`document_comments`].
     fn keeps_document_comments(&self) -> bool {
         true
     }
@@ -5695,38 +5728,14 @@ impl TaskSource for LinearSource {
                 message: "a page limit of 0 is not a page; ask for at least 1 comment".to_owned(),
             });
         }
-        let Some((_, comments)) = self.commented_document(document, page).await? else {
-            return Ok(None);
-        };
-        Ok(Some(comments))
+        self.comments_of_document(document, page).await
     }
     async fn add_document_comment(
         &self,
         document: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
-        let Some((_, raw)) = self.document_held(document).await? else {
-            return Ok(None);
-        };
-        let quote = slot::comment_quote(raw.as_deref().unwrap_or_default())?
-            .ok_or_else(|| SourceError::Refused {
-                message: "new Linear document comments require the existing terminal onetaskgraph metadata section".into(),
-            })?;
-        let first = PageRequest {
-            cursor: None,
-            limit: 1,
-        };
-        let Some((content, _)) = self.commented_document(document, &first).await? else {
-            return Ok(None);
-        };
-        let viewer = self.viewer_id().await?;
-        let data = self
-            .send(
-                graphql::DOCUMENT_COMMENT_CREATE,
-                json!({"input":{"documentContentId":content,"body":body.as_str(),"quotedText":quote}}),
-            )
-            .await?;
-        written_document_comment(&data, MutationRoot::CommentCreate, &viewer).map(Some)
+        self.add_comment_of_document(document, body).await
     }
     async fn edit_document_comment(
         &self,
@@ -5734,40 +5743,14 @@ impl TaskSource for LinearSource {
         comment: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
-        if !self.document_comment_is_on(document, comment).await? {
-            return Ok(None);
-        }
-        let viewer = self.viewer_id().await?;
-        let data = self
-            .send(
-                graphql::DOCUMENT_COMMENT_UPDATE,
-                json!({"id":comment.0,"input":{"body":body.as_str()}}),
-            )
-            .await?;
-        let written = written_document_comment(&data, MutationRoot::CommentUpdate, &viewer)?;
-        if written.comment.id != *comment {
-            return Err(SourceError::Malformed {
-                message: format!(
-                    "Linear answered an edit of comment {} with comment {}",
-                    comment.0, written.comment.id.0
-                ),
-            });
-        }
-        Ok(Some(written))
+        self.edit_comment_of_document(document, comment, body).await
     }
     async fn delete_document_comment(
         &self,
         document: &NativeId,
         comment: &NativeId,
     ) -> Result<Option<NativeId>, SourceError> {
-        if !self.document_comment_is_on(document, comment).await? {
-            return Ok(None);
-        }
-        let data = self
-            .send(graphql::COMMENT_DELETE, json!({"id":comment.0}))
-            .await?;
-        mutation_payload(&data, MutationRoot::CommentDelete)?;
-        Ok(Some(comment.clone()))
+        self.delete_comment_of_document(document, comment).await
     }
     /// Whether this instance's `status_mapping` names `category` for `kind`; Linear has no
     /// built-in names, so a category the mapping leaves out has none. The team's workflow
@@ -6589,114 +6572,6 @@ impl LinearSource {
         Ok(held
             .filter(|(on, _)| on.as_ref() == Some(&issue))
             .map(|(_, body)| body))
-    }
-
-    /// The content record of the document `document` names and one page of its comments, each
-    /// marked whether this source's key wrote it — `None` when this source holds no such
-    /// document, on exactly the terms [`TaskSource::get_document`] reads it.
-    async fn commented_document(
-        &self,
-        document: &NativeId,
-        page: &PageRequest,
-    ) -> Result<Option<(String, Page<DocumentComment>)>, SourceError> {
-        let Some(held) = self.get_document(document).await? else {
-            return Ok(None);
-        };
-        let viewer = self.viewer_id().await?;
-        let after = page.cursor.as_ref().map(|cursor| cursor.0.as_str());
-        let data = self
-            .send(
-                graphql::DOCUMENT_COMMENTS,
-                json!({"id":held.id.0,"first":page.limit.min(MAX_PAGE_SIZE),"after":after}),
-            )
-            .await?;
-        let Some(node) = data.get("document").filter(|value| !value.is_null()) else {
-            return Ok(None);
-        };
-        let answered = backend_id(node, "id")?;
-        if answered != held.id.0 {
-            return Err(SourceError::Malformed {
-                message: format!(
-                    "Linear answered the comments of document {} with document {answered}",
-                    held.id.0
-                ),
-            });
-        }
-        let content = backend_id(node, "documentContentId")?.to_owned();
-        let connection = node.get("comments").ok_or_else(|| SourceError::Malformed {
-            message: "missing document comments".into(),
-        })?;
-        let items = connection
-            .get("nodes")
-            .and_then(Value::as_array)
-            .ok_or_else(|| SourceError::Malformed {
-                message: "missing document comments nodes".into(),
-            })?
-            .iter()
-            .map(|comment| document_comment(comment, &viewer))
-            .collect::<Result<Vec<_>, _>>()?;
-        let info = connection
-            .get("pageInfo")
-            .ok_or_else(|| SourceError::Malformed {
-                message: "missing document comments pageInfo".into(),
-            })?;
-        let more = info
-            .get("hasNextPage")
-            .and_then(Value::as_bool)
-            .ok_or_else(|| SourceError::Malformed {
-                message: "missing or non-boolean document comments pageInfo.hasNextPage".into(),
-            })?;
-        let next = if more {
-            let cursor = str_at(info, "endCursor")?;
-            if after == Some(cursor) {
-                return Err(SourceError::Malformed {
-                    message: "Linear answered a document's next comment page with the cursor \
-                              it was asked from"
-                        .into(),
-                });
-            }
-            Some(Cursor(cursor.to_owned()))
-        } else {
-            None
-        };
-        Ok(Some((content, Page { items, next })))
-    }
-
-    /// Whether `comment` is a comment on the content record of the document `document` names.
-    ///
-    /// Asked before an edit or a removal, because `commentUpdate` and `commentDelete` address a
-    /// comment by its id alone.
-    async fn document_comment_is_on(
-        &self,
-        document: &NativeId,
-        comment: &NativeId,
-    ) -> Result<bool, SourceError> {
-        let first = PageRequest {
-            cursor: None,
-            limit: 1,
-        };
-        let Some((content, _)) = self.commented_document(document, &first).await? else {
-            return Ok(false);
-        };
-        let data = self
-            .send(graphql::DOCUMENT_COMMENT, json!({"id":comment.0}))
-            .await?;
-        let on = optional(&data, "comment", |held| {
-            let answered = backend_id(held, "id")?;
-            if answered != comment.0 {
-                return Err(SourceError::Malformed {
-                    message: format!(
-                        "Linear answered the lookup of comment {} with comment {answered}",
-                        comment.0
-                    ),
-                });
-            }
-            Ok(match held.get("documentContentId") {
-                Some(Value::String(on)) => Some(on.clone()),
-                _ => None,
-            })
-        })?;
-        Ok(on.flatten().as_deref() == Some(content.as_str()))
     }
 
     /// The id of the user this source's key acts as, read once per source with [`VIEWER`].

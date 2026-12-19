@@ -326,7 +326,7 @@ pub struct TaskDetailRead {
     pub comments: Option<Result<Option<Page<Comment>>, SourceError>>,
 }
 
-/// One comment on a document, as its source holds it, and whether the identity this source's
+/// One of a document's comments, as its source holds it, and whether the identity this source's
 /// credential writes as is the one that wrote it.
 ///
 /// What [`TaskSource::document_comments`](crate::TaskSource::document_comments) and the

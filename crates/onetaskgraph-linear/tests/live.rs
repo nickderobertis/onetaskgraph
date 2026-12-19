@@ -70,6 +70,9 @@ use cleanup::{
     artifact_title, is_this_runs, linear, remove_artifacts, run_then_cleanup, sweep_orphans,
 };
 
+// An approval comment, driven on the project of the document this lane files.
+mod document_comment;
+
 // `settle` is shared with `tests/settle_gate.rs`, which drives these reads against a loopback
 // workspace whose index lags, and the read after a change against a replica that lags.
 mod settle;
@@ -1468,7 +1471,7 @@ async fn drive_documents(
         version: None,
         id: NativeId("live-source-item".into()),
         title: title.to_owned(),
-        content: Some("temporary credentialed write; the live lane removes this".into()),
+        content: Some(document_comment::DESIGN.to_owned()),
         project: project.cloned(),
         // Linear's own document type has no labels; a write carrying one is refused by
         // name, which is asserted below rather than assumed.
@@ -1519,7 +1522,7 @@ async fn drive_documents(
         "the live document write did not round-trip its title: {read:?}"
     );
     ensure!(
-        read.content.as_deref() == Some("temporary credentialed write; the live lane removes this"),
+        read.content.as_deref() == Some(document_comment::DESIGN),
         "the visible body a read reports is the text a person wrote: {:?}",
         read.content
     );
@@ -1624,6 +1627,9 @@ async fn drive_documents(
         &[],
     )
     .await?;
+
+    let url = read.url.as_deref().unwrap_or_default();
+    document_comment::drive(run, source, &filed_id, under, url).await?;
 
     // And removed again, which is what lets a copy that could not finish take one back.
     // The sweep would clear them anyway; driving the verb is what proves it works.

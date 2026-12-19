@@ -91,18 +91,7 @@ fn response_server(responses: Vec<serde_json::Value>) -> (String, mpsc::Receiver
             let n = stream.read(&mut bytes).unwrap();
             bytes.truncate(n);
             let _ = tx.send(String::from_utf8_lossy(&bytes).into_owned());
-            let request = sent(&String::from_utf8_lossy(&bytes));
-            let response = if request["query"]
-                == onetaskgraph_linear::graphql::DOCUMENT_COMMENT_CREATE
-                && request["variables"]["input"]["quotedText"]
-                    .as_str()
-                    .is_none_or(str::is_empty)
-            {
-                serde_json::json!({"data":null,"errors":[{"message":MISSING_HIGHLIGHT,
-                    "extensions":{"code":"INPUT_ERROR","statusCode":400}}]})
-            } else {
-                serde_json::json!({"data":response})
-            };
+            let response = serde_json::json!({"data":response});
             let body = serde_json::to_string(&response).unwrap();
             write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
         }
@@ -259,10 +248,7 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
             "DocumentUpdateInput",
             &["title", "content", "projectId"][..],
         ),
-        (
-            "CommentCreateInput",
-            &["body", "issueId", "documentContentId", "quotedText"][..],
-        ),
+        ("CommentCreateInput", &["body", "issueId", "projectId"][..]),
         ("CommentUpdateInput", &["body"][..]),
     ] {
         let actual = inputs[name]
@@ -395,8 +381,9 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
             Some(include_str!("fixtures/comments.json")),
         ),
         (graphql::COMMENT, None),
-        // What an approval kept as a comment on a document reads.
+        // What an approval kept as a document's comment reads.
         (graphql::DOCUMENT_COMMENTS, None),
+        (graphql::PROJECT_COMMENTS, None),
         (graphql::DOCUMENT_COMMENT, None),
         // What the store's cache sends in place of four of the above.
         (graphql::ISSUE_CACHED, None),
@@ -627,6 +614,7 @@ fn pinned_schema_names_every_write_operation_the_plugin_sends() {
         (graphql::COMMENT_UPDATE, true),
         (graphql::COMMENT_DELETE, true),
         (graphql::DOCUMENT_COMMENTS, false),
+        (graphql::PROJECT_COMMENTS, false),
         (graphql::DOCUMENT_COMMENT, false),
         (graphql::DOCUMENT_COMMENT_CREATE, true),
         (graphql::DOCUMENT_COMMENT_UPDATE, true),
@@ -727,7 +715,13 @@ fn superset_server() -> (String, mpsc::Receiver<String>) {
         serde_json::json!({"nodes":[{"id":id,"type":kind,(far):{"id":"OTHER"},(near):{"id":"OTHER"}}],
                            "pageInfo":{"hasNextPage":false,"endCursor":null}})
     };
-    let body = serde_json::json!({"data":{
+    // On the issue below, and on the project as the document's, so an edit and a removal get past
+    // placing the comment and reach the two mutations: an operation this never provokes is an
+    // operation this never checks.
+    let comment = serde_json::json!({"id":"C","body":lined("document", "a1b2c3", "comment"),
+        "url":"u","createdAt":null,"updatedAt":null,"archivedAt":null,"issue":{"id":"I"},
+        "documentContentId":null,"projectId":"P","user":{"id":"U","displayName":"ada"}});
+    let mut body = serde_json::json!({"data":{
         "viewer": {"id":"U"},
         "issue": {"id":"I","identifier":"ENG-1","title":"issue","description":null,"url":null,"createdAt":null,
                   "updatedAt":null,"state":{"name":"Todo","type":"unstarted"},"priority":0,
@@ -737,21 +731,16 @@ fn superset_server() -> (String, mpsc::Receiver<String>) {
                   "comments":{"nodes":[{"id":"C","body":"comment","url":"u","createdAt":null,
                                         "updatedAt":null,"user":null}],
                               "pageInfo":{"hasPreviousPage":false,"startCursor":null}}},
-        // On the issue above, so an edit and a removal get past placing the comment and reach
-        // the two mutations: an operation this never provokes is an operation this never checks.
-        "comment": {"id":"C","body":"comment","archivedAt":null,"issue":{"id":"I"}},
-        "commentCreate": {"success":true,"comment":{"id":"C","body":"comment","url":"u",
-                          "createdAt":null,"updatedAt":null,"user":{"displayName":"ada"}}},
-        "commentUpdate": {"success":true,"comment":{"id":"C","body":"comment","url":"u",
-                          "createdAt":null,"updatedAt":null,"user":{"displayName":"ada"}}},
         "commentDelete": {"success":true},
         "project": {"id":"P","name":"project","content":null,"url":null,"createdAt":null,
                     "updatedAt":null,"status":{"name":"Todo","type":"planned"},
                     "labels":{"nodes":[]},
                     "relations":relations("dependency","relatedProject","project","PR"),
                     "inverseRelations":relations("dependency","relatedProject","project","PR2")},
-        "document": {"id":"D","title":"document","content":null,"url":null,"createdAt":null,
-                     "updatedAt":null,"project":null},
+        "document": {"id":"D","title":"document","content":null,
+                     "url":"https://linear.app/acme/document/x-a1b2c3","createdAt":null,
+                     "updatedAt":null,"project":{"id":"P"},"documentContentId":"DC",
+                     "comments":page(serde_json::json!([]))},
         "issues": page(serde_json::json!([])),
         "projects": page(serde_json::json!([])),
         // The aliases a copy's batched origin read gives the two connections, beside the
@@ -789,8 +778,9 @@ fn superset_server() -> (String, mpsc::Receiver<String>) {
                           "relations":relations("dependency","relatedProject","project","PR")}},
         "documentCreate": {"success":true,"document":{"id":"D","content":null}},
         "documentUpdate": {"success":true,"document":{"id":"D","title":"document",
-                           "content":null,"url":null,"createdAt":null,"updatedAt":null,
-                           "archivedAt":null,"project":null}},
+                           "content":null,
+                           "url":"https://linear.app/acme/document/x-a1b2c3","createdAt":null,
+                           "updatedAt":null,"archivedAt":null,"project":{"id":"P"}}},
         "issueRelationCreate": {"success":true,"issueRelation":{"id":"R"}},
         "projectRelationCreate": {"success":true,"projectRelation":{"id":"R"}},
         "issueRelationDelete": {"success":true},
@@ -798,8 +788,13 @@ fn superset_server() -> (String, mpsc::Receiver<String>) {
         "issueDelete": {"success":true},
         "projectDelete": {"success":true},
         "documentDelete": {"success":true},
-    }})
-    .to_string();
+    }});
+    body["data"]["comment"] = comment.clone();
+    body["data"]["comments"] = page(serde_json::json!([]));
+    for root in ["commentCreate", "commentUpdate"] {
+        body["data"][root] = serde_json::json!({"success":true,"comment":comment});
+    }
+    let body = body.to_string();
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     let (tx, rx) = mpsc::channel();
@@ -1016,6 +1011,29 @@ async fn every_variables_object_this_source_sends_conforms_to_the_pinned_schema(
         .await
         .unwrap()
         .expect("the superset places the comment on the issue");
+    let note = CommentBody::new("noted").unwrap();
+    source
+        .add_document_comment(&"D".into(), &note)
+        .await
+        .unwrap()
+        .expect("the superset holds the document");
+    for cursor in [None, Some(Cursor("cursor".into()))] {
+        source
+            .document_comments(&"D".into(), &PageRequest { cursor, limit: 5 })
+            .await
+            .unwrap()
+            .expect("the superset holds the document");
+    }
+    source
+        .edit_document_comment(&"D".into(), &"C".into(), &note)
+        .await
+        .unwrap()
+        .expect("the superset places the comment on the document's project");
+    source
+        .delete_document_comment(&"D".into(), &"C".into())
+        .await
+        .unwrap()
+        .expect("the superset places the comment on the document's project");
     // `in-progress` rather than the `todo` the superset's issue already reads as, because a
     // task already in the category asked for is answered with no write at all.
     assert_eq!(
@@ -1429,6 +1447,7 @@ async fn every_variables_object_this_source_sends_conforms_to_the_pinned_schema(
         onetaskgraph_linear::graphql::COMMENT_UPDATE,
         onetaskgraph_linear::graphql::COMMENT_DELETE,
         onetaskgraph_linear::graphql::DOCUMENT_COMMENTS,
+        onetaskgraph_linear::graphql::PROJECT_COMMENTS,
         onetaskgraph_linear::graphql::DOCUMENT_COMMENT,
         onetaskgraph_linear::graphql::DOCUMENT_COMMENT_CREATE,
         onetaskgraph_linear::graphql::DOCUMENT_COMMENT_UPDATE,
@@ -8256,14 +8275,15 @@ fn document_comments_page(
     nodes: Vec<serde_json::Value>,
     page_info: serde_json::Value,
 ) -> serde_json::Value {
-    serde_json::json!({"document":{"id":document_id,"documentContentId":"dc1",
-        "comments":{"nodes":nodes,"pageInfo":page_info}}})
+    let mut read = filed_document("Design");
+    read["document"]["id"] = serde_json::json!(document_id);
+    read["document"]["comments"] = serde_json::json!({"nodes":nodes,"pageInfo":page_info});
+    read
 }
 
 #[tokio::test]
 async fn a_document_s_comments_say_which_the_key_s_own_user_wrote_over_real_http() {
     let (endpoint, wire) = response_server(vec![
-        held_document("d1", "Body"),
         viewer(),
         document_comments_page(
             "d1",
@@ -8302,11 +8322,11 @@ async fn a_document_s_comments_say_which_the_key_s_own_user_wrote_over_real_http
     assert_eq!(page.next, Some(Cursor("cursor-c3".into())));
     let requests: Vec<_> = wire.try_iter().map(|request| sent(&request)).collect();
     assert_eq!(
-        requests[2]["query"],
+        requests[1]["query"],
         onetaskgraph_linear::graphql::DOCUMENT_COMMENTS
     );
     assert_eq!(
-        requests[2]["variables"],
+        requests[1]["variables"],
         serde_json::json!({"id":"d1","first":3,"after":null})
     );
 }
@@ -8346,7 +8366,7 @@ async fn a_document_comment_page_that_cannot_be_the_one_asked_for_is_malformed_o
             &from_cursor,
         ),
     ] {
-        let (endpoint, _) = response_server(vec![held_document("d1", "Body"), viewer(), page]);
+        let (endpoint, _) = response_server(vec![viewer(), page]);
         let answer = source(&endpoint)
             .document_comments(&"d1".into(), request)
             .await;
@@ -8357,47 +8377,388 @@ async fn a_document_comment_page_that_cannot_be_the_one_asked_for_is_malformed_o
     }
 }
 
+/// The document `d1` filed in the project `p1`, at `title` and the address a rename gives it.
+fn filed_document(title: &str) -> serde_json::Value {
+    let mut held = held_document("d1", "Body");
+    held["document"]["title"] = serde_json::json!(title);
+    held["document"]["url"] = serde_json::json!(format!(
+        "https://linear.app/acme/document/{}-a1b2c3",
+        title.to_lowercase()
+    ));
+    held["document"]["documentContentId"] = serde_json::json!("dc1");
+    held
+}
+
+/// `node` as `comment(id:)` answers it, on `content` or `project`, beside the document `d1`.
+fn placed(
+    mut node: serde_json::Value,
+    content: Option<&str>,
+    project: Option<&str>,
+) -> serde_json::Value {
+    node["archivedAt"] = serde_json::Value::Null;
+    node["documentContentId"] = serde_json::json!(content);
+    node["projectId"] = serde_json::json!(project);
+    beside_document(node)
+}
+
+/// `comment` as a lookup beside the document `d1` answers it.
+fn beside_document(comment: serde_json::Value) -> serde_json::Value {
+    let mut read = filed_document("Design");
+    read["comment"] = comment;
+    read
+}
+
+/// What the root `comments` query answers.
+fn project_comments_page(
+    nodes: &[serde_json::Value],
+    page_info: serde_json::Value,
+) -> serde_json::Value {
+    serde_json::json!({"comments":{"nodes":nodes,"pageInfo":page_info}})
+}
+
+fn last_page() -> serde_json::Value {
+    serde_json::json!({"hasNextPage":false,"endCursor":null})
+}
+
+/// The document's line as Linear hands it back, its address in angle brackets, over `body`.
+fn lined(title: &str, slug: &str, body: &str) -> String {
+    format!(
+        "onetaskgraph comment on the document [{title}](<https://linear.app/acme/document/x-{slug}>):\n\n{body}"
+    )
+}
+
+fn commented(id: &str, user: &str, body: &str) -> serde_json::Value {
+    let mut node = document_comment_node(id, Some(user));
+    node["body"] = serde_json::json!(body);
+    node
+}
+
+#[tokio::test]
+async fn a_document_comment_is_added_on_its_project_under_a_line_linking_it_over_real_http() {
+    let body = CommentBody::new("Approved — unchanged.\n").unwrap();
+    let stored = lined("Design", "a1b2c3", body.as_str());
+    let (endpoint, wire) = response_server(vec![
+        filed_document("Design"),
+        viewer(),
+        serde_json::json!({"commentCreate":{"success":true,
+            "comment":commented("c1", "u-self", &stored)}}),
+    ]);
+    let added = source(&endpoint)
+        .add_document_comment(&"d1".into(), &body)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(added.comment.body, body.as_str());
+    let requests: Vec<_> = wire.iter().map(|request| sent(&request)).collect();
+    assert_eq!(
+        requests[2]["variables"]["input"],
+        serde_json::json!({"projectId":"p1","body":format!(
+            "onetaskgraph comment on the document \
+             [Design](https://linear.app/acme/document/design-a1b2c3):\n\n{}",
+            body.as_str()
+        )})
+    );
+}
+
+#[tokio::test]
+async fn a_document_in_no_project_is_refused_a_comment_before_any_write_over_real_http() {
+    let mut unfiled = filed_document("Design");
+    unfiled["document"]["project"] = serde_json::Value::Null;
+    let (endpoint, wire) = response_server(vec![unfiled]);
+    let error = source(&endpoint)
+        .add_document_comment(&"d1".into(), &CommentBody::new("Approved.").unwrap())
+        .await
+        .unwrap_err();
+    let SourceError::Refused { message } = &error else {
+        panic!("{error:?}");
+    };
+    assert!(
+        message.contains("no new comment thread on a document") && message.contains("project"),
+        "{message}"
+    );
+    let requests: Vec<_> = wire.iter().collect();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(!requests[0].contains("mutation"));
+}
+
+#[tokio::test]
+async fn a_document_lists_its_own_comments_then_its_project_s_for_it_alone_over_real_http() {
+    let own = |id: &str| commented(id, "u-self", &lined("Old \\[title\\]", "a1b2c3", id));
+    let project = [
+        own("c2"),
+        commented(
+            "c3",
+            "u-self",
+            &lined("Another", "ffff", "another document's"),
+        ),
+        commented(
+            "c4",
+            "u-self",
+            "The key's own user, writing about the project.",
+        ),
+        commented(
+            "c5",
+            "u-other",
+            &lined("Old", "a1b2c3", "somebody's copy of the line"),
+        ),
+    ];
+    let on_document = || {
+        document_comments_page(
+            "d1",
+            vec![document_comment_node("c1", Some("u-self"))],
+            last_page(),
+        )
+    };
+    let on_project = || {
+        [
+            project_comments_page(
+                &project,
+                serde_json::json!({"hasNextPage":true,"endCursor":"more"}),
+            ),
+            project_comments_page(&[own("c6")], last_page()),
+        ]
+    };
+    // The whole list in one page, then the same list two rows at a time: a project's comments
+    // are walked to their end whichever page of them is asked for.
+    let mut answers = Vec::new();
+    for _ in 0..2 {
+        answers.extend([viewer(), on_document()]);
+        answers.extend(on_project());
+    }
+    answers.push(on_document());
+    answers.extend(on_project());
+    let (endpoint, wire) = response_server(answers);
+    let whole = source(&endpoint);
+    let ids = |page: &onetaskgraph_plugin_api::Page<onetaskgraph_plugin_api::DocumentComment>| -> Vec<(String, String)> {
+        page.items
+            .iter()
+            .map(|held| (held.comment.id.0.clone(), held.comment.body.clone()))
+            .collect()
+    };
+    let pair = |id: &str, body: &str| (id.to_owned(), body.to_owned());
+    let page = whole
+        .document_comments(
+            &"d1".into(),
+            &PageRequest {
+                cursor: None,
+                limit: 100,
+            },
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        ids(&page),
+        [pair("c1", "A note."), pair("c2", "c2"), pair("c6", "c6")]
+    );
+    assert_eq!(page.next, None);
+
+    let paged = source(&endpoint);
+    let mut request = PageRequest {
+        cursor: None,
+        limit: 2,
+    };
+    let first = paged
+        .document_comments(&"d1".into(), &request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ids(&first), [pair("c1", "A note."), pair("c2", "c2")]);
+    request.cursor = first.next;
+    let second = paged
+        .document_comments(&"d1".into(), &request)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(ids(&second), [pair("c6", "c6")]);
+    assert_eq!(second.next, None);
+
+    let requests: Vec<_> = wire.iter().map(|request| sent(&request)).collect();
+    let listings: Vec<_> = requests
+        .iter()
+        .filter(|request| request["query"] == onetaskgraph_linear::graphql::PROJECT_COMMENTS)
+        .map(|request| request["variables"].clone())
+        .collect();
+    let listing =
+        |after: Option<&str>| serde_json::json!({"projectId":"p1","first":100,"after":after});
+    assert_eq!(
+        listings,
+        [None, Some("more"), None, Some("more"), None, Some("more")].map(listing),
+        "{listings:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_project_comment_list_behind_this_source_s_writes_is_not_believed_over_real_http() {
+    let body = CommentBody::new("First.").unwrap();
+    let edited = CommentBody::new("Second.").unwrap();
+    let at = |body: &str, minute: u32| {
+        let mut node = commented("c1", "u-self", &lined("Design", "a1b2c3", body));
+        node["updatedAt"] = serde_json::json!(format!("2026-12-01T12:{minute:02}:00Z"));
+        node
+    };
+    let listing = |nodes: &[serde_json::Value]| {
+        vec![
+            document_comments_page("d1", vec![], last_page()),
+            project_comments_page(nodes, last_page()),
+        ]
+    };
+    let found = |body: &str, minute| placed(at(body, minute), None, Some("p1"));
+    let mut answers = vec![
+        filed_document("Design"),
+        viewer(),
+        serde_json::json!({"commentCreate":{"success":true,"comment":at("First.", 0)}}),
+    ];
+    // Not listed yet: read by its id.
+    answers.extend(listing(&[]));
+    answers.push(found("First.", 0));
+    // Listed as it was before an edit.
+    answers.push(found("First.", 0));
+    answers.push(serde_json::json!({"commentUpdate":{"success":true,"comment":at("Second.", 1)}}));
+    answers.extend(listing(&[at("First.", 0)]));
+    // Not listed, and gone: somebody else removed it.
+    answers.extend(listing(&[]));
+    answers.push(beside_document(serde_json::Value::Null));
+    // Still listed after it was removed here.
+    answers.push(found("Second.", 1));
+    answers.push(serde_json::json!({"commentDelete":{"success":true}}));
+    answers.extend(listing(&[at("Second.", 1)]));
+    let (endpoint, _wire) = response_server(answers);
+    let source = source(&endpoint);
+    let document = NativeId::from("d1");
+    let listed = async || {
+        let page = PageRequest {
+            cursor: None,
+            limit: 10,
+        };
+        source
+            .document_comments(&document, &page)
+            .await
+            .unwrap()
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|held| held.comment.body)
+            .collect::<Vec<_>>()
+    };
+    let added = source
+        .add_document_comment(&document, &body)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed().await, ["First."]);
+    source
+        .edit_document_comment(&document, &added.comment.id, &edited)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed().await, ["Second."]);
+    assert_eq!(listed().await, Vec::<String>::new());
+    source
+        .delete_document_comment(&document, &added.comment.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(listed().await, Vec::<String>::new());
+}
+
 #[tokio::test]
 async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_real_http() {
     let body = CommentBody::new("Edited.").unwrap();
-    let listed = || {
-        vec![
-            held_document("d1", "Body"),
-            viewer(),
-            document_comments_page(
-                "d1",
-                vec![],
-                serde_json::json!({"hasNextPage":false,"endCursor":null}),
+    let mine = lined("Design", "a1b2c3", "x");
+    // A comment that is not this document's is neither edited nor removed: one on another
+    // document, one on its project for another document, by a person, or with no line, one on
+    // another project, and one Linear no longer holds.
+    for (what, found) in [
+        (
+            "another document",
+            placed(commented("c9", "u-self", "x"), Some("dc-other"), None),
+        ),
+        (
+            "the project, for another document",
+            placed(
+                commented("c9", "u-self", &lined("Other", "ffff", "x")),
+                None,
+                Some("p1"),
             ),
-        ]
+        ),
+        (
+            "the project, by somebody else",
+            placed(commented("c9", "u-other", &mine), None, Some("p1")),
+        ),
+        (
+            "the project, naming no document",
+            placed(commented("c9", "u-self", "x"), None, Some("p1")),
+        ),
+        (
+            "another project",
+            placed(commented("c9", "u-self", &mine), None, Some("p2")),
+        ),
+        ("nothing", beside_document(serde_json::Value::Null)),
+    ] {
+        for edit in [true, false] {
+            let (endpoint, wire) = response_server(vec![viewer(), found.clone()]);
+            let source = source(&endpoint);
+            if edit {
+                let edited = source
+                    .edit_document_comment(&"d1".into(), &"c9".into(), &body)
+                    .await
+                    .expect("an answer");
+                assert_eq!(edited, None, "{what}");
+            } else {
+                let deleted = source
+                    .delete_document_comment(&"d1".into(), &"c9".into())
+                    .await
+                    .expect("an answer");
+                assert_eq!(deleted, None, "{what}");
+            }
+            assert!(
+                wire.iter()
+                    .all(|request| !sent_document(&request).contains("mutation")),
+                "{what}: nothing is written"
+            );
+        }
+    }
+
+    // Linear still answers a read by id for a document in its trash, saying so in `archivedAt`:
+    // it has no comments to list, and one on its project is neither edited nor removed for it.
+    let trashed = |mut read: serde_json::Value| {
+        read["document"]["archivedAt"] = serde_json::json!("2026-12-01T12:00:00Z");
+        read
     };
-
-    // A comment on another document's content is not edited: nothing is sent to change it.
-    let mut elsewhere = listed();
-    elsewhere.push(
-        serde_json::json!({"comment":{"id":"c9","body":"x","archivedAt":null,
-        "documentContentId":"dc-other"}}),
+    let (endpoint, wire) = response_server(vec![
+        viewer(),
+        trashed(document_comments_page("d1", vec![], last_page())),
+        trashed(placed(commented("c1", "u-self", &mine), None, Some("p1"))),
+        trashed(placed(commented("c1", "u-self", &mine), None, Some("p1"))),
+    ]);
+    let held = source(&endpoint);
+    let (document, comment) = (NativeId::from("d1"), NativeId::from("c1"));
+    let page = PageRequest {
+        cursor: None,
+        limit: 10,
+    };
+    assert_eq!(
+        held.document_comments(&document, &page).await.unwrap(),
+        None
     );
-    let (endpoint, wire) = response_server(elsewhere);
-    let edited = source(&endpoint)
-        .edit_document_comment(&"d1".into(), &"c9".into(), &body)
-        .await
-        .expect("an answer");
-    assert_eq!(edited, None);
+    let edited = held.edit_document_comment(&document, &comment, &body).await;
+    assert_eq!(edited.unwrap(), None);
+    let deleted = held.delete_document_comment(&document, &comment).await;
+    assert_eq!(deleted.unwrap(), None);
+    drop(held);
     assert!(
-        wire.try_iter()
+        wire.iter()
             .all(|request| !sent_document(&request).contains("mutation")),
-        "a comment on another document is never written"
+        "nothing is written for a trashed document"
     );
 
-    // A lookup answered about another comment on this document does not place the one asked
-    // about here: it is malformed, and nothing is written.
-    let mut misplaced = listed();
-    misplaced.push(
-        serde_json::json!({"comment":{"id":"c2","body":"x","archivedAt":null,
-        "documentContentId":"dc1"}}),
-    );
-    let (endpoint, wire) = response_server(misplaced);
+    // A lookup answered about another comment does not place the one asked about: it is
+    // malformed, and nothing is written.
+    let (endpoint, wire) = response_server(vec![
+        viewer(),
+        placed(commented("c2", "u-self", "x"), Some("dc1"), None),
+    ]);
     let deleted = source(&endpoint)
         .delete_document_comment(&"d1".into(), &"c1".into())
         .await;
@@ -8406,123 +8767,35 @@ async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_
         "{deleted:?}"
     );
     assert!(
-        wire.try_iter()
+        wire.iter()
             .all(|request| !sent_document(&request).contains("mutation")),
         "nothing is deleted on another comment's word"
     );
 
-    // An edit answered with another comment is malformed, never read as the one edited.
-    let mut answered = listed();
-    answered.push(
-        serde_json::json!({"comment":{"id":"c1","body":"x","archivedAt":null,
-        "documentContentId":"dc1"}}),
-    );
-    answered.push(serde_json::json!({"commentUpdate":{"success":true,
-        "comment":document_comment_node("c2", Some("u-self"))}}));
-    let (endpoint, _) = response_server(answered);
-    let edited = source(&endpoint)
-        .edit_document_comment(&"d1".into(), &"c1".into(), &body)
-        .await;
-    assert!(
-        matches!(edited, Err(SourceError::Malformed { .. })),
-        "{edited:?}"
-    );
-}
-
-#[tokio::test]
-async fn new_document_comments_quote_only_the_current_terminal_metadata_heading_over_http() {
-    let body = CommentBody::new("Approved — unchanged.\n").unwrap();
-    let slot = "+++ onetaskgraph metadata\n\n`{}`\n\n+++";
-    let rendered = slot.replace("{}", "{\"caller.size\":1}");
-    let (endpoint, wire) = response_server(vec![
-        held_document("d1", "<!-- onetaskgraph.metadata `{\"caller.size\":1}` -->"),
-        serde_json::json!({"documentUpdate":{"success":true,
-            "document":held_document("d1", &rendered)["document"]}}),
-    ]);
-    source(&endpoint)
-        .remove_record_metadata(
-            onetaskgraph_plugin_api::MetadataRecord::Document,
-            &"d1".into(),
-            &MetadataKey::new("caller.absent").unwrap(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-    let rendered_requests: Vec<_> = wire.iter().collect();
-    let rendered = sent(&rendered_requests[1])["variables"]["input"]["content"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-
-    for raw in [slot.to_owned(), rendered, format!("**Résumé** 🎨\n\n{slot}"),
-        "+++ Fields\n\nSize: 1\n\n+++\n\n+++ onetaskgraph metadata\n\n`onetaskgraph.fields`\n\n`{\"caller.size\":1}`\n\n+++".to_owned()] {
-        let mut written = document_comment_node("c1", Some("u-self"));
-        written["body"] = serde_json::json!(body.as_str());
+    // A comment an earlier release left on the document itself is edited there, its body as it
+    // is given; an edit answered with another comment is malformed, never read as it.
+    for (answered, kept) in [("c1", true), ("c2", false)] {
         let (endpoint, wire) = response_server(vec![
-            held_document("d1", &raw),
-            held_document("d1", &raw),
             viewer(),
-            document_comments_page("d1", vec![], serde_json::json!({"hasNextPage":false})),
-            serde_json::json!({"commentCreate":{"success":true,"comment":written}}),
+            placed(commented("c1", "u-self", "x"), Some("dc1"), None),
+            serde_json::json!({"commentUpdate":{"success":true,
+                "comment":commented(answered, "u-self", "Edited.")}}),
         ]);
-        let added = source(&endpoint)
-            .add_document_comment(&"d1".into(), &body)
-            .await
-            .unwrap()
-            .unwrap();
-        assert_eq!(added.comment.body, body.as_str());
-        let requests: Vec<_> = wire.iter().collect();
-        let sent: serde_json::Value =
-            serde_json::from_str(requests.last().unwrap().split("\r\n\r\n").nth(1).unwrap())
-                .unwrap();
+        let edited = source(&endpoint)
+            .edit_document_comment(&"d1".into(), &"c1".into(), &body)
+            .await;
+        if kept {
+            assert_eq!(edited.unwrap().unwrap().comment.body, "Edited.");
+        } else {
+            assert!(
+                matches!(edited, Err(SourceError::Malformed { .. })),
+                "{edited:?}"
+            );
+        }
+        let last = sent(&wire.iter().last().unwrap());
         assert_eq!(
-            sent["variables"]["input"],
-            serde_json::json!({
-                "documentContentId":"dc1", "body":body.as_str(), "quotedText":"onetaskgraph metadata"
-            })
+            last["variables"],
+            serde_json::json!({"id":"c1","input":{"body":"Edited."}})
         );
     }
-    for raw in [
-        String::new(),
-        "Prose says onetaskgraph metadata.".into(),
-        format!("```markdown\n{slot}\n```"),
-        format!("```markdown\n{slot}"),
-        format!("{slot}\n\nMore prose."),
-        slot.replace("onetaskgraph metadata", "onetaskgraph metadata renamed"),
-        "<!-- onetaskgraph.metadata `{}` -->".into(),
-    ] {
-        let (endpoint, wire) = response_server(vec![held_document("d1", &raw)]);
-        let error = source(&endpoint)
-            .add_document_comment(&"d1".into(), &body)
-            .await
-            .unwrap_err();
-        assert!(
-            matches!(error, SourceError::Refused { .. }),
-            "{raw:?}: {error}"
-        );
-        let requests: Vec<_> = wire.iter().collect();
-        assert_eq!(requests.len(), 1);
-        assert!(!requests[0].contains("mutation"));
-    }
-}
-
-const MISSING_HIGHLIGHT: &str = "comment thread on document content without a highlight: New comment threads on documents and descriptions must highlight text. Reply to an existing thread instead.";
-
-#[tokio::test]
-async fn document_comment_http_double_reproduces_the_missing_highlight_input_error() {
-    let (endpoint, _) = response_server(vec![serde_json::json!({})]);
-    let response: serde_json::Value = reqwest::Client::new()
-        .post(endpoint)
-        .json(&serde_json::json!({
-            "query": onetaskgraph_linear::graphql::DOCUMENT_COMMENT_CREATE,
-            "variables":{"input":{"documentContentId":"dc1","body":"Approved."}}
-        }))
-        .send()
-        .await
-        .unwrap()
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(response["errors"][0]["message"], MISSING_HIGHLIGHT);
-    assert_eq!(response["errors"][0]["extensions"]["code"], "INPUT_ERROR");
 }

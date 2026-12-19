@@ -4232,7 +4232,7 @@ does for `document metadata set`, which is the write both verbs make.
 | --- | --- |
 | A folder of Markdown | An exclusive lock on the lock file beside the document, taken before the read the write is decided on and held through the comparison, the replacement of the file — written whole beside it, then renamed over it — and the confirmation. Every document write this store makes takes that lock, from any process, so none lands in between. A program that edits the file without the lock is seen only up to the last comparison before the replacement. |
 | An `in-memory` source | The comparison and the write are one step under the source's own lock: a document that is not the one read is refused, nothing written. |
-| A GitHub board, Linear | **Nothing: the approval is one comment on the document, and the document's body and metadata are never written** — see below. Neither takes a precondition on a write, so a write into the body made on any earlier read would write over a person's edit made in between; a comment writes over nothing. An approval recorded by two processes on one host at once takes turns under a lock on that host. |
+| A GitHub board, Linear | **Nothing: the approval is one comment — on the document's issue on a board, on the document's project in Linear — and the document's body and metadata are never written** — see below. Neither takes a precondition on a write, so a write into the body made on any earlier read would write over a person's edit made in between; a comment writes over nothing. An approval recorded by two processes on one host at once takes turns under a lock on that host. |
 | Any other source, a stdio plugin included | Refused as `approval-unconditional` before anything is written. `snapshot` still answers. |
 
 A record never reads `valid` over content other than the content it names, on any source. A library caller reaches
@@ -4243,28 +4243,47 @@ anything requires.
 
 #### On a GitHub board or Linear: one comment
 
-New Linear approval comments highlight the existing terminal collapsed `onetaskgraph metadata`
-heading. Without that current section, creating a comment is refused; approval recording never
-adds or migrates the section. Reapproval edits the same comment and retains its original quote.
-Discovery still uses the document, approval body and author, including legacy unquoted comments.
-Removing or renaming the heading does not prevent discovery, editing or undo: the existing
-content digest, key and bar rules determine validity, without quote checks or reanchoring.
-After undo, creating another comment requires the current metadata section again.
-
-A hosted document's approval is **one comment on that document per kind**, written by the
-account the source's credential signs in as. `record` adds it the first time and, on every
-later approval, edits that same comment in place — same comment id — to name the content now
+A hosted document's approval is **one comment per document and kind**, written by the
+account the source's credential signs in as. On a GitHub board it is a comment on the document's
+issue; in Linear it is a comment on the project the document is filed in. `record` adds it the
+first time and, on every later approval, edits that same comment in place — same comment id — to name the content now
 approved; `undo` deletes it. The comment is the whole record: an earlier approval is the
 comment's own edit history. The document's body and metadata are never written by any of the
 three verbs, so recording or removing an approval moves no digest and no key. A source spoken to
 over stdio offers no document comments and is refused `approval-unconditional` as before.
 
-Exactly one line of it is visible. It names the approver by name, never as a mention —
+**In Linear.** Linear accepts no new comment thread on a document through its API, so the comment
+goes on the document's project, and opens with one more visible line, which names the document and
+links to it:
+
+```markdown
+onetaskgraph comment on the document [Design](https://linear.app/acme/document/design-0123456789ab):
+```
+
+- A comment belongs to a document when the source's own account wrote it and that line links the
+  document. A person's comments on the project, and the comments written for its other documents,
+  are never read as this document's approval, edited or deleted.
+- Editing the document leaves the comment where it is and makes the approval `void`
+  (`content-moved`); approving again edits that comment. A renamed document still finds its
+  comment, because the part of its address the line is matched by stays; the line takes the new
+  title at the next approval.
+- Moving the document to another project leaves the comment behind on the first. The approval then
+  reads `absent` until it is recorded again, on the project the document is now in, and an `undo`
+  has nothing to remove there: delete the one left behind in Linear.
+- A document filed in no project has nowhere to keep an approval: `record` is refused, naming that
+  reason, before anything is written. File the document in a project and record it again.
+- An approval an earlier release left as a comment on the document itself is still read, edited in
+  place and deleted there, whether or not the document is in a project.
+- Linear's list of a project's comments may trail a write by a short while, so a second command
+  run straight after the first may not see its comment yet.
+
+Exactly one line of the approval itself is visible. It names the approver by name, never as a mention —
 `on_behalf_of` when it is given, else `actor`, a `user:<login>` label shown as its bare login and
 any other as it is — and the time in UTC. `--label` is the noun on that line (`Design` here);
 without it the line names the kind. Everything else sits in a collapsed block — `<details>` on
 GitHub, a `+++` collapsible section on Linear — and the fenced `json onetaskgraph-approval` block
-inside it is the machine-readable record, the only part a reader parses. On GitHub it reads:
+inside it is the machine-readable record, the only part a reader parses. On GitHub the whole
+comment reads:
 
 ````markdown
 ✅ Design approved by ada · 9 Dec 2026, 14:02 UTC
@@ -4291,14 +4310,15 @@ Markdown punctuation and `@` in them are escaped with a backslash, so neither ca
 link anywhere or mention anybody. The comment is admitted by the store's `write_policy` as any
 document write is; a policy may replace a term in what it says — the label, who approved — and
 what lands is what it passed, but one that would rewrite the kind, the bar, the content digest or
-the document approved is refused before anything is written.
+the document approved is refused before anything is written. The line a Linear comment opens
+with repeats the title and address the document already has there, and is not put to the policy.
 
 **What a reader trusts.** A comment counts only when it carries that block for the kind asked
 about, for this document, and was written by the account the source's credential signs in as —
 a GitHub login, a Linear user id. The same block in anybody else's comment is text, and every
 other comment, every other kind and the body are left alone by all three verbs. Every page of
-the document's comments is read, however many there are. More than one trusted comment of a kind
-is `approval-ambiguous`: `record` and `document attestation check` refuse, naming each, and
+the document's comments — in Linear, of its project's too — is read, however many there are. More
+than one trusted comment of a kind is `approval-ambiguous`: `record` and `document attestation check` refuse, naming each, and
 `undo` — once one of them is under the key given — deletes them all. `document attestation
 check` answers a comment-backed approval exactly as it answers one kept in a document: `valid`;
 `void` with `content-moved` once the document's content is not the content the comment names, or

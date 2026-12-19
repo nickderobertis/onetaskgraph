@@ -1476,10 +1476,11 @@ pub enum ApprovalCommand {
     /// the content or the bar is not what the key given names, nothing having been written.
     /// Any other outcome exits non-zero.
     ///
-    /// On a GitHub board or Linear the approval is one comment on the document, never written
-    /// into its body: added the first time, edited in place after. Its one visible line names
-    /// --label and the approver; a document already holding two such comments of KIND is
-    /// refused `approval-ambiguous`, nothing written.
+    /// On a GitHub board the approval is one comment on the document, and in Linear one on the
+    /// project the document is filed in, never written into its body: added the first time,
+    /// edited in place after. Its one visible line names --label and the approver; a document
+    /// already holding two such comments of KIND is refused `approval-ambiguous`, nothing
+    /// written.
     Record(ApprovalRecordArgs),
     /// Remove the attestation of KIND recorded under the key read on standard input, and
     /// print that `{"board_copy", "key"}` once no such record is left.

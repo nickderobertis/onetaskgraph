@@ -7431,10 +7431,20 @@ impl LinearWorkspace {
     }
 
     /// Retitle the `collection` row `id`: an issue's or a project's `updatedAt` moves, and a
-    /// document's — whose title its token's facets carry — is left where it was.
+    /// document's — whose title its token's facets carry — is left where it was, while the
+    /// title part of its address moves with it, ahead of the slug id that stays.
     pub fn retitle(&self, collection: &str, id: &str, title: &str) {
         self.change(collection, id, collection != "documents", |row| {
             row["title"] = json!(title);
+            if collection == "documents" {
+                let address = linear_web_address(row, "document");
+                let slug = address
+                    .as_str()
+                    .and_then(|address| address.rsplit(['-', '/']).next())
+                    .unwrap_or_default();
+                let named = title.to_lowercase().replace(' ', "-");
+                row["url"] = json!(linear_address("document", &format!("{named}-{slug}")));
+            }
         });
     }
 
@@ -7541,15 +7551,41 @@ impl LinearWorkspace {
         id
     }
 
-    /// Every comment on the document `document`, oldest first, including its original inline quote.
+    /// Add a comment saying `body` to the project `project`, written by the user `user`, on the
+    /// terms of [`Self::add_document_comment_by`].
+    pub fn add_project_comment_by(&self, project: &str, body: &str, user: &str) -> String {
+        let mut data = self.state.lock().unwrap();
+        let (tick, stamp) = linear_tick(&mut data);
+        let id = format!("C-H{tick}");
+        data["_linear_comments"]
+            .as_array_mut()
+            .expect("fixture comments are an array")
+            .push(
+                json!({"id":id,"project":project,"body":body,"createdAt":stamp,
+                         "updatedAt":stamp,"user":{"id":user,"displayName":user}}),
+            );
+        id
+    }
+
+    /// Every comment on the document `document` itself, oldest first.
     #[must_use]
     pub fn document_comments(&self, document: &str) -> Vec<Value> {
+        self.comments_held("document", document)
+    }
+
+    /// Every comment on the project `project`, oldest first, whoever wrote it.
+    #[must_use]
+    pub fn project_comments(&self, project: &str) -> Vec<Value> {
+        self.comments_held("project", project)
+    }
+
+    fn comments_held(&self, on: &str, id: &str) -> Vec<Value> {
         self.state.lock().unwrap()["_linear_comments"]
             .as_array()
             .into_iter()
             .flatten()
-            .filter(|row| row["document"] == document)
-            .map(|row| json!({"id": row["id"], "body": row["body"], "author": row["user"]["id"], "quotedText": row["quotedText"]}))
+            .filter(|row| row[on] == id)
+            .map(|row| json!({"id": row["id"], "body": row["body"], "author": row["user"]["id"]}))
             .collect()
     }
 
@@ -8502,17 +8538,15 @@ fn linear_serve(
                                         onetaskgraph_linear::graphql::id_conflict_presentable(record, id)}}]}),
                         )
                     }
-                    Err(message)
-                        if message.starts_with(
-                            "comment thread on document content without a highlight:",
-                        ) =>
-                    {
-                        (
-                            "200 OK",
-                            json!({"data":null,"errors":[{"message":message,
-                            "extensions":{"code":"INPUT_ERROR","statusCode":400}}]}),
-                        )
-                    }
+                    Err(message) if message == LINEAR_DOCUMENT_THREAD_REFUSED => (
+                        "200 OK",
+                        json!({"data":null,"errors":[{"message":message,
+                                "path":["commentCreate"],
+                                "extensions":{"code":"INPUT_ERROR","statusCode":400,
+                                    "type":"invalid input","userError":true,
+                                    "userPresentableMessage":
+                                        LINEAR_DOCUMENT_THREAD_PRESENTABLE}}]}),
+                    ),
                     Err(message) => ("400 Bad Request", json!({"errors":[{"message":message}]})),
                 }
             };
@@ -8752,14 +8786,37 @@ fn validate_linear_variables(operation: &str, variables: &Value) -> Result<(), &
                     && variables.after.as_deref() != Some("")
             })
         }
-        graphql::DOCUMENT_COMMENT => serde_json::from_value::<ItemVariables>(variables.clone())
-            .is_ok_and(|variables| !variables.id.is_empty()),
+        // A project and a page of the comments on it, walked forwards from `after`.
+        graphql::PROJECT_COMMENTS => {
+            exact_linear_variable_keys(variables, &["projectId", "first", "after"])
+                && variables["projectId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && variables["first"]
+                    .as_u64()
+                    .is_some_and(|first| (1..=250).contains(&first))
+                && (variables["after"].is_null()
+                    || variables["after"]
+                        .as_str()
+                        .is_some_and(|after| !after.is_empty()))
+        }
+        LINEAR_PROJECT_OVERVIEW_COMMENTS => {
+            serde_json::from_value::<ItemVariables>(variables.clone())
+                .is_ok_and(|variables| !variables.id.is_empty())
+        }
+        // A comment, and the document it is asked about beside.
+        graphql::DOCUMENT_COMMENT => {
+            let named = |key: &str| variables[key].as_str().is_some_and(|id| !id.is_empty());
+            exact_linear_variable_keys(variables, &["document", "id"])
+                && named("document")
+                && named("id")
+        }
         graphql::DOCUMENT_COMMENT_CREATE => {
             exact_linear_variable_keys(variables, &["input"])
                 && valid_linear_write_input(
                     variables.get("input"),
-                    &["documentContentId", "body"],
-                    &["quotedText"],
+                    &["body"],
+                    &["documentContentId", "quotedText", "projectId"],
                 )
         }
         graphql::DOCUMENT_COMMENT_UPDATE => {
@@ -9311,6 +9368,8 @@ fn linear_response(
         graphql::COMMENT_UPDATE,
         graphql::COMMENT_DELETE,
         graphql::DOCUMENT_COMMENTS,
+        graphql::PROJECT_COMMENTS,
+        LINEAR_PROJECT_OVERVIEW_COMMENTS,
         graphql::DOCUMENT_COMMENT,
         graphql::DOCUMENT_COMMENT_CREATE,
         graphql::DOCUMENT_COMMENT_UPDATE,
@@ -10366,23 +10425,82 @@ fn linear_comment_node(row: &Value, data: &Value) -> Value {
 /// every comment the plugin adds is recorded as written by.
 pub const LINEAR_VIEWER: &str = "fixture-user";
 
+/// What Linear answers a new comment thread on a document with, whatever it quotes, as spike
+/// `spike-linear-comments` recorded it: an error under HTTP 200.
+pub const LINEAR_DOCUMENT_THREAD_REFUSED: &str =
+    "comment thread on document content without a highlight";
+/// Its user-facing sentence.
+pub const LINEAR_DOCUMENT_THREAD_PRESENTABLE: &str = "New comment threads on documents and \
+     descriptions must highlight text. Reply to an existing thread instead.";
+/// A read of a project's own `comments` connection, which the plugin never sends: Linear answers
+/// it without a comment `commentCreate` put on the project, and without an error.
+pub const LINEAR_PROJECT_OVERVIEW_COMMENTS: &str =
+    "query($id:String!){ project(id:$id){ id comments(first:50){nodes{id body}} } }";
+
 /// The id of the content record of the document `document`, which a comment on it hangs off.
 fn linear_content_record(document: &str) -> String {
     format!("DC-{document}")
 }
 
+/// The document `id` with its content record, as every document comment read selects it.
+fn linear_commented_document(data: &Value, id: &str) -> Result<Value, &'static str> {
+    let held = data["documents"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .ok_or(onetaskgraph_linear::graphql::DOCUMENT_NOT_FOUND_MESSAGE)?;
+    let mut document = linear_document(held);
+    document["documentContentId"] = json!(linear_content_record(id));
+    Ok(document)
+}
+
 /// One held document comment as every document comment read selects it.
 fn linear_document_comment_node(row: &Value) -> Value {
-    let document = row["document"].as_str().unwrap_or_default();
+    let on = row["document"].as_str().map_or_else(
+        || linear_address("project", row["project"].as_str().unwrap_or_default()),
+        |document| linear_address("document", document),
+    );
     json!({
         "id": row["id"],
         "body": row["body"],
-        "url": format!("{}#comment-{}", linear_address("document", document),
-                       row["id"].as_str().unwrap_or_default()),
+        "url": format!("{on}#comment-{}", row["id"].as_str().unwrap_or_default()),
         "createdAt": row["createdAt"],
         "updatedAt": row["updatedAt"],
         "user": row["user"],
     })
+}
+
+/// One page of the comments held on the `on` — `document` or `project` — `id`, newest first as
+/// Linear lists a connection asked with `first`, each cursor a comment's own id.
+fn linear_comments_on(
+    data: &Value,
+    on: &str,
+    id: &str,
+    vars: &Value,
+) -> Result<Value, &'static str> {
+    let newest_first = data["_linear_comments"]
+        .as_array()
+        .ok_or("fixture comments are not an array")?
+        .iter()
+        .rev()
+        .filter(|row| row[on] == id)
+        .map(linear_document_comment_node)
+        .collect::<Vec<_>>();
+    let start = match vars["after"].as_str() {
+        Some(cursor) => {
+            newest_first
+                .iter()
+                .position(|node| node["id"] == cursor)
+                .ok_or("unknown comment cursor")?
+                + 1
+        }
+        None => 0,
+    };
+    let first = vars["first"].as_u64().ok_or("first must be a number")? as usize;
+    let end = (start + first).min(newest_first.len());
+    let nodes = newest_first[start..end].to_vec();
+    let end_cursor = nodes.last().map(|node| node["id"].clone());
+    Ok(json!({"nodes":nodes,
+        "pageInfo":{"hasNextPage":end < newest_first.len(),"endCursor":end_cursor}}))
 }
 
 /// The answer to one comment document, or `None` for any other operation.
@@ -10396,11 +10514,6 @@ fn linear_comment_response(
         data["tasks"]
             .as_array()
             .is_some_and(|tasks| tasks.iter().any(|task| task["id"] == id))
-    };
-    let holds_document = |data: &Value, id: &str| {
-        data["documents"]
-            .as_array()
-            .is_some_and(|documents| documents.iter().any(|document| document["id"] == id))
     };
     Some(match operation {
         graphql::ISSUE_COMMENTS => (|| {
@@ -10502,79 +10615,61 @@ fn linear_comment_response(
             rows.remove(at);
             Ok(json!({"commentDelete":{"success":true}}))
         })(),
-        // A document's comments, newest first as Linear lists a connection asked with `first`,
-        // each cursor a comment's own id.
         graphql::DOCUMENT_COMMENTS => (|| {
             let id = vars["id"].as_str().ok_or("document id must be a string")?;
-            if !holds_document(data, id) {
-                return Err(graphql::DOCUMENT_NOT_FOUND_MESSAGE);
-            }
-            let newest_first = data["_linear_comments"]
-                .as_array()
-                .ok_or("fixture comments are not an array")?
-                .iter()
-                .rev()
-                .filter(|row| row["document"] == id)
-                .map(linear_document_comment_node)
-                .collect::<Vec<_>>();
-            let start = match vars["after"].as_str() {
-                Some(cursor) => {
-                    newest_first
-                        .iter()
-                        .position(|node| node["id"] == cursor)
-                        .ok_or("unknown comment cursor")?
-                        + 1
-                }
-                None => 0,
-            };
-            let first = vars["first"].as_u64().ok_or("first must be a number")? as usize;
-            let end = (start + first).min(newest_first.len());
-            let nodes = newest_first[start..end].to_vec();
-            let end_cursor = nodes.last().map(|node| node["id"].clone());
-            Ok(
-                json!({"document":{"id":id,"documentContentId":linear_content_record(id),
-                "comments":{"nodes":nodes,
-                "pageInfo":{"hasNextPage":end < newest_first.len(),"endCursor":end_cursor}}}}),
-            )
+            let mut document = linear_commented_document(data, id)?;
+            document["comments"] = linear_comments_on(data, "document", id, vars)?;
+            Ok(json!({ "document": document }))
         })(),
+        graphql::PROJECT_COMMENTS => (|| {
+            let id = vars["projectId"]
+                .as_str()
+                .ok_or("project id must be a string")?;
+            Ok(json!({"comments":linear_comments_on(data, "project", id, vars)?}))
+        })(),
+        LINEAR_PROJECT_OVERVIEW_COMMENTS => {
+            Ok(json!({"project":{"id":vars["id"],"comments":{"nodes":[]}}}))
+        }
         graphql::DOCUMENT_COMMENT => (|| {
+            let asked = vars["document"]
+                .as_str()
+                .ok_or("document id must be a string")?;
+            let document = linear_commented_document(data, asked)?;
             let id = vars["id"].as_str().ok_or("comment id must be a string")?;
-            let placed = data["_linear_comments"]
+            let row = data["_linear_comments"]
                 .as_array()
                 .ok_or("fixture comments are not an array")?
                 .iter()
                 .find(|row| row["id"] == id)
-                .map(|row| {
-                    let on = row["document"].as_str().map_or(Value::Null, |document| {
-                        json!(linear_content_record(document))
-                    });
-                    json!({"id":row["id"],"body":row["body"],"archivedAt":null,
-                           "documentContentId":on})
+                .ok_or(graphql::COMMENT_NOT_FOUND_MESSAGE)?;
+            let mut comment = linear_document_comment_node(row);
+            comment["archivedAt"] = Value::Null;
+            comment["documentContentId"] =
+                row["document"].as_str().map_or(Value::Null, |document| {
+                    json!(linear_content_record(document))
                 });
-            Ok(json!({ "comment": placed }))
+            comment["projectId"] = row["project"].clone();
+            Ok(json!({ "document": document, "comment": comment }))
         })(),
         graphql::DOCUMENT_COMMENT_CREATE => (|| {
             let input = &vars["input"];
-            if input["quotedText"].as_str().is_none_or(str::is_empty) {
-                return Err(
-                    "comment thread on document content without a highlight: New comment threads on documents and descriptions must highlight text. Reply to an existing thread instead.",
-                );
+            // Every new thread on a document, whatever it quotes.
+            if !input["documentContentId"].is_null() {
+                return Err(LINEAR_DOCUMENT_THREAD_REFUSED);
             }
-            if input["quotedText"] != "onetaskgraph metadata" {
-                return Err("approval fixture requires the metadata heading quote");
-            }
-            let content = input["documentContentId"]
+            let project = input["projectId"]
                 .as_str()
-                .ok_or("documentContentId must be a string")?;
-            let document = content
-                .strip_prefix("DC-")
-                .filter(|document| holds_document(data, document))
-                .ok_or("comment document content does not exist")?
+                .filter(|project| {
+                    data["projects"]
+                        .as_array()
+                        .is_some_and(|rows| rows.iter().any(|row| row["id"] == *project))
+                })
+                .ok_or(graphql::PROJECT_NOT_FOUND_MESSAGE)?
                 .to_owned();
             let (tick, stamp) = linear_tick(data);
             // Linear records the user whose key made the request, which is this workspace's
             // viewer.
-            let row = json!({"id":format!("C-W{tick}"),"document":document,"body":input["body"],"quotedText":input["quotedText"],
+            let row = json!({"id":format!("C-W{tick}"),"project":project,"body":input["body"],
                 "createdAt":stamp,"updatedAt":stamp,
                 "user":{"id":LINEAR_VIEWER,"displayName":LINEAR_VIEWER}});
             let node = linear_document_comment_node(&row);

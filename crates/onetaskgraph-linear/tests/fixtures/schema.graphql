@@ -125,6 +125,18 @@
 # the comments page an attached cache's documents read a token's comments part from, and the
 # published SDK schema the comment contract above was pinned from declares it among the seven.
 #
+# A document's comment is kept on its project: `Query.comments` with `filter`, `first` and
+# `after`, `CommentFilter.project`, `Comment.projectId` and `CommentCreateInput.projectId` are
+# pinned 2026-12-19 from `packages/sdk/src/schema.graphql` of the `linear/linear` repository at
+# revision aacef3137086c3c57fd854227919e997e58f62dc, with the nullability that file states.
+# Two things Linear does that the file does not say, observed from the real API on 2026-12-19:
+# `commentCreate` with a `documentContentId` is refused, whatever `quotedText` it carries, as
+# `comment thread on document content without a highlight` (`INPUT_ERROR`, under HTTP 200), so
+# neither member is pinned; and `Project.comments`, which the file describes as the comments
+# associated with the project, answers without a comment created with `projectId` and without an
+# error, though `comment(id:)` reads that comment back with the project's id. So the root query
+# is the one read of them, and `Project.comments` stays out of `type Project` below.
+#
 # A task's assignee carries a date of its own. `Issue.assignee: User` ("The user to whom the
 # issue is assigned. Null if the issue is unassigned."), `User.displayName` ("The user's display
 # (nick) name. Must be unique within the workspace."), `assigneeId: String` on
@@ -141,6 +153,7 @@ type Query {
   viewer: User!
   issue(id: String!): Issue!
   comment(id: String): Comment!
+  comments(filter: CommentFilter, first: Int, after: String): CommentConnection!
   issues(first: Int!, after: String, filter: IssueFilter): IssueConnection!
   project(id: String!): Project!
   projects(first: Int!, after: String, filter: ProjectFilter): ProjectConnection!
@@ -242,9 +255,9 @@ type Document {
   updatedAt: DateTime!
   archivedAt: DateTime
   project: Project
-  # The id of the document's content record, which a comment on the document hangs off, and
+  # The id of the document's content record, which a comment on the document itself is on, and
   # the comments on that record: both from Linear's published schema as recorded on 2026-12-09
-  # (`Document.documentContentId`, `Document.comments`, `CommentCreateInput.documentContentId`),
+  # (`Document.documentContentId`, `Document.comments`),
   # where `comments` takes `first` and `after` as every forward connection does.
   documentContentId: String
   comments(first: Int, after: String): CommentConnection!
@@ -262,6 +275,8 @@ type Comment {
   user: User
   # The document content record a comment on a document is on, and null on any other.
   documentContentId: String
+  # The project a comment is on, and null on any other.
+  projectId: String
 }
 type WorkflowState {
   id: ID!
@@ -444,6 +459,7 @@ input CommentFilter {
   createdAt: DateComparator
   updatedAt: DateComparator
   or: [CommentFilter!]
+  project: NullableProjectFilter
 }
 # Linear's own scalar, which takes an ISO 8601 instant or a duration; this source sends an
 # RFC 3339 instant.
@@ -631,12 +647,7 @@ input DocumentUpdateInput {
 input CommentCreateInput {
   body: String
   issueId: String
-  documentContentId: String
-  # Published SDK schema, linear/linear b797096f0d5a3a53c88e6203da9b657542e9d776,
-  # packages/sdk/src/schema.graphql, revision dated 2026-12-10, read 2026-12-15.
-  # The inline comment's referenced text.
-  # CommentUpdateInput accepts quotedText but does not currently change it.
-  quotedText: String
+  projectId: String
 }
 input CommentUpdateInput {
   body: String

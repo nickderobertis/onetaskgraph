@@ -17,6 +17,8 @@ pub struct State {
     pub documents: BTreeMap<String, Value>,
     pub projects: BTreeMap<String, Value>,
     pub issues: BTreeMap<String, Value>,
+    /// The comments on a document or a project, by id.
+    pub comments: BTreeMap<String, Value>,
     /// Labels by name: their id, and how many lookups of that name answer no match before
     /// the label filter holds it — Linear's read-after-write lag; `u32::MAX` never holds it.
     pub labels: BTreeMap<String, (String, u32)>,
@@ -510,6 +512,9 @@ fn respond(state: &mut State, request: &Value) -> Value {
             return json!({"data":{root:{"success":true}}});
         }
     }
+    if let Some(answer) = respond_to_document_comment(state, q, v) {
+        return answer;
+    }
     if q.contains("commentCreate(") {
         let id = v["input"]["issueId"].as_str().unwrap();
         let mut comment: Value =
@@ -597,6 +602,84 @@ fn respond(state: &mut State, request: &Value) -> Value {
         }
     }
     panic!("unhandled synthetic replay query: {q}")
+}
+
+/// The answer to a request about the comments on a document or a project, as Linear gives it: a
+/// new thread on a document refused, and a project's comments listed under the root query.
+fn respond_to_document_comment(state: &mut State, q: &str, v: &Value) -> Option<Value> {
+    if q.contains("viewer {") {
+        return Some(json!({"data":{"viewer":{"id":"synthetic-user"}}}));
+    }
+    let listed = |state: &State, on: &str, id: &Value| {
+        let rows = state.comments.values().rev();
+        page(rows.filter(|row| row[on] == *id).cloned().collect())
+    };
+    if q.contains("comments(filter:") {
+        return Some(json!({"data":{"comments":listed(state, "projectId", &v["projectId"])}}));
+    }
+    if q.contains("documentContentId comments(") {
+        let content = json!(format!("content-{}", v["id"].as_str()?));
+        let mut row = state
+            .documents
+            .get(v["id"].as_str()?)
+            .cloned()
+            .unwrap_or(Value::Null);
+        if !row.is_null() {
+            row["comments"] = listed(state, "documentContentId", &content);
+            row["documentContentId"] = content;
+        }
+        return Some(json!({"data":{"document":row}}));
+    }
+    let now = json!(onetaskgraph_linear::live_artifact::now_rfc3339());
+    if q.contains("commentCreate(") && v["input"]["issueId"].is_null() {
+        if !v["input"]["documentContentId"].is_null() {
+            return Some(json!({"data":null,"errors":[{
+                "message":"comment thread on document content without a highlight",
+                "extensions":{"code":"INPUT_ERROR","type":"invalid input","userPresentableMessage":
+                    "New comment threads on documents and descriptions must highlight text. Reply to an existing thread instead."}}]}));
+        }
+        state.serial += 1;
+        let id = format!("comment-{:06}", state.serial);
+        let row = json!({"id":id,"body":v["input"]["body"],"url":"https://linear.app/test/comment",
+            "createdAt":now,"updatedAt":now,"archivedAt":null,"documentContentId":null,
+            "projectId":v["input"]["projectId"],
+            "user":{"id":"synthetic-user","displayName":"synthetic"}});
+        state.comments.insert(id, row.clone());
+        return Some(json!({"data":{"commentCreate":{"success":true,"comment":row}}}));
+    }
+    let by_id = ["commentUpdate(", "commentDelete(", "comment(id:"];
+    if !by_id.iter().any(|root| q.contains(root)) {
+        return None;
+    }
+    let id = v["id"].as_str()?;
+    if !state.comments.contains_key(id) {
+        return Some(json!({"data":null,"errors":[{
+            "message":onetaskgraph_linear::graphql::COMMENT_NOT_FOUND_MESSAGE,
+            "extensions":{"code":"INPUT_ERROR","userPresentableMessage":
+                onetaskgraph_linear::graphql::COMMENT_NOT_FOUND_PRESENTABLE}}]}));
+    }
+    if q.contains("commentDelete(") {
+        state.comments.remove(id);
+        return Some(json!({"data":{"commentDelete":{"success":true}}}));
+    }
+    let beside = v["document"].as_str().map(|id| {
+        let mut row = state.documents.get(id).cloned().unwrap_or(Value::Null);
+        if !row.is_null() {
+            row["documentContentId"] = json!(format!("content-{id}"));
+        }
+        row
+    });
+    let row = state.comments.get_mut(id)?;
+    if q.contains("commentUpdate(") {
+        row["body"] = v["input"]["body"].clone();
+        row["updatedAt"] = now;
+        return Some(json!({"data":{"commentUpdate":{"success":true,"comment":row.clone()}}}));
+    }
+    let mut data = json!({"comment":row.clone()});
+    if let Some(document) = beside {
+        data["document"] = document;
+    }
+    Some(json!({ "data": data }))
 }
 
 /// `body` answering every issue, project and document node it holds with no editor state,
