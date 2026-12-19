@@ -1,7 +1,8 @@
 //! `document approval snapshot`, `record` and `undo`, driven through the binary against a
 //! folder of Markdown — which holds a write to the document it read — and against the loopback
 //! GitHub board and the loopback Linear workspace, which cannot, and so keep an approval as one
-//! comment on the document, never writing its body.
+//! comment — on the board's issue, and on the project of a Linear document — never writing the
+//! document's body.
 //!
 //! A snapshot writes nothing. A record under the key a snapshot answered writes one attestation
 //! that checks `valid`, naming who approved and whom they approved for; under a key the content
@@ -27,78 +28,6 @@ use onetaskgraph_core::attestation::approval_comment::ApprovalComment;
 
 const KIND: &str = "design-approval";
 
-#[test]
-fn linear_approval_quotes_stay_with_the_comment_through_missing_and_renamed_metadata() {
-    let store = Store::hosted();
-    store.seed();
-    let id = store.design_in("linear");
-    let native = id.split_once(':').unwrap().1;
-    let linear = store.linear.as_ref().unwrap();
-    let original = store.held("linear", &id);
-    let approved = request(&store.snapshot(&id, BAR), "ada", None);
-    store.record(&approved, BAR);
-    let first = linear.document_comments(native).remove(0);
-    assert_eq!(first["quotedText"], "onetaskgraph metadata");
-    store.rewrite("linear", &id, &[("myapp.size\":1", "myapp.size\":2")]);
-    store.holds(
-        &id,
-        "void",
-        json!("content-moved"),
-        "caller metadata still participates in the digest",
-    );
-    store.record(&request(&store.snapshot(&id, BAR), "ada", None), BAR);
-    assert_eq!(
-        linear.document_comments(native)[0]["quotedText"],
-        first["quotedText"]
-    );
-    for text in [
-        original.replace("onetaskgraph metadata", "Renamed metadata"),
-        "The design, as drafted.\n".to_owned(),
-    ] {
-        store.hold("linear", &id, &text);
-        let checked = store.check(&id, KIND, Some(BAR));
-        assert_eq!(checked["state"], "void", "discovery does not use the quote");
-        assert_eq!(checked["reason"], "content-moved");
-        let current = request(&store.snapshot(&id, BAR), "ada", None);
-        store.record(&current, BAR);
-        store.holds(
-            &id,
-            "valid",
-            Value::Null,
-            "reapproval uses the current digest",
-        );
-        let edited = linear.document_comments(native).remove(0);
-        assert_eq!(edited["id"], first["id"]);
-        assert_eq!(edited["quotedText"], first["quotedText"]);
-        assert_eq!(store.held("linear", &id), text);
-    }
-    let current = request(&store.snapshot(&id, BAR), "ada", None);
-    store.undo(&current);
-    let watched = store.watch_for_a_write("linear");
-    let (_, message) = store.refused(&record(BAR), Some(&current.to_string()));
-    assert!(message.contains("metadata section"), "{message}");
-    assert!(!watched.load(std::sync::atomic::Ordering::SeqCst));
-    assert!(linear.document_comments(native).is_empty());
-
-    let legacy = linear.add_document_comment_by(
-        native,
-        first["body"].as_str().unwrap(),
-        crate::fixtures::LINEAR_VIEWER,
-    );
-    assert_ne!(store.check(&id, KIND, Some(BAR))["state"], "absent");
-    store.record(&current, BAR);
-    store.holds(
-        &id,
-        "valid",
-        Value::Null,
-        "an unquoted legacy comment is edited",
-    );
-    let edited = linear.document_comments(native).remove(0);
-    assert_eq!(edited["id"], legacy);
-    assert!(edited["quotedText"].is_null());
-    store.undo(&current);
-    assert!(linear.document_comments(native).is_empty());
-}
 const BAR: &str = "bar-1";
 /// Another kind recorded beside the approval, which no approval verb may touch.
 const OTHER_KIND: &str = "plan-review";
@@ -108,7 +37,7 @@ const OTHER_KIND: &str = "plan-review";
 const STORES: [&str; 1] = ["notes"];
 
 /// The hosted stores, whose backends take no precondition on a write: an approval is one
-/// comment on the document.
+/// comment on the board's issue or on the Linear document's project.
 const HOSTS: [&str; 2] = ["board", "linear"];
 
 /// A write-policy check that passes every write and, while the file its first argument names
@@ -848,7 +777,8 @@ fn labelled(bar: &str) -> Vec<&str> {
 
 impl Store {
     /// Every comment on the hosted document `id` names in `store`, oldest first, as
-    /// `(comment id, body)`.
+    /// `(comment id, body)` — in Linear, those on the document and then those on its project,
+    /// whichever document each is for.
     fn comments(&self, store: &str, id: &str) -> Vec<(String, String)> {
         let native = id.split_once(':').expect("a qualified id").1;
         let held = match store {
@@ -857,11 +787,13 @@ impl Store {
                 .as_ref()
                 .expect("a hosted store")
                 .comments_on(native),
-            _ => self
-                .linear
-                .as_ref()
-                .expect("a hosted store")
-                .document_comments(native),
+            _ => {
+                let linear = self.linear.as_ref().expect("a hosted store");
+                let project = linear.document_project(native).expect("a filed document");
+                let mut held = linear.document_comments(native);
+                held.extend(linear.project_comments(&project));
+                held
+            }
         };
         held.iter()
             .map(|comment| {
@@ -882,7 +814,7 @@ impl Store {
             .collect()
     }
 
-    /// Put a comment saying `body` on `id` in `store`, written by `author` — or, for `None`, by
+    /// Put a comment saying `body` on `id` in `store` — in Linear, on its project — written by `author` — or, for `None`, by
     /// the account the source's own credential signs in as — answering its id.
     fn comment_as(&self, store: &str, id: &str, body: &str, author: Option<&str>) -> String {
         let native = id.split_once(':').expect("a qualified id").1;
@@ -892,15 +824,12 @@ impl Store {
                 body,
                 author.unwrap_or(crate::fixtures::GITHUB_COMMENTER),
             ),
-            _ => self
-                .linear
-                .as_ref()
-                .expect("a hosted store")
-                .add_document_comment_by(
-                    native,
-                    body,
-                    author.unwrap_or(crate::fixtures::LINEAR_VIEWER),
-                ),
+            _ => {
+                let linear = self.linear.as_ref().expect("a hosted store");
+                let project = linear.document_project(native).expect("a filed document");
+                let author = author.unwrap_or(crate::fixtures::LINEAR_VIEWER);
+                linear.add_project_comment_by(&project, body, author)
+            }
         }
     }
 
@@ -909,6 +838,22 @@ impl Store {
         let shown = self.shown(id);
         json!({"title": shown["title"], "content": shown["content"], "metadata": shown["metadata"]})
     }
+}
+
+/// What an approval comment of the document titled `Design` says as the engine wrote it: the
+/// whole of a board's, and a Linear one's below the line naming and linking the document.
+fn rendered<'a>(store: &str, body: &'a str) -> &'a str {
+    if store == "board" {
+        return body;
+    }
+    let (line, rest) = body.split_once("\n\n").expect("a line above the approval");
+    assert!(
+        line.starts_with(
+            "onetaskgraph comment on the document [Design](https://linear.app/fixture/document/"
+        ) && line.ends_with("):"),
+        "{line}"
+    );
+    rest
 }
 
 /// The lines of an approval comment that are not blank and sit outside its collapsed block —
@@ -956,7 +901,7 @@ fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_
             panic!("{name}: one approval comment after the first record: {held:?}");
         };
         assert_eq!(store.comments(name, &id).len(), 2, "{name}");
-        let shown = visible(body);
+        let shown = visible(rendered(name, body));
         assert_eq!(shown.len(), 1, "{name}: one visible line: {body}");
         assert!(line.is_match(shown[0]), "{name}: {}", shown[0]);
         assert!(!body.contains('@'), "{name}: nobody is mentioned: {body}");
@@ -985,7 +930,7 @@ fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_
         } else {
             "linear"
         };
-        assert_eq!(*body, read.body(kind), "{name}");
+        assert_eq!(rendered(name, body), read.body(kind), "{name}");
         assert_eq!(
             store.authored(&id),
             authored,
@@ -1030,7 +975,7 @@ fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_
             "{name}: re-approval edits the comment in place"
         );
         assert!(
-            visible(body)[0].starts_with("✅ Design approved by grace · "),
+            visible(rendered(name, body))[0].starts_with("✅ Design approved by grace · "),
             "{name}"
         );
         assert!(
@@ -1346,7 +1291,8 @@ fn a_hosted_approval_comment_a_policy_rewrites_is_written_and_confirmed_as_rewri
         };
         assert!(!body.contains(PRIVATE_TERM), "{name}: {body}");
         assert!(
-            visible(body)[0].starts_with(&format!("✅ {REPLACED_BY} design approved by ada")),
+            visible(rendered(name, body))[0]
+                .starts_with(&format!("✅ {REPLACED_BY} design approved by ada")),
             "{name}: {body}"
         );
         let read = ApprovalComment::read(body).expect("the comment carries its record");
@@ -1549,7 +1495,8 @@ fn an_undo_that_leaves_an_approval_comment_behind_says_so_and_is_finished_by_rep
                 .as_ref()
                 .expect("a hosted store")
                 .after_request(deletes_a_comment, 0, move |linear| {
-                    linear.add_document_comment_by(&native, &body, crate::fixtures::LINEAR_VIEWER);
+                    let project = linear.document_project(&native).expect("a filed document");
+                    linear.add_project_comment_by(&project, &body, crate::fixtures::LINEAR_VIEWER);
                 }),
         }
         let (kind, message) = store.refused(&UNDO, Some(&approved.to_string()));
@@ -1562,10 +1509,12 @@ fn an_undo_that_leaves_an_approval_comment_behind_says_so_and_is_finished_by_rep
     }
 }
 
-/// Whether a request sent to a hosted store is a read of a document's comments.
+/// Whether a request sent to a hosted store is the read that lists an approval comment: a
+/// board issue's comments, or a Linear project's.
 fn lists_comments(sent: &str, _: &Value) -> bool {
     !sent.contains("mutation")
-        && (sent.contains("comments(first:$first") || sent.contains("documentContentId comments("))
+        && (sent.contains("comments(first:$first") || sent.contains("comments(filter:"))
+        && !sent.contains("documentContentId")
 }
 
 impl Store {
@@ -1684,7 +1633,7 @@ fn a_hosted_approval_comment_says_its_label_and_name_literally() {
             panic!("{name}: one approval comment: {held:?}");
         };
         // Neither a link, emphasis nor a mention: every such character is escaped.
-        let shown = visible(body);
+        let shown = visible(rendered(name, body));
         assert!(
             shown[0].starts_with(
                 "✅ \\[Design\\]\\(https://example.com\\) \\*now\\* approved by \\@grace\\_b · "
@@ -2361,6 +2310,7 @@ fn an_approval_survives_a_reformat_of_its_document_and_not_a_changed_word_on_eve
         } else {
             "linear"
         });
+        let earlier = written.replace(rendered(name, &written), &earlier);
         assert!(!earlier.contains("digest_version"), "{earlier}");
         match store.editor(name) {
             Editor::Board(board) => board.edit_comment(&comment, &earlier),
@@ -2377,4 +2327,309 @@ fn an_approval_survives_a_reformat_of_its_document_and_not_a_changed_word_on_eve
             "version 1 is over the bytes, so a reformat moves it",
         );
     }
+}
+
+/// One GraphQL document posted to the loopback Linear as any client of it would, answering the
+/// HTTP status line and the JSON body.
+fn posted(store: &Store, query: &str, variables: &Value) -> (String, Value) {
+    use std::io::{Read as _, Write as _};
+    let configured: Value = serde_json::from_str(
+        &std::fs::read_to_string(store.sandbox.project().join("onetaskgraph.yaml"))
+            .expect("the configuration"),
+    )
+    .expect("the configuration is JSON");
+    let address = configured["sources"]["linear"]["config"]["endpoint"]
+        .as_str()
+        .and_then(|endpoint| endpoint.strip_prefix("http://"))
+        .and_then(|rest| rest.strip_suffix("/graphql"))
+        .expect("a loopback endpoint")
+        .to_owned();
+    let body = json!({"query": query, "variables": variables}).to_string();
+    let mut stream = std::net::TcpStream::connect(&address).expect("the workspace listens");
+    write!(
+        stream,
+        "POST /graphql HTTP/1.1\r\nHost: {address}\r\nAuthorization: fixture-key\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .expect("the request is sent");
+    let mut response = String::new();
+    stream.read_to_string(&mut response).expect("an answer");
+    let (head, body) = response.split_once("\r\n\r\n").expect("a response");
+    (
+        head.lines().next().expect("a status line").to_owned(),
+        serde_json::from_str(body).expect("a JSON answer"),
+    )
+}
+
+#[test]
+fn the_loopback_linear_refuses_document_threads_and_hides_project_comments_as_linear_does() {
+    use crate::fixtures::{
+        LINEAR_DOCUMENT_THREAD_PRESENTABLE, LINEAR_PROJECT_OVERVIEW_COMMENTS, LINEAR_VIEWER,
+    };
+    use onetaskgraph_linear::graphql;
+    let store = Store::hosted();
+    store.seed();
+    let id = store.design_in("linear");
+    let native = id.split_once(':').expect("a qualified id").1;
+    let linear = store.linear.as_ref().expect("a hosted store");
+    let project = linear.document_project(native).expect("a filed document");
+    let (_, read) = posted(
+        &store,
+        graphql::DOCUMENT_COMMENTS,
+        &json!({"id": native, "first": 1, "after": null}),
+    );
+    let content = &read["data"]["document"]["documentContentId"];
+    assert!(content.is_string(), "{read}");
+
+    for quoted in [
+        None,
+        Some("onetaskgraph metadata"),
+        Some("The design, as drafted."),
+    ] {
+        let mut input = json!({"documentContentId": content, "body": "Approved."});
+        if let Some(quoted) = quoted {
+            input["quotedText"] = json!(quoted);
+        }
+        let (status, answer) = posted(
+            &store,
+            graphql::DOCUMENT_COMMENT_CREATE,
+            &json!({"input": input}),
+        );
+        assert_eq!(status, "HTTP/1.1 200 OK", "{quoted:?}");
+        let error = &answer["errors"][0];
+        assert_eq!(
+            error["message"], "comment thread on document content without a highlight",
+            "{quoted:?}"
+        );
+        assert_eq!(error["extensions"]["code"], "INPUT_ERROR", "{quoted:?}");
+        assert_eq!(
+            error["extensions"]["userPresentableMessage"], LINEAR_DOCUMENT_THREAD_PRESENTABLE,
+            "{quoted:?}"
+        );
+    }
+    assert!(linear.document_comments(native).is_empty());
+
+    let comment = linear.add_project_comment_by(&project, "On the project.", LINEAR_VIEWER);
+    let (_, listed) = posted(
+        &store,
+        graphql::PROJECT_COMMENTS,
+        &json!({"projectId": project, "first": 50, "after": null}),
+    );
+    assert_eq!(listed["data"]["comments"]["nodes"][0]["id"], comment);
+    let (_, overview) = posted(
+        &store,
+        LINEAR_PROJECT_OVERVIEW_COMMENTS,
+        &json!({"id": project}),
+    );
+    assert_eq!(overview["data"]["project"]["id"], project);
+    assert_eq!(overview["data"]["project"]["comments"]["nodes"], json!([]));
+    assert_eq!(overview.get("errors"), None);
+}
+
+#[test]
+fn two_linear_documents_of_one_project_each_keep_their_own_approval_comment() {
+    let store = Store::hosted();
+    store.seed();
+    let body = store.sandbox.subdirectory("inputs").join("design.md");
+    store.exits(
+        &[
+            "document",
+            "create",
+            "notes",
+            "--project",
+            "plan-1",
+            "--id",
+            "runbook",
+            "--title",
+            "Runbook [v2]",
+            "--body-file",
+            body.to_str().expect("a UTF-8 path"),
+            "--no-interactive",
+        ],
+        None,
+        0,
+    );
+    let design = store.design_in("linear");
+    let copied = store.json(&["document", "copy", "notes:runbook", "--to", "linear"]);
+    let runbook = copied["items"][0]["destination"]
+        .as_str()
+        .expect("the runbook landed")
+        .to_owned();
+    let native = |id: &str| id.split_once(':').expect("a qualified id").1.to_owned();
+    let linear = store.linear.as_ref().expect("a hosted store");
+    let project = linear
+        .document_project(&native(&design))
+        .expect("a filed document");
+    assert_eq!(
+        linear.document_project(&native(&runbook)),
+        Some(project.clone())
+    );
+    // The account's own user, writing about the project by hand.
+    let person = store.comment_as("linear", &design, "Both of these are nearly there.", None);
+    let person = (person, "Both of these are nearly there.".to_owned());
+
+    let approved = |id: &str| request(&store.snapshot(id, BAR), ACTOR, None);
+    let (of_design, of_runbook) = (approved(&design), approved(&runbook));
+    store.record(&of_design, BAR);
+    assert_eq!(store.check(&runbook, KIND, None)["state"], "absent");
+    store.record(&of_runbook, BAR);
+    let all = store.comments("linear", &design);
+    assert_eq!(all.len(), 3, "{all:?}");
+    assert_eq!(all[0], person);
+    // Each says which document it is for, and links it.
+    for (comment, title, id) in [
+        (&all[1].1, "Design", &design),
+        (&all[2].1, "Runbook \\[v2\\]", &runbook),
+    ] {
+        let url = store.shown(id)["url"].clone();
+        assert!(
+            comment.starts_with(&format!(
+                "onetaskgraph comment on the document [{title}]({}):\n\n✅ ",
+                url.as_str().expect("a web address")
+            )),
+            "{comment}"
+        );
+    }
+
+    // Renamed, the document keeps its approval comment — its title is part of what was
+    // approved, so the approval is void — and approving it again edits that comment.
+    linear.retitle("documents", &native(&design), "Design, renamed");
+    let moved = store.holds(
+        &design,
+        "void",
+        json!("content-moved"),
+        "the title is approved content",
+    );
+    assert_eq!(moved["by"], ACTOR);
+    let of_design = approved(&design);
+    store.record(&of_design, BAR);
+    store.holds(
+        &design,
+        "valid",
+        Value::Null,
+        "approved under its new title",
+    );
+    let renamed = store.comments("linear", &design);
+    assert_eq!(renamed.len(), 3, "{renamed:?}");
+    assert_eq!(
+        (&renamed[0], &renamed[1].0, &renamed[2]),
+        (&person, &all[1].0, &all[2])
+    );
+    assert!(
+        renamed[1]
+            .1
+            .starts_with("onetaskgraph comment on the document [Design, renamed](")
+            && renamed[1].1.contains("/design,-renamed-"),
+        "{}",
+        renamed[1].1
+    );
+
+    // Each undo removes its own document's comment and nothing else.
+    store.undo(&of_design);
+    assert_eq!(store.check(&design, KIND, None)["state"], "absent");
+    store.holds(
+        &runbook,
+        "valid",
+        Value::Null,
+        "the other document's stands",
+    );
+    assert_eq!(
+        store.comments("linear", &design),
+        [person.clone(), all[2].clone()]
+    );
+    store.undo(&of_runbook);
+    assert_eq!(store.comments("linear", &design), [person]);
+}
+
+#[test]
+fn a_linear_document_s_approval_stays_on_the_project_it_was_approved_in() {
+    let store = Store::hosted();
+    store.seed();
+    let id = store.design_in("linear");
+    let native = id.split_once(':').expect("a qualified id").1;
+    let linear = store.linear.as_ref().expect("a hosted store");
+    let first = linear.document_project(native).expect("a filed document");
+    store.exits(
+        &[
+            "project",
+            "create",
+            "notes",
+            "--id",
+            "plan-2",
+            "--title",
+            "Another plan",
+            "--no-interactive",
+        ],
+        None,
+        0,
+    );
+    let copied = store.json(&["project", "copy", "notes:plan-2", "--to", "linear"]);
+    let second = copied["items"][0]["destination"]
+        .as_str()
+        .expect("the project landed");
+    let second = second.split_once(':').expect("a qualified id").1.to_owned();
+
+    let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+    store.record(&approved, BAR);
+    linear.refile_document(native, Some(&second));
+    assert_eq!(store.check(&id, KIND, None)["state"], "absent");
+    store.record(&approved, BAR);
+    store.holds(&id, "valid", Value::Null, "recorded again where it is now");
+    assert_eq!(linear.project_comments(&first).len(), 1);
+    assert_eq!(linear.project_comments(&second).len(), 1);
+
+    // Filed in none, it has nowhere to keep one: refused, saying why, and nothing is written.
+    store.undo(&approved);
+    linear.refile_document(native, None);
+    let wrote = store.watch_for_a_write("linear");
+    let (_, message) = store.refused(&record(BAR), Some(&approved.to_string()));
+    assert!(
+        message.contains("accepts no new comment thread on a document")
+            && message.contains("file the document in a Linear project"),
+        "{message}"
+    );
+    assert!(!wrote.load(std::sync::atomic::Ordering::SeqCst));
+    assert_eq!(store.check(&id, KIND, None)["state"], "absent");
+    assert!(linear.document_comments(native).is_empty());
+    assert!(linear.project_comments(&second).is_empty());
+}
+
+#[test]
+fn an_approval_an_earlier_release_left_on_a_linear_document_is_edited_and_removed_there() {
+    let store = Store::hosted();
+    store.seed();
+    let id = store.design_in("linear");
+    let native = id.split_once(':').expect("a qualified id").1;
+    let linear = store.linear.as_ref().expect("a hosted store");
+    let project = linear.document_project(native).expect("a filed document");
+    let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+    store.record(&approved, BAR);
+    let written = store.approval_comments("linear", &id).remove(0).1;
+    let body = rendered("linear", &written).to_owned();
+    store.undo(&approved);
+    let legacy = linear.add_document_comment_by(native, &body, crate::fixtures::LINEAR_VIEWER);
+    let authored = store.authored(&id);
+    store.holds(&id, "valid", Value::Null, "an earlier release's approval");
+
+    // Nothing of it depends on the project, so it is kept however the document is filed.
+    for filed in [Some(project.as_str()), None] {
+        linear.refile_document(native, filed);
+        let again = request(&store.snapshot(&id, BAR), ACTOR, Some("grace"));
+        store.record(&again, BAR);
+        let held = linear.document_comments(native);
+        assert_eq!(held.len(), 1, "{held:?}");
+        assert_eq!(held[0]["id"], legacy);
+        let now = held[0]["body"].as_str().expect("a body");
+        assert!(
+            now.starts_with("✅ ") && now.contains("on behalf of `grace`"),
+            "{now}"
+        );
+        assert!(linear.project_comments(&project).is_empty());
+        store.holds(&id, "valid", Value::Null, "edited in place");
+    }
+    store.undo(&approved);
+    assert!(linear.document_comments(native).is_empty());
+    assert_eq!(store.check(&id, KIND, None)["state"], "absent");
+    assert_eq!(store.authored(&id), authored);
 }
