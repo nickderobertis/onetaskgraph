@@ -391,33 +391,33 @@ impl LinearSource {
     }
 
     /// Where the comments of the document `data` answers for `id` go, and its content record.
-    /// `None` when this source holds no such document.
+    /// `None` when this source holds no such document, one in Linear's trash included.
     fn commented_document(
         &self,
         data: &Value,
         id: &NativeId,
     ) -> Result<Option<(Option<Placement>, String)>, SourceError> {
-        let Some(node) = data.get("document").filter(|value| !value.is_null()) else {
-            return Ok(None);
-        };
-        let answered = backend_id(node, "id")?;
-        if answered != id.0 {
-            return Err(SourceError::Malformed {
-                message: format!(
-                    "Linear answered the comments of document {} with document {answered}",
-                    id.0
-                ),
-            });
-        }
-        let project = filed_under(node)?;
-        if !self.in_scope(project.as_ref()) {
-            return Ok(None);
-        }
-        let url = optional_str(node, "url")?.unwrap_or_default();
-        Ok(Some((
-            Placement::of(id, project, str_at(node, "title")?, url)?,
-            backend_id(node, "documentContentId")?.to_owned(),
-        )))
+        let held = optional(data, "document", |node| {
+            let answered = backend_id(node, "id")?;
+            if answered != id.0 {
+                return Err(SourceError::Malformed {
+                    message: format!(
+                        "Linear answered the comments of document {} with document {answered}",
+                        id.0
+                    ),
+                });
+            }
+            let project = filed_under(node)?;
+            if !self.in_scope(project.as_ref()) {
+                return Ok(None);
+            }
+            let url = optional_str(node, "url")?.unwrap_or_default();
+            Ok(Some((
+                Placement::of(id, project, str_at(node, "title")?, url)?,
+                backend_id(node, "documentContentId")?.to_owned(),
+            )))
+        })?;
+        Ok(held.flatten())
     }
 
     /// Every comment on `placement`'s project that is its document's, its line taken off.

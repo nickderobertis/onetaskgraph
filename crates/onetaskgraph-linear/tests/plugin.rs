@@ -8720,6 +8720,39 @@ async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_
         }
     }
 
+    // Linear still answers a read by id for a document in its trash, saying so in `archivedAt`:
+    // it has no comments to list, and one on its project is neither edited nor removed for it.
+    let trashed = |mut read: serde_json::Value| {
+        read["document"]["archivedAt"] = serde_json::json!("2026-12-01T12:00:00Z");
+        read
+    };
+    let (endpoint, wire) = response_server(vec![
+        viewer(),
+        trashed(document_comments_page("d1", vec![], last_page())),
+        trashed(placed(commented("c1", "u-self", &mine), None, Some("p1"))),
+        trashed(placed(commented("c1", "u-self", &mine), None, Some("p1"))),
+    ]);
+    let held = source(&endpoint);
+    let (document, comment) = (NativeId::from("d1"), NativeId::from("c1"));
+    let page = PageRequest {
+        cursor: None,
+        limit: 10,
+    };
+    assert_eq!(
+        held.document_comments(&document, &page).await.unwrap(),
+        None
+    );
+    let edited = held.edit_document_comment(&document, &comment, &body).await;
+    assert_eq!(edited.unwrap(), None);
+    let deleted = held.delete_document_comment(&document, &comment).await;
+    assert_eq!(deleted.unwrap(), None);
+    drop(held);
+    assert!(
+        wire.iter()
+            .all(|request| !sent_document(&request).contains("mutation")),
+        "nothing is written for a trashed document"
+    );
+
     // A lookup answered about another comment does not place the one asked about: it is
     // malformed, and nothing is written.
     let (endpoint, wire) = response_server(vec![
