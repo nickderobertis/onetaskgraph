@@ -80,6 +80,9 @@ fn serve(upstream: &str, key: &str, journal: Journal, namespace: Option<Arc<Name
                     let body = runtime.block_on(response.bytes()).unwrap();
                     if let Ok(value) = serde_json::from_slice::<Value>(&body) {
                         journal.observe(&request, &value);
+                        if upstream.starts_with("https://") {
+                            evidence::observed(&request, status, &value);
+                        }
                         if let Some(namespace) = &namespace {
                             namespace.learn(&value);
                         }
@@ -98,4 +101,131 @@ fn serve(upstream: &str, key: &str, journal: Journal, namespace: Option<Arc<Name
         }
     });
     endpoint
+}
+
+/// Temporary: what Linear answered about this run's throwaway documents and comment, for one run.
+pub mod evidence {
+    use serde_json::{Value, json};
+    use std::io::Write;
+    use std::sync::Mutex;
+
+    static DOCUMENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    static COMMENTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn say(line: &str) {
+        // Written straight to the stream, which the test harness does not capture.
+        let _ = writeln!(std::io::stderr(), "LINEAR-EVIDENCE {line}");
+    }
+
+    /// `text` with every address in it left out.
+    fn unaddressed(text: &str) -> String {
+        let mut out = String::new();
+        let mut rest = text;
+        while let Some(at) = rest.find("https://") {
+            out.push_str(&rest[..at]);
+            out.push_str("<address>");
+            let end = rest[at..]
+                .find([')', '>', ' ', '"', '\n', '\\'])
+                .map_or(rest.len(), |end| at + end);
+            rest = &rest[end..];
+        }
+        out + rest
+    }
+
+    /// The named members alone, so no name, address or record of anybody else's is printed.
+    fn kept(value: &Value) -> Value {
+        const KEEP: [&str; 19] = [
+            "data",
+            "errors",
+            "message",
+            "extensions",
+            "code",
+            "type",
+            "userPresentableMessage",
+            "document",
+            "comment",
+            "comments",
+            "nodes",
+            "commentCreate",
+            "commentUpdate",
+            "commentDelete",
+            "success",
+            "id",
+            "projectId",
+            "body",
+            "documentContentId",
+        ];
+        match value {
+            Value::Object(members) => members
+                .iter()
+                .filter(|(name, _)| KEEP.contains(&name.as_str()))
+                .map(|(name, value)| (name.clone(), kept(value)))
+                .collect(),
+            Value::Array(items) => items.iter().map(kept).collect(),
+            Value::String(text) => json!(unaddressed(text)),
+            other => other.clone(),
+        }
+    }
+
+    pub fn observed(request: &Value, status: u16, answer: &Value) {
+        let query = request["query"].as_str().unwrap_or_default();
+        if let Some(id) = answer["data"]["documentCreate"]["document"]["id"].as_str() {
+            DOCUMENTS.lock().unwrap().push(id.to_owned());
+        }
+        let variables = &request["variables"];
+        if !variables["input"]["issueId"].is_null() {
+            return;
+        }
+        if let Some(id) = answer["data"]["commentCreate"]["comment"]["id"].as_str() {
+            COMMENTS.lock().unwrap().push(id.to_owned());
+        }
+        let ours = [
+            "commentCreate(",
+            "commentUpdate(",
+            "commentDelete(",
+            "comments(filter:",
+        ]
+        .iter()
+        .any(|root| query.contains(root))
+            || query.contains("comment(id:") && !query.contains("issue{id}");
+        if ours {
+            say(&format!("ASKED {}", unaddressed(query)));
+            say(&format!("ANSWERED {status} {}", kept(answer)));
+        }
+    }
+
+    /// Asks Linear for every document and comment this run created, once its cleanup is over.
+    #[allow(
+        dead_code,
+        reason = "temporary: the asset lane compiles this module too and does not ask"
+    )]
+    pub async fn after_cleanup(endpoint: &str, key: &str) {
+        let documents = DOCUMENTS.lock().unwrap().clone();
+        let comments = COMMENTS.lock().unwrap().clone();
+        say(&format!(
+            "CREATED {} documents {documents:?} and {} document comments {comments:?}",
+            documents.len(),
+            comments.len()
+        ));
+        for (query, ids) in [
+            ("query($id:String!){ document(id:$id){ id } }", documents),
+            ("query($id:String!){ comment(id:$id){ id } }", comments),
+        ] {
+            for id in ids {
+                let answer = reqwest::Client::new()
+                    .post(endpoint)
+                    .header("Authorization", key)
+                    .json(&json!({"query": query, "variables": {"id": id}}))
+                    .send()
+                    .await
+                    .expect("an answer after cleanup");
+                let status = answer.status().as_u16();
+                let body: Value = answer.json().await.expect("a JSON answer after cleanup");
+                say(&format!(
+                    "AFTER-CLEANUP {id} {query} -> {status} {}",
+                    kept(&body)
+                ));
+            }
+        }
+    }
 }

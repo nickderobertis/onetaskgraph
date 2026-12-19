@@ -53,6 +53,7 @@
           "bash scripts/live-crate-test.sh onetaskgraph-linear live real_linear_applies_every_declared_capability_and_leaves_no_residue",
           "bash scripts/check-live-decline.sh onetaskgraph-linear"
         ],
+        "env": { "ONETASKGRAPH_LINEAR_DOCUMENT_MODE": "fresh" },
         "parallel": false
       },
       "parallelism": false,
