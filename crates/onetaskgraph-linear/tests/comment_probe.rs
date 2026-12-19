@@ -10,7 +10,11 @@
 //! `fixtures/approval-comment.md` and `approval-comment-edited.md` are what
 //! `ApprovalComment::body("linear")` of `onetaskgraph-core` rendered for two synthetic
 //! records; no plugin crate may depend on the engine, so they are held as its output.
-use std::{env, io::Write, time::Duration};
+use std::{
+    env,
+    io::Write,
+    time::{Duration, Instant},
+};
 
 use onetaskgraph_linear::{LIVE_ARTIFACT_TITLE_PREFIX, graphql};
 use onetaskgraph_live::artifact::{Run, Stamp, now_micros};
@@ -63,7 +67,8 @@ const PROJECT_CREATE: &str =
 const DOCUMENT_CREATE: &str =
     "mutation($input:DocumentCreateInput!){ documentCreate(input:$input){success} }";
 const DOCUMENT: &str = "query($id:String!){ document(id:$id){ documentContentId content archivedAt trashed comments{nodes{id quotedText}} } }";
-const PROJECT: &str = "query($id:String!){ project(id:$id){ archivedAt trashed comments{nodes{id body editedAt projectId documentContentId user{id}}} } }";
+const PROJECT: &str =
+    "query($id:String!){ project(id:$id){ archivedAt trashed comments{nodes{id}} } }";
 const CREATE: &str = "mutation($input:CommentCreateInput!){ commentCreate(input:$input){success comment{id quotedText}} }";
 const UPDATE: &str = "mutation($id:String!,$input:CommentUpdateInput!){ commentUpdate(id:$id,input:$input){success comment{id}} }";
 const COMMENT: &str = "query($id:String){ comment(id:$id){ id } }";
@@ -75,7 +80,33 @@ struct Probe {
     known: Vec<(String, &'static str)>,
     project: String,
     document: String,
+    /// The approval comment, while it may still exist.
+    comment: Option<String>,
 }
+
+/// What a read by one route held for the approval comment, and when.
+const ROUTES: [(&str, &str, &str); 4] = [
+    (
+        "Project.comments",
+        "query($project:String!){ project(id:$project){ comments{nodes{id body editedAt projectId documentContentId user{id}}} } }",
+        "/project/comments/nodes",
+    ),
+    (
+        "Project.comments(includeArchived)",
+        "query($project:String!){ project(id:$project){ comments(includeArchived:true){nodes{id body editedAt projectId documentContentId user{id}}} } }",
+        "/project/comments/nodes",
+    ),
+    (
+        "comments(filter: project)",
+        "query($project:ID!){ comments(filter:{project:{id:{eq:$project}}}){nodes{id body editedAt projectId documentContentId user{id}}} }",
+        "/comments/nodes",
+    ),
+    (
+        "comment(id)",
+        "query($comment:String){ comment(id:$comment){ id body editedAt projectId documentContentId user{id} } }",
+        "/comment",
+    ),
+];
 
 impl Probe {
     /// `text` with every id this run knows, every other UUID and every Linear address replaced.
@@ -184,16 +215,62 @@ impl Probe {
         }
     }
 
-    /// The one comment `id` as the project's own connection answers it.
-    async fn project_comment(&self, id: &str) -> Result<Option<Value>, String> {
-        let data = self.send(PROJECT, json!({"id":self.project})).await?;
-        Ok(data
-            .pointer("/project/comments/nodes")
-            .and_then(Value::as_array)
-            .ok_or("the project answered no comments")?
-            .iter()
-            .find(|comment| comment["id"] == id)
-            .cloned())
+    /// Reads the approval comment by every route until each answers `expected`'s approval
+    /// block (or, with none expected, no longer holds the comment) or a minute has passed.
+    async fn read(&self, case: &str, id: &str, expected: Option<&str>, viewer: &str) {
+        let started = Instant::now();
+        let mut waiting = ROUTES.to_vec();
+        loop {
+            let last = started.elapsed() > Duration::from_secs(60);
+            let mut still = Vec::new();
+            for route in waiting {
+                let (name, query, at) = route;
+                let variables = if name == "comment(id)" {
+                    json!({"comment":id})
+                } else {
+                    json!({"project":self.project})
+                };
+                let answer = self.send(query, variables).await;
+                let held = answer
+                    .as_ref()
+                    .ok()
+                    .and_then(|data| match data.pointer(at) {
+                        Some(Value::Array(nodes)) => nodes.iter().find(|node| node["id"] == id),
+                        Some(Value::Null) | None => None,
+                        one => one,
+                    });
+                let body = held.and_then(|comment| comment["body"].as_str());
+                let met = match expected {
+                    Some(sent) => body.is_some_and(|body| block(body) == block(sent)),
+                    None => held.is_none(),
+                };
+                if !met && !last {
+                    still.push(route);
+                    continue;
+                }
+                let seconds = started.elapsed().as_secs_f32();
+                self.say(
+                    case,
+                    &format!(
+                        "by {name} after {seconds:.1} s: as expected={met} holds the comment={}{}",
+                        held.is_some(),
+                        answer
+                            .as_ref()
+                            .err()
+                            .map(|refusal| format!(" REFUSED {refusal}"))
+                            .unwrap_or_default()
+                    ),
+                );
+                if let (Some(sent), Some(comment)) = (expected, held) {
+                    self.compare(&format!("{case}, by {name}"), sent, comment, viewer);
+                }
+            }
+            if still.is_empty() {
+                return;
+            }
+            waiting = still;
+            tokio::time::sleep(Duration::from_secs(2)).await;
+        }
     }
 
     fn compare(&self, case: &str, sent: &str, read: &Value, viewer: &str) {
@@ -214,7 +291,7 @@ impl Probe {
         self.say(case, &format!("stored body {}", json!(body)));
     }
 
-    async fn project_case(&self, viewer: &str) -> Result<(), String> {
+    async fn project_case(&mut self, viewer: &str) -> Result<(), String> {
         let input = json!({"projectId":self.project,"body":APPROVAL});
         self.say("2 create", &format!("sent commentCreate {input}"));
         let created = match self.send(CREATE, json!({"input":input})).await {
@@ -224,7 +301,7 @@ impl Probe {
                 return Ok(());
             }
         };
-        let comment = &created["commentCreate"];
+        let comment = created["commentCreate"].clone();
         self.say(
             "2 create",
             &format!("ACCEPTED success={}", comment["success"]),
@@ -233,10 +310,10 @@ impl Probe {
             .as_str()
             .ok_or("the created comment has no id")?
             .to_owned();
-        match self.project_comment(&id).await? {
-            Some(read) => self.compare("2 read after create", APPROVAL, &read, viewer),
-            None => self.say("2 read after create", "ABSENT from the project's comments"),
-        }
+        self.comment = Some(id.clone());
+        self.known.push((id.clone(), "<commentId>"));
+        self.read("2 read after create", &id, Some(APPROVAL), viewer)
+            .await;
 
         let input = json!({"body":APPROVAL_EDITED});
         self.say("2 edit", &format!("sent commentUpdate {input}"));
@@ -251,13 +328,8 @@ impl Probe {
                 ),
             ),
         }
-        match self.project_comment(&id).await? {
-            Some(read) => {
-                self.say("2 read after edit", "found under the created id");
-                self.compare("2 read after edit", APPROVAL_EDITED, &read, viewer);
-            }
-            None => self.say("2 read after edit", "ABSENT under the created id"),
-        }
+        self.read("2 read after edit", &id, Some(APPROVAL_EDITED), viewer)
+            .await;
 
         self.say("2 delete", "sent commentDelete of that id");
         match self.send(graphql::COMMENT_DELETE, json!({"id":id})).await {
@@ -267,18 +339,7 @@ impl Probe {
                 &format!("ACCEPTED success={}", data["commentDelete"]["success"]),
             ),
         }
-        let left = self.project_comment(&id).await?;
-        self.say(
-            "2 read after delete",
-            &format!("listed on the project={}", left.is_some()),
-        );
-        match self.send(COMMENT, json!({"id":id})).await {
-            Err(refusal) => self.say("2 read after delete", &format!("by id REFUSED {refusal}")),
-            Ok(data) => self.say(
-                "2 read after delete",
-                &format!("by id null={}", data["comment"].is_null()),
-            ),
-        }
+        self.read("2 read after delete", &id, None, viewer).await;
         Ok(())
     }
 
@@ -325,7 +386,14 @@ impl Probe {
     /// Removes every comment, the document and the project, then reads all three back.
     async fn remove(&self) -> Result<(), String> {
         let mut problems = Vec::new();
-        let mut comments = Vec::new();
+        // The approval comment by its id too, should the project's listing not hold it.
+        let mut comments: Vec<String> = match &self.comment {
+            Some(id) => match self.send(COMMENT, json!({"id":id})).await {
+                Ok(_) => vec![id.clone()],
+                Err(_) => Vec::new(),
+            },
+            None => Vec::new(),
+        };
         for (query, id, at) in [
             (DOCUMENT, &self.document, "/document/comments/nodes"),
             (PROJECT, &self.project, "/project/comments/nodes"),
@@ -341,6 +409,8 @@ impl Probe {
                 Err(problem) => problems.push(problem),
             }
         }
+        comments.sort();
+        comments.dedup();
         for id in &comments {
             if let Err(problem) = self
                 .confirmed(
@@ -376,15 +446,16 @@ impl Probe {
                 comments.len()
             ),
         );
+        // The approval comment is read again here even when its own case already deleted it.
+        comments.extend(self.comment.clone());
+        comments.sort();
+        comments.dedup();
         for id in &comments {
             let gone = match self.send(COMMENT, json!({"id":id})).await {
                 Ok(data) => data["comment"].is_null(),
                 Err(refusal) => refusal.contains("Entity not found"),
             };
-            self.say(
-                "read after removal",
-                &format!("leftover comment gone={gone}"),
-            );
+            self.say("read after removal", &format!("comment by id: gone={gone}"));
             if !gone {
                 problems.push("a comment is still there".into());
             }
@@ -481,6 +552,7 @@ async fn linear_answers_each_approval_comment_placement() {
         ],
         project,
         document,
+        comment: None,
     };
     let found = match probe.send(TEAM, json!({"key":team})).await {
         Ok(found) => found,
