@@ -1858,7 +1858,6 @@ async fn real_linear_applies_every_declared_capability_and_leaves_no_residue() {
     // the setup after it and the journey all run inside `guard_plugin_invocation`.
     let created = &document_lifecycle::Created::default();
     let lane_endpoint = endpoint.clone();
-    let lane_graphql = linear_graphql.clone();
     let lane_key = key.clone();
     document_lifecycle::lease::holding(lease.as_ref(), &linear_graphql, &lane_key, async {
         // Exclusivity is Linear's refusal of a second create under a held id: proven
@@ -1949,7 +1948,6 @@ async fn real_linear_applies_every_declared_capability_and_leaves_no_residue() {
                     },
                 )
                 .await;
-                document_lifecycle::observer::evidence::after_cleanup(&lane_graphql, &key).await;
                 journal.finish().unwrap();
                 if let Some(panic) = panicked.into_inner().unwrap() {
                     if let Err(error) = result {
