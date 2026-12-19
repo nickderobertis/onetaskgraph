@@ -2,8 +2,8 @@
 //! how a reader takes the record back out of it.
 //!
 //! A GitHub board and Linear can make no write conditional on what was read, so an approval is
-//! never written into a document's body there (see [`super::approval`]): it is one comment on
-//! the document, per kind, which `record` adds and later edits in place and `undo` deletes. The
+//! never written into a document's body there (see [`super::approval`]): it is one comment per
+//! document and kind, kept where the source keeps its documents' comments, which `record` adds and later edits in place and `undo` deletes. The
 //! body is never written, so an edit made at the moment of approval is never overwritten — the
 //! comment names the content digest it approved, and a check holds that digest to the content
 //! as it then reads.

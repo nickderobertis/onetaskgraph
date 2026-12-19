@@ -1729,8 +1729,9 @@ them do; this is the inventory of what is owed, not a status board.
      started after the first's last read and before its write waits for it and is decided on
      what it left, and an ordinary document write made at that same moment waits for the
      approval's write and lands beside it.
-182. On a GitHub board and in Linear a record leaves exactly one comment on the document, whose
-     one line outside its collapsed block — `<details>` and Linear's `+++` section — names the
+182. On a GitHub board a record leaves exactly one comment on the document, and in Linear, which
+     refuses every new thread on a document, exactly one on the document's project under a line
+     naming and linking the document: the approval's one line outside its collapsed block — `<details>` and Linear's `+++` section — names the
      `--label`, the approver by name and the time; it checks `valid`, `void` `bar-moved` against
      another bar and `content-moved` after an edit; a stale key answers the current key, writing
      nothing; a re-record edits that comment in place, an undo deletes it and checks `absent`,
@@ -1738,7 +1739,11 @@ them do; this is the inventory of what is owed, not a status board.
      every other kind stand through every verb. The same block in another author's comment is
      ignored; two of the source's own make a record and a check refuse `approval-ambiguous`,
      writing nothing, and an undo remove both; one past the first page of more than 100 comments
-     is read, edited and deleted. A source hosted over the stdio plugin protocol is refused
+     is read, edited and deleted. In Linear, two documents approved in one project and a person's
+     comment there are each left alone by the other's verbs; a renamed document keeps its
+     comment; one moved to another project reads `absent` until recorded again; one in no
+     project is refused, writing nothing; and a comment an earlier release left on the document
+     is edited and deleted there. A source hosted over the stdio plugin protocol is refused
      `approval-unconditional`, its file byte for byte.
 183. A caller's request gate is handed one `RequestReport` for every HTTP request a GitHub board
      sends — GraphQL, the quota read, the repository-visibility read and each attachment stage —

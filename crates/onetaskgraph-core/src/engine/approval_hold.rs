@@ -8,7 +8,7 @@
 //!   compares and writes under its own mutex.
 //! - A source that keeps comments on its documents
 //!   ([`TaskSource::keeps_document_comments`](onetaskgraph_plugin_api::TaskSource::keeps_document_comments))
-//!   — a GitHub board and Linear — has the approval recorded as one comment on the document,
+//!   — a GitHub board and Linear — has the approval recorded as one of the document's comments,
 //!   never in its body ([`crate::attestation::approval_comment`]), under this host's lock. The
 //!   body is never written, so nothing a person wrote there can be written over.
 //! - A hosted backend that keeps no document comments would get [`HOSTED`], the one place that

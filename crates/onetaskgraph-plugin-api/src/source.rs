@@ -1968,11 +1968,17 @@ pub trait TaskSource: Send + Sync {
         Err(commentless(self.kind()))
     }
 
-    /// Whether this source keeps comments on its documents, and so owes a real implementation
+    /// Whether this source keeps comments for its documents, and so owes a real implementation
     /// of [`document_comments`](Self::document_comments),
     /// [`add_document_comment`](Self::add_document_comment),
     /// [`edit_document_comment`](Self::edit_document_comment) and
     /// [`delete_document_comment`](Self::delete_document_comment).
+    ///
+    /// Where a document's comments are kept is the source's decision: on the document itself, or
+    /// on another record of its backend — the project the document is filed in — when its
+    /// backend accepts none there. Such a source marks each comment it writes as the document's,
+    /// takes that mark off every body it answers with, and answers for no other comment it finds
+    /// on that record: a person's, or one written for another document.
     ///
     /// Defaulted to `false`, which is what keeps document comments an addition rather than a
     /// break: a source answering `false` is never asked for one, and a plugin spoken to over
@@ -1982,7 +1988,8 @@ pub trait TaskSource: Send + Sync {
         false
     }
 
-    /// One page of the comments on the document `document`, each marked whether this source's
+    /// One page of the comments this source keeps for the document `document`, wherever it
+    /// keeps them (see [`keeps_document_comments`](Self::keeps_document_comments)), each marked whether this source's
     /// own credential wrote it — or `None` when this source holds no such document. A document
     /// that exists and has no comments is an empty page. The order is the source's own: a
     /// reader walks every page.
@@ -2024,13 +2031,14 @@ pub trait TaskSource: Send + Sync {
         Ok(answers)
     }
 
-    /// Add one comment, saying `body`, to the document `document` as this source's credential,
-    /// answering with it as the source now holds it — or `None` when this source holds no such
-    /// document.
+    /// Add one comment, saying `body`, for the document `document` as this source's credential,
+    /// where this source keeps that document's comments, answering with it as the source now
+    /// holds it — or `None` when this source holds no such document.
     ///
     /// # Errors
     ///
-    /// As [`document_comments`](Self::document_comments).
+    /// As [`document_comments`](Self::document_comments), and [`SourceError::Refused`], nothing
+    /// written, for a document this source has nowhere to keep a comment for.
     async fn add_document_comment(
         &self,
         document: &NativeId,
@@ -2040,7 +2048,7 @@ pub trait TaskSource: Send + Sync {
         Err(commentless(self.kind()))
     }
 
-    /// Replace the body of the comment `comment` on the document `document`, keeping its id,
+    /// Replace the body of the document `document`'s comment `comment`, where it is, keeping its id,
     /// answering with it as the source now holds it — or `None` when this source holds no such
     /// document or that document no such comment.
     ///
@@ -2057,7 +2065,7 @@ pub trait TaskSource: Send + Sync {
         Err(commentless(self.kind()))
     }
 
-    /// Remove the comment `comment` from the document `document`, answering with the id it
+    /// Remove the document `document`'s comment `comment`, where it is, answering with the id it
     /// removed — or `None` when this source holds no such document or that document no such
     /// comment.
     ///
