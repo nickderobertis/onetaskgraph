@@ -1858,6 +1858,7 @@ async fn real_linear_applies_every_declared_capability_and_leaves_no_residue() {
     // the setup after it and the journey all run inside `guard_plugin_invocation`.
     let created = &document_lifecycle::Created::default();
     let lane_endpoint = endpoint.clone();
+    let lane_graphql = linear_graphql.clone();
     let lane_key = key.clone();
     document_lifecycle::lease::holding(lease.as_ref(), &linear_graphql, &lane_key, async {
         // Exclusivity is Linear's refusal of a second create under a held id: proven
@@ -1963,6 +1964,46 @@ async fn real_linear_applies_every_declared_capability_and_leaves_no_residue() {
         .await
     })
     .await;
+    // Temporary: what Linear now answers for what run 50489407883 created and cleaned up.
+    for (root, members, id) in [
+        (
+            "document",
+            "id archivedAt trashed",
+            "c06b6e2e-4951-4934-b656-8888bb30f972",
+        ),
+        (
+            "document",
+            "id archivedAt trashed",
+            "6246acb7-55e9-4877-9402-60894b5e04ef",
+        ),
+        (
+            "document",
+            "id archivedAt trashed",
+            "a99bd2f8-496f-402e-b0a3-685ff5446fb9",
+        ),
+        (
+            "comment",
+            "id archivedAt",
+            "dae03243-7196-44ee-95a8-fe9395a23414",
+        ),
+    ] {
+        let query = format!("query($id:String!){{ {root}(id:$id){{ {members} }} }}");
+        let answer = reqwest::Client::new()
+            .post(&lane_graphql)
+            .header("Authorization", &lane_key)
+            .json(&json!({"query": query, "variables": {"id": id}}))
+            .send()
+            .await
+            .unwrap();
+        let body: Value = answer.json().await.unwrap();
+        let error = &body["errors"][0];
+        let line = format!(
+            "LINEAR-EVIDENCE {root} {id} {query} -> {} {} {}\n",
+            body["data"], error["message"], error["extensions"]["userPresentableMessage"]
+        );
+        // Straight to the stream, which the test harness does not capture, in one write.
+        let _ = std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes());
+    }
     let refused = namespace.refusals();
     assert!(
         refused.is_empty(),
