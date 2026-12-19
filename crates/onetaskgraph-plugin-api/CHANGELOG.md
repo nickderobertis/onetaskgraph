@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.20.4](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.20.3...onetaskgraph-plugin-api-v0.20.4) - 2026-12-19
+
+### Fixed
+
+- *(linear)* keep document approvals where Linear accepts a new comment ([#4244](https://github.com/nickderobertis/onetaskgraph/pull/4244))
+
 ## [0.20.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.20.0...onetaskgraph-plugin-api-v0.20.1) - 2026-12-15
 
 ### Performance
