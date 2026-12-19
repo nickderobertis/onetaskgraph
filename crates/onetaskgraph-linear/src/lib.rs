@@ -1011,14 +1011,14 @@ pub mod graphql {
     /// off and each comment's author by id, so a reader can tell the comments this source's own
     /// key wrote. Linear's `Document.comments` takes `first` and
     /// `after` as every other connection does.
-    pub const DOCUMENT_COMMENTS: &str = "query($id:String!,$first:Int,$after:String){ document(id:$id){ id documentContentId comments(first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} } }";
+    pub const DOCUMENT_COMMENTS: &str = "query($id:String!,$first:Int,$after:String){ document(id:$id){ id title url project{id} documentContentId comments(first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} } }";
     /// One page of the comments on a project, each author by id. The root query rather than
     /// `Project.comments`, which leaves out a comment created on the project; see the note on
     /// `Project` in `tests/fixtures/schema.graphql`.
     pub const PROJECT_COMMENTS: &str = "query($projectId:ID!,$first:Int,$after:String){ comments(filter:{project:{id:{eq:$projectId}}},first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} }";
-    /// Place one comment — which document content record or project it is on, if either — and
-    /// read it.
-    pub const DOCUMENT_COMMENT: &str = "query($id:String){ comment(id:$id){ id body url createdAt updatedAt archivedAt documentContentId projectId user{id displayName} } }";
+    /// Place one comment against one document — which document content record or project it is
+    /// on, if either, beside the document's own — and read it.
+    pub const DOCUMENT_COMMENT: &str = "query($document:String!,$id:String){ document(id:$document){ id title url project{id} documentContentId } comment(id:$id){ id body url createdAt updatedAt archivedAt documentContentId projectId user{id displayName} } }";
     /// Add a document's comment, answering its author by id.
     pub const DOCUMENT_COMMENT_CREATE: &str = "mutation($input:CommentCreateInput!){ commentCreate(input:$input){success comment{id body url createdAt updatedAt user{id displayName}}} }";
     /// Replace a document comment's body, answering its author by id.

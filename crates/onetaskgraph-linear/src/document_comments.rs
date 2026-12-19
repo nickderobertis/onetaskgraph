@@ -23,15 +23,14 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use onetaskgraph_plugin_api::{
-    CommentBody, Cursor, Document, DocumentComment, NativeId, Page, PageRequest, SourceError,
-    WrittenBy,
+    CommentBody, Cursor, DocumentComment, NativeId, Page, PageRequest, SourceError, WrittenBy,
 };
 use serde_json::{Value, json};
 
 use super::{
     COMMENT_FILTER_LAG, LinearAddress, LinearSource, MAX_PAGE_SIZE, MutationRoot, Refusal,
-    backend_id, document_comment, graphql, linear_address, mutation_payload, optional,
-    optional_str, page_next, written_document_comment,
+    backend_id, document_comment, filed_under, graphql, linear_address, mutation_payload, optional,
+    optional_str, page_next, str_at, written_document_comment,
 };
 
 /// What opens a project comment written for a document, up to its link's text.
@@ -45,7 +44,9 @@ const LINEAR_WEB: &str = "https://linear.app/";
 const PROJECT_CURSOR: &str = "onetaskgraph.project:";
 
 /// The project a document is filed in, and how a comment there says it is that document's.
+#[derive(Clone)]
 struct Placement {
+    document: NativeId,
     project: NativeId,
     title: String,
     url: String,
@@ -53,24 +54,29 @@ struct Placement {
 }
 
 impl Placement {
-    /// Where `document`'s comments go, or `None` for a document filed in no project.
-    fn of(document: &Document) -> Result<Option<Self>, SourceError> {
-        let Some(project) = &document.project else {
+    /// Where the comments of the document `id` go, or `None` for one filed in no project.
+    fn of(
+        id: &NativeId,
+        project: Option<NativeId>,
+        title: &str,
+        url: &str,
+    ) -> Result<Option<Self>, SourceError> {
+        let Some(project) = project else {
             return Ok(None);
         };
-        let url = document.url.clone().unwrap_or_default();
-        let Some(LinearAddress::Document(slug)) = linear_address(&url) else {
+        let Some(LinearAddress::Document(slug)) = linear_address(url) else {
             return Err(SourceError::Malformed {
                 message: format!(
                     "Linear answered document {} with {url:?}, which is no document address",
-                    document.id.0
+                    id.0
                 ),
             });
         };
         Ok(Some(Self {
-            project: project.clone(),
-            title: document.title.clone(),
-            url,
+            document: id.clone(),
+            project,
+            title: title.to_owned(),
+            url: url.to_owned(),
             slug,
         }))
     }
@@ -156,10 +162,6 @@ impl LinearSource {
         document: &NativeId,
         page: &PageRequest,
     ) -> Result<Option<Page<DocumentComment>>, SourceError> {
-        let Some(held) = self.held_document(document).await? else {
-            return Ok(None);
-        };
-        let placement = Placement::of(&held)?;
         let project_from = page
             .cursor
             .as_ref()
@@ -170,11 +172,19 @@ impl LinearSource {
                 })
             })
             .transpose()?;
+        // A page of the project's comments still reads the document, which says which project.
+        let on_document = match project_from {
+            Some(_) => &PageRequest {
+                cursor: None,
+                limit: 1,
+            },
+            None => page,
+        };
+        let Some((placement, own)) = self.comments_on_document(document, on_document).await? else {
+            return Ok(None);
+        };
         let mut items = Vec::new();
         if project_from.is_none() {
-            let Some((_, own)) = self.comments_on_document(&held.id, page).await? else {
-                return Ok(None);
-            };
             if own.next.is_some() {
                 return Ok(Some(own));
             }
@@ -205,10 +215,11 @@ impl LinearSource {
         document: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
-        let Some(held) = self.held_document(document).await? else {
+        let Some((held, _)) = self.document_held(document).await? else {
             return Ok(None);
         };
-        let Some(placement) = Placement::of(&held)? else {
+        let url = held.url.as_deref().unwrap_or_default();
+        let Some(placement) = Placement::of(&held.id, held.project, &held.title, url)? else {
             return Err(SourceError::Refused {
                 message: format!(
                     "Linear accepts no new comment thread on a document through its API, so a \
@@ -288,13 +299,6 @@ impl LinearSource {
         Ok(Some(comment.clone()))
     }
 
-    async fn held_document(&self, document: &NativeId) -> Result<Option<Document>, SourceError> {
-        Ok(self
-            .document_held(document)
-            .await?
-            .map(|(document, _)| document))
-    }
-
     /// Where `comment` is, when it is one of `document`'s.
     ///
     /// Asked before an edit or a removal, because `commentUpdate` and `commentDelete` address a
@@ -304,41 +308,40 @@ impl LinearSource {
         document: &NativeId,
         comment: &NativeId,
     ) -> Result<Option<Placed>, SourceError> {
-        let Some(held) = self.held_document(document).await? else {
+        let Some(found) = self.comment_beside(document, comment).await? else {
             return Ok(None);
         };
-        let Some(found) = self.comment_by_id(comment).await? else {
-            return Ok(None);
-        };
-        if let Some(on) = &found.document_content {
-            let first = PageRequest {
-                cursor: None,
-                limit: 1,
-            };
-            let content = self.comments_on_document(&held.id, &first).await?;
-            return Ok(content
-                .filter(|(content, _)| content == on)
-                .map(|_| Placed::OnDocument));
+        if let Some(on) = &found.on_content {
+            return Ok((*on == found.content).then_some(Placed::OnDocument));
         }
-        Ok(Placement::of(&held)?
+        Ok(found
+            .placement
             .filter(|placement| {
-                found.project.as_ref() == Some(&placement.project)
-                    && placement.own(found.comment.clone()).is_some()
+                found.on_project.as_ref() == Some(&placement.project)
+                    && placement.own(found.comment).is_some()
             })
             .map(Placed::OnProject))
     }
 
-    /// The comment `id` names and what it is on, or `None` when Linear holds no such comment.
-    async fn comment_by_id(&self, id: &NativeId) -> Result<Option<FoundComment>, SourceError> {
+    /// The comment `id` names and what it is on, beside where `document`'s comments go, in one
+    /// request. `None` when Linear holds no such comment or no such document.
+    async fn comment_beside(
+        &self,
+        document: &NativeId,
+        id: &NativeId,
+    ) -> Result<Option<FoundComment>, SourceError> {
         let viewer = self.viewer_id().await?;
         let Some(data) = self
             .send_to_read(
                 graphql::DOCUMENT_COMMENT,
-                json!({"id":id.0}),
-                Refusal::comment_missing,
+                json!({"document":document.0,"id":id.0}),
+                |refusal| refusal.document_missing() || refusal.comment_missing(),
             )
             .await?
         else {
+            return Ok(None);
+        };
+        let Some((placement, content)) = self.commented_document(&data, document)? else {
             return Ok(None);
         };
         optional(&data, "comment", |held| {
@@ -352,28 +355,48 @@ impl LinearSource {
                 });
             }
             Ok(FoundComment {
-                document_content: optional_str(held, "documentContentId")?.map(str::to_owned),
-                project: optional_str(held, "projectId")?.map(|id| NativeId(id.to_owned())),
+                placement: placement.clone(),
+                content: content.clone(),
+                on_content: optional_str(held, "documentContentId")?.map(str::to_owned),
+                on_project: optional_str(held, "projectId")?.map(|id| NativeId(id.to_owned())),
                 comment: document_comment(held, &viewer)?,
             })
         })
     }
 
-    /// The content record of the document `id` names and one page of the comments on it, each
-    /// marked whether this source's key wrote it.
+    /// Where the comments of the document `id` go and one page of the comments on the document
+    /// itself, each marked whether this source's key wrote it.
     async fn comments_on_document(
         &self,
         id: &NativeId,
         page: &PageRequest,
-    ) -> Result<Option<(String, Page<DocumentComment>)>, SourceError> {
+    ) -> Result<Option<(Option<Placement>, Page<DocumentComment>)>, SourceError> {
         let viewer = self.viewer_id().await?;
         let after = page.cursor.as_ref().map(|cursor| cursor.0.as_str());
-        let data = self
-            .send(
+        let Some(data) = self
+            .send_to_read(
                 graphql::DOCUMENT_COMMENTS,
                 json!({"id":id.0,"first":page.limit.min(MAX_PAGE_SIZE),"after":after}),
+                Refusal::document_missing,
             )
-            .await?;
+            .await?
+        else {
+            return Ok(None);
+        };
+        let Some((placement, _)) = self.commented_document(&data, id)? else {
+            return Ok(None);
+        };
+        let comments = comment_page_after(&data["document"], after, &viewer)?;
+        Ok(Some((placement, comments)))
+    }
+
+    /// Where the comments of the document `data` answers for `id` go, and its content record.
+    /// `None` when this source holds no such document.
+    fn commented_document(
+        &self,
+        data: &Value,
+        id: &NativeId,
+    ) -> Result<Option<(Option<Placement>, String)>, SourceError> {
         let Some(node) = data.get("document").filter(|value| !value.is_null()) else {
             return Ok(None);
         };
@@ -386,9 +409,15 @@ impl LinearSource {
                 ),
             });
         }
-        let content = backend_id(node, "documentContentId")?.to_owned();
-        let comments = comment_page_after(node, after, &viewer)?;
-        Ok(Some((content, comments)))
+        let project = filed_under(node)?;
+        if !self.in_scope(project.as_ref()) {
+            return Ok(None);
+        }
+        let url = optional_str(node, "url")?.unwrap_or_default();
+        Ok(Some((
+            Placement::of(id, project, str_at(node, "title")?, url)?,
+            backend_id(node, "documentContentId")?.to_owned(),
+        )))
     }
 
     /// Every comment on `placement`'s project that is its document's, its line taken off.
@@ -454,8 +483,8 @@ impl LinearSource {
                     }
                 }
                 (Wrote::Holds(_), None) => {
-                    if let Some(found) = self.comment_by_id(&id).await?
-                        && found.project.as_ref() == Some(&placement.project)
+                    if let Some(found) = self.comment_beside(&placement.document, &id).await?
+                        && found.on_project.as_ref() == Some(&placement.project)
                     {
                         listed.push(found.comment);
                     }
@@ -487,10 +516,14 @@ impl LinearSource {
     }
 }
 
-/// One comment read by id, and what it is on.
+/// One comment read by id and what it is on, beside the document it was asked about.
 struct FoundComment {
-    document_content: Option<String>,
-    project: Option<NativeId>,
+    /// Where that document's comments go, when it is filed in a project.
+    placement: Option<Placement>,
+    /// That document's content record.
+    content: String,
+    on_content: Option<String>,
+    on_project: Option<NativeId>,
     comment: DocumentComment,
 }
 
@@ -543,6 +576,7 @@ mod tests {
 
     fn placement(title: &str) -> Placement {
         Placement {
+            document: NativeId("d1".into()),
             project: NativeId("P-1".into()),
             title: title.into(),
             url: "https://linear.app/acme/document/first-title-a1b2c3".into(),

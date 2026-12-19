@@ -8800,9 +8800,16 @@ fn validate_linear_variables(operation: &str, variables: &Value) -> Result<(), &
                         .as_str()
                         .is_some_and(|after| !after.is_empty()))
         }
-        LINEAR_PROJECT_OVERVIEW_COMMENTS | graphql::DOCUMENT_COMMENT => {
+        LINEAR_PROJECT_OVERVIEW_COMMENTS => {
             serde_json::from_value::<ItemVariables>(variables.clone())
                 .is_ok_and(|variables| !variables.id.is_empty())
+        }
+        // A comment, and the document it is asked about beside.
+        graphql::DOCUMENT_COMMENT => {
+            let named = |key: &str| variables[key].as_str().is_some_and(|id| !id.is_empty());
+            exact_linear_variable_keys(variables, &["document", "id"])
+                && named("document")
+                && named("id")
         }
         graphql::DOCUMENT_COMMENT_CREATE => {
             exact_linear_variable_keys(variables, &["input"])
@@ -10435,6 +10442,17 @@ fn linear_content_record(document: &str) -> String {
     format!("DC-{document}")
 }
 
+/// The document `id` with its content record, as every document comment read selects it.
+fn linear_commented_document(data: &Value, id: &str) -> Result<Value, &'static str> {
+    let held = data["documents"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .ok_or(onetaskgraph_linear::graphql::DOCUMENT_NOT_FOUND_MESSAGE)?;
+    let mut document = linear_document(held);
+    document["documentContentId"] = json!(linear_content_record(id));
+    Ok(document)
+}
+
 /// One held document comment as every document comment read selects it.
 fn linear_document_comment_node(row: &Value) -> Value {
     let on = row["document"].as_str().map_or_else(
@@ -10496,11 +10514,6 @@ fn linear_comment_response(
         data["tasks"]
             .as_array()
             .is_some_and(|tasks| tasks.iter().any(|task| task["id"] == id))
-    };
-    let holds_document = |data: &Value, id: &str| {
-        data["documents"]
-            .as_array()
-            .is_some_and(|documents| documents.iter().any(|document| document["id"] == id))
     };
     Some(match operation {
         graphql::ISSUE_COMMENTS => (|| {
@@ -10604,14 +10617,9 @@ fn linear_comment_response(
         })(),
         graphql::DOCUMENT_COMMENTS => (|| {
             let id = vars["id"].as_str().ok_or("document id must be a string")?;
-            if !holds_document(data, id) {
-                return Err(graphql::DOCUMENT_NOT_FOUND_MESSAGE);
-            }
-            let comments = linear_comments_on(data, "document", id, vars)?;
-            Ok(
-                json!({"document":{"id":id,"documentContentId":linear_content_record(id),
-                "comments":comments}}),
-            )
+            let mut document = linear_commented_document(data, id)?;
+            document["comments"] = linear_comments_on(data, "document", id, vars)?;
+            Ok(json!({ "document": document }))
         })(),
         graphql::PROJECT_COMMENTS => (|| {
             let id = vars["projectId"]
@@ -10623,6 +10631,10 @@ fn linear_comment_response(
             Ok(json!({"project":{"id":vars["id"],"comments":{"nodes":[]}}}))
         }
         graphql::DOCUMENT_COMMENT => (|| {
+            let asked = vars["document"]
+                .as_str()
+                .ok_or("document id must be a string")?;
+            let document = linear_commented_document(data, asked)?;
             let id = vars["id"].as_str().ok_or("comment id must be a string")?;
             let row = data["_linear_comments"]
                 .as_array()
@@ -10637,7 +10649,7 @@ fn linear_comment_response(
                     json!(linear_content_record(document))
                 });
             comment["projectId"] = row["project"].clone();
-            Ok(json!({ "comment": comment }))
+            Ok(json!({ "document": document, "comment": comment }))
         })(),
         graphql::DOCUMENT_COMMENT_CREATE => (|| {
             let input = &vars["input"];

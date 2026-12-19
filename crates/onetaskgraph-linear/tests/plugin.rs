@@ -8275,14 +8275,15 @@ fn document_comments_page(
     nodes: Vec<serde_json::Value>,
     page_info: serde_json::Value,
 ) -> serde_json::Value {
-    serde_json::json!({"document":{"id":document_id,"documentContentId":"dc1",
-        "comments":{"nodes":nodes,"pageInfo":page_info}}})
+    let mut read = filed_document("Design");
+    read["document"]["id"] = serde_json::json!(document_id);
+    read["document"]["comments"] = serde_json::json!({"nodes":nodes,"pageInfo":page_info});
+    read
 }
 
 #[tokio::test]
 async fn a_document_s_comments_say_which_the_key_s_own_user_wrote_over_real_http() {
     let (endpoint, wire) = response_server(vec![
-        held_document("d1", "Body"),
         viewer(),
         document_comments_page(
             "d1",
@@ -8321,11 +8322,11 @@ async fn a_document_s_comments_say_which_the_key_s_own_user_wrote_over_real_http
     assert_eq!(page.next, Some(Cursor("cursor-c3".into())));
     let requests: Vec<_> = wire.try_iter().map(|request| sent(&request)).collect();
     assert_eq!(
-        requests[2]["query"],
+        requests[1]["query"],
         onetaskgraph_linear::graphql::DOCUMENT_COMMENTS
     );
     assert_eq!(
-        requests[2]["variables"],
+        requests[1]["variables"],
         serde_json::json!({"id":"d1","first":3,"after":null})
     );
 }
@@ -8365,7 +8366,7 @@ async fn a_document_comment_page_that_cannot_be_the_one_asked_for_is_malformed_o
             &from_cursor,
         ),
     ] {
-        let (endpoint, _) = response_server(vec![held_document("d1", "Body"), viewer(), page]);
+        let (endpoint, _) = response_server(vec![viewer(), page]);
         let answer = source(&endpoint)
             .document_comments(&"d1".into(), request)
             .await;
@@ -8384,11 +8385,11 @@ fn filed_document(title: &str) -> serde_json::Value {
         "https://linear.app/acme/document/{}-a1b2c3",
         title.to_lowercase()
     ));
-    held["document"]["project"] = serde_json::json!({"id":"p1"});
+    held["document"]["documentContentId"] = serde_json::json!("dc1");
     held
 }
 
-/// `node` as `comment(id:)` answers it, on `content` or `project`.
+/// `node` as `comment(id:)` answers it, on `content` or `project`, beside the document `d1`.
 fn placed(
     mut node: serde_json::Value,
     content: Option<&str>,
@@ -8397,7 +8398,14 @@ fn placed(
     node["archivedAt"] = serde_json::Value::Null;
     node["documentContentId"] = serde_json::json!(content);
     node["projectId"] = serde_json::json!(project);
-    serde_json::json!({"comment":node})
+    beside_document(node)
+}
+
+/// `comment` as a lookup beside the document `d1` answers it.
+fn beside_document(comment: serde_json::Value) -> serde_json::Value {
+    let mut read = filed_document("Design");
+    read["comment"] = comment;
+    read
 }
 
 /// What the root `comments` query answers.
@@ -8514,10 +8522,10 @@ async fn a_document_lists_its_own_comments_then_its_project_s_for_it_alone_over_
     // are walked to their end whichever page of them is asked for.
     let mut answers = Vec::new();
     for _ in 0..2 {
-        answers.extend([filed_document("Renamed"), viewer(), on_document()]);
+        answers.extend([viewer(), on_document()]);
         answers.extend(on_project());
     }
-    answers.push(filed_document("Renamed"));
+    answers.push(on_document());
     answers.extend(on_project());
     let (endpoint, wire) = response_server(answers);
     let whole = source(&endpoint);
@@ -8591,7 +8599,6 @@ async fn a_project_comment_list_behind_this_source_s_writes_is_not_believed_over
     };
     let listing = |nodes: &[serde_json::Value]| {
         vec![
-            filed_document("Design"),
             document_comments_page("d1", vec![], last_page()),
             project_comments_page(nodes, last_page()),
         ]
@@ -8606,14 +8613,14 @@ async fn a_project_comment_list_behind_this_source_s_writes_is_not_believed_over
     answers.extend(listing(&[]));
     answers.push(found("First.", 0));
     // Listed as it was before an edit.
-    answers.extend([filed_document("Design"), found("First.", 0)]);
+    answers.push(found("First.", 0));
     answers.push(serde_json::json!({"commentUpdate":{"success":true,"comment":at("Second.", 1)}}));
     answers.extend(listing(&[at("First.", 0)]));
     // Not listed, and gone: somebody else removed it.
     answers.extend(listing(&[]));
-    answers.push(serde_json::json!({"comment":null}));
+    answers.push(beside_document(serde_json::Value::Null));
     // Still listed after it was removed here.
-    answers.extend([filed_document("Design"), found("Second.", 1)]);
+    answers.push(found("Second.", 1));
     answers.push(serde_json::json!({"commentDelete":{"success":true}}));
     answers.extend(listing(&[at("Second.", 1)]));
     let (endpoint, _wire) = response_server(answers);
@@ -8658,7 +8665,6 @@ async fn a_project_comment_list_behind_this_source_s_writes_is_not_believed_over
 #[tokio::test]
 async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_real_http() {
     let body = CommentBody::new("Edited.").unwrap();
-    let nothing_listed = || document_comments_page("d1", vec![], last_page());
     let mine = lined("Design", "a1b2c3", "x");
     // A comment that is not this document's is neither edited nor removed: one on another
     // document, one on its project for another document, by a person, or with no line, one on
@@ -8666,37 +8672,32 @@ async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_
     for (what, found) in [
         (
             "another document",
-            vec![
-                placed(commented("c9", "u-self", "x"), Some("dc-other"), None),
-                nothing_listed(),
-            ],
+            placed(commented("c9", "u-self", "x"), Some("dc-other"), None),
         ),
         (
             "the project, for another document",
-            vec![placed(
+            placed(
                 commented("c9", "u-self", &lined("Other", "ffff", "x")),
                 None,
                 Some("p1"),
-            )],
+            ),
         ),
         (
             "the project, by somebody else",
-            vec![placed(commented("c9", "u-other", &mine), None, Some("p1"))],
+            placed(commented("c9", "u-other", &mine), None, Some("p1")),
         ),
         (
             "the project, naming no document",
-            vec![placed(commented("c9", "u-self", "x"), None, Some("p1"))],
+            placed(commented("c9", "u-self", "x"), None, Some("p1")),
         ),
         (
             "another project",
-            vec![placed(commented("c9", "u-self", &mine), None, Some("p2"))],
+            placed(commented("c9", "u-self", &mine), None, Some("p2")),
         ),
-        ("nothing", vec![serde_json::json!({"comment":null})]),
+        ("nothing", beside_document(serde_json::Value::Null)),
     ] {
         for edit in [true, false] {
-            let mut answers = vec![filed_document("Design"), viewer()];
-            answers.extend(found.clone());
-            let (endpoint, wire) = response_server(answers);
+            let (endpoint, wire) = response_server(vec![viewer(), found.clone()]);
             let source = source(&endpoint);
             if edit {
                 let edited = source
@@ -8722,7 +8723,6 @@ async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_
     // A lookup answered about another comment does not place the one asked about: it is
     // malformed, and nothing is written.
     let (endpoint, wire) = response_server(vec![
-        filed_document("Design"),
         viewer(),
         placed(commented("c2", "u-self", "x"), Some("dc1"), None),
     ]);
@@ -8743,10 +8743,8 @@ async fn a_document_comment_edit_reaches_only_its_own_document_and_comment_over_
     // is given; an edit answered with another comment is malformed, never read as it.
     for (answered, kept) in [("c1", true), ("c2", false)] {
         let (endpoint, wire) = response_server(vec![
-            filed_document("Design"),
             viewer(),
             placed(commented("c1", "u-self", "x"), Some("dc1"), None),
-            nothing_listed(),
             serde_json::json!({"commentUpdate":{"success":true,
                 "comment":commented(answered, "u-self", "Edited.")}}),
         ]);
