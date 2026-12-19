@@ -1731,8 +1731,8 @@ them do; this is the inventory of what is owed, not a status board.
      approval's write and lands beside it.
 182. On a GitHub board a record leaves exactly one comment on the document, and in Linear, which
      refuses every new thread on a document, exactly one on the document's project under a line
-     naming and linking the document: the approval's one line outside its collapsed block — `<details>` and Linear's `+++` section — names the
-     `--label`, the approver by name and the time; it checks `valid`, `void` `bar-moved` against
+     naming and linking the document: the approval's one line outside its collapsed block —
+     `<details>` and Linear's `+++` section — names the `--label`, the approver by name and the time; it checks `valid`, `void` `bar-moved` against
      another bar and `content-moved` after an edit; a stale key answers the current key, writing
      nothing; a re-record edits that comment in place, an undo deletes it and checks `absent`,
      and a second undo writes nothing; the document's body and metadata, every other comment and

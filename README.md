@@ -4245,8 +4245,8 @@ anything requires.
 
 A hosted document's approval is **one comment per document and kind**, written by the
 account the source's credential signs in as. On a GitHub board it is a comment on the document's
-issue; in Linear it is a comment on the project the document is filed in. `record` adds it the first time and, on every
-later approval, edits that same comment in place — same comment id — to name the content now
+issue; in Linear it is a comment on the project the document is filed in. `record` adds it the
+first time and, on every later approval, edits that same comment in place — same comment id — to name the content now
 approved; `undo` deletes it. The comment is the whole record: an earlier approval is the
 comment's own edit history. The document's body and metadata are never written by any of the
 three verbs, so recording or removing an approval moves no digest and no key. A source spoken to
@@ -4282,8 +4282,8 @@ Exactly one line of the approval itself is visible. It names the approver by nam
 any other as it is — and the time in UTC. `--label` is the noun on that line (`Design` here);
 without it the line names the kind. Everything else sits in a collapsed block — `<details>` on
 GitHub, a `+++` collapsible section on Linear — and the fenced `json onetaskgraph-approval` block
-inside it is the machine-readable record, the only part a reader parses. On GitHub
-the whole comment reads:
+inside it is the machine-readable record, the only part a reader parses. On GitHub the whole
+comment reads:
 
 ````markdown
 ✅ Design approved by ada · 9 Dec 2026, 14:02 UTC
@@ -4317,8 +4317,8 @@ with repeats the title and address the document already has there, and is not pu
 about, for this document, and was written by the account the source's credential signs in as —
 a GitHub login, a Linear user id. The same block in anybody else's comment is text, and every
 other comment, every other kind and the body are left alone by all three verbs. Every page of
-the document's comments — in Linear, of its project's too — is read, however many there are. More than one trusted comment of a kind
-is `approval-ambiguous`: `record` and `document attestation check` refuse, naming each, and
+the document's comments — in Linear, of its project's too — is read, however many there are. More
+than one trusted comment of a kind is `approval-ambiguous`: `record` and `document attestation check` refuse, naming each, and
 `undo` — once one of them is under the key given — deletes them all. `document attestation
 check` answers a comment-backed approval exactly as it answers one kept in a document: `valid`;
 `void` with `content-moved` once the document's content is not the content the comment names, or
