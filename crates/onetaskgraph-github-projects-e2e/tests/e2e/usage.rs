@@ -201,6 +201,26 @@ fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
     {
         assert_eq!(given.get(name).map(String::as_str), Some(value), "{name}");
     }
+    // The protocol document's own list is exactly what crossed, beside what the platform and the
+    // interpreter put there.
+    let protocol = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../docs/plugin-protocol.md"
+    ))
+    .expect("the protocol document");
+    let (_, list) = protocol
+        .split_once("one fixed list that says where the engine")
+        .expect("the document introduces the list");
+    let (list, _) = list.split_once("None").expect("the list ends");
+    let of_usage = |name: &&str| {
+        ["ONEVCS_", "GITHUB_", "RUNNER_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix))
+    };
+    let documented: std::collections::BTreeSet<&str> = list.split('`').skip(1).step_by(2).collect();
+    let crossed: std::collections::BTreeSet<&str> =
+        given.keys().map(String::as_str).filter(of_usage).collect();
+    assert_eq!(crossed, documented);
     for name in ["GH_TOKEN", "GITHUB_TOKEN", "HOME"] {
         assert!(!given.contains_key(name), "{name} crossed to the plugin");
     }
