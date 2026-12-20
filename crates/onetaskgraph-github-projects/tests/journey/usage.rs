@@ -39,12 +39,16 @@ enum Fault {
     RefuseUpload,
     /// Redirect the first read of an attachment to another path of this origin.
     RedirectAttachment,
+    /// Redirect every one.
+    RedirectAttachmentForever,
     /// Redirect it to another origin.
     RedirectAttachmentAway,
     /// Redirect the first GraphQL request to another path of this origin, keeping its body.
     RedirectGraphql,
     /// Redirect it to another origin.
     RedirectGraphqlAway,
+    /// Redirect it to an address that is not HTTP's.
+    RedirectGraphqlOffHttp,
     /// Redirect it as GitHub's older statuses do, which turns a POST into a GET.
     RedirectGraphqlAsGet,
     /// Redirect every one.
@@ -418,12 +422,13 @@ fn serve(
     let applies = match fault {
         Fault::None => false,
         Fault::RefuseUpload => method == "POST" && document.is_none(),
-        Fault::RedirectAttachment | Fault::RedirectAttachmentAway => {
-            path.starts_with("/user-attachments/")
-        }
+        Fault::RedirectAttachment
+        | Fault::RedirectAttachmentForever
+        | Fault::RedirectAttachmentAway => document.is_none(),
         Fault::RedirectGraphql
         | Fault::RedirectGraphqlAway
         | Fault::RedirectGraphqlAsGet
+        | Fault::RedirectGraphqlOffHttp
         | Fault::RedirectGraphqlForever
         | Fault::Close
         | Fault::Truncate
@@ -432,7 +437,11 @@ fn serve(
         | Fault::Limited(_) => document.is_some(),
     };
     let fault = if applies { fault } else { Fault::None };
-    if applies && fault != Fault::RedirectGraphqlForever {
+    let repeats = matches!(
+        fault,
+        Fault::RedirectGraphqlForever | Fault::RedirectAttachmentForever
+    );
+    if applies && !repeats {
         exchanges.fault = None;
     }
     let resource = if document.is_some() {
@@ -466,7 +475,12 @@ fn serve(
             "retry-after: 1\r\n".to_owned(),
             b"{}".to_vec(),
         ),
-        Fault::RedirectAttachment => redirect("302 Found", "/moved/attachment"),
+        Fault::RedirectGraphqlOffHttp => {
+            redirect("307 Temporary Redirect", "ftp://127.0.0.1/graphql")
+        }
+        Fault::RedirectAttachment | Fault::RedirectAttachmentForever => {
+            redirect("302 Found", "/moved/attachment")
+        }
         Fault::RedirectAttachmentAway => redirect("302 Found", elsewhere),
         Fault::RedirectGraphqlAsGet => redirect("302 Found", "/moved/graphql"),
         Fault::RedirectGraphqlAway => redirect("307 Temporary Redirect", elsewhere),
@@ -700,6 +714,20 @@ async fn one_operation() {
         "API request redirected forever" => {
             let error = source.get_task(&held).await.unwrap_err();
             assert!(error.to_string().contains("too many redirects"), "{error}");
+        }
+        "API request redirected off HTTP" => {
+            let error = source.get_task(&held).await.unwrap_err();
+            assert!(
+                error.to_string().contains("URL scheme is not allowed"),
+                "{error}"
+            );
+        }
+        "attachment redirected forever" => {
+            let error = source.task_asset(&held, &name).await.unwrap_err();
+            assert!(
+                error.to_string().contains("too many attachment redirects"),
+                "{error}"
+            );
         }
         "request given up" => {
             let asking = source.get_task(&held);
@@ -1103,6 +1131,54 @@ fn a_request_that_comes_to_no_whole_answer_is_recorded_with_what_was_heard_of_it
             &[("ONEVCS_USAGE_DIR", store.path().as_os_str())],
         );
         assert_eq!(lines(&received), [SENT], "{}", operation.name);
+        assert_recorded(&operation, &received, store.path());
+    }
+}
+
+/// An attachment is asked for at ten addresses and no more, and nothing but HTTP is followed.
+#[test]
+fn a_redirect_past_the_attachment_limit_or_off_http_is_recorded_and_never_followed() {
+    const MOVED: &str = "/moved/attachment 302 answered - 1 requests counted -";
+    let github = StandIn::start();
+    for operation in [
+        Operation {
+            name: "attachment redirected forever",
+            verb: "task_asset",
+            fault: Fault::RedirectAttachmentForever,
+            sends: &[
+                (
+                    "POST /graphql reading one issue",
+                    "/graphql 200 answered - 3 points reported -",
+                ),
+                (
+                    "GET /user-attachments/assets/held",
+                    "/user-attachments/assets/held 302 answered - 1 requests counted -",
+                ),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+                ("GET /moved/attachment", MOVED),
+            ],
+        },
+        Operation {
+            name: "API request redirected off HTTP",
+            verb: "get_task",
+            fault: Fault::RedirectGraphqlOffHttp,
+            sends: &[("POST /graphql reading one issue", REDIRECTED)],
+        },
+    ] {
+        let store = tempfile::tempdir().unwrap();
+        let received = github.run(
+            &operation,
+            &[("ONEVCS_USAGE_DIR", store.path().as_os_str())],
+        );
+        let expected: Vec<&str> = operation.sends.iter().map(|(sent, _)| *sent).collect();
+        assert_eq!(lines(&received), expected, "{}", operation.name);
         assert_recorded(&operation, &received, store.path());
     }
 }
