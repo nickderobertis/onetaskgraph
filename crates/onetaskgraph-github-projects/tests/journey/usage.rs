@@ -75,6 +75,26 @@ struct Operation {
     sends: &'static [(&'static str, &'static str)],
 }
 
+impl Operation {
+    /// Put `items`, which arrived as they came, in the order [`Self::sends`] writes them where
+    /// this operation sends its requests together: a visibility check's two reads race, so
+    /// neither arrives or is answered first by rule. One that is written nowhere goes last and
+    /// stays to be refused; every other operation's order is left as it was.
+    fn in_order<T>(
+        &self,
+        mut items: Vec<T>,
+        is: impl Fn(&T, &(&'static str, &'static str)) -> bool,
+    ) -> Vec<T> {
+        if self.verb == "visibility" {
+            items.sort_by_key(|item| {
+                let written = self.sends.iter().position(|sent| is(item, sent));
+                written.unwrap_or(self.sends.len())
+            });
+        }
+        items
+    }
+}
+
 const SECONDARY: &str =
     "You have exceeded a secondary rate limit. Please wait a few minutes before you try again.";
 const PRIMARY: &str = "API rate limit exceeded for user ID 1.";
@@ -388,7 +408,8 @@ impl StandIn {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-        self.exchanges.lock().unwrap().received.clone()
+        let received = self.exchanges.lock().unwrap().received.clone();
+        operation.in_order(received, |one, (line, _)| one.line == *line)
     }
 }
 
@@ -789,7 +810,7 @@ fn said(record: &Record) -> String {
 /// Hold the store at `root` to one record for each request `operation` sent, each saying what
 /// is written beside it, carrying the figures its own answer gave, and revealing no token.
 fn assert_recorded(operation: &Operation, received: &[Received], root: &Path) {
-    let records = records(root);
+    let records = operation.in_order(records(root), |one, (_, record)| said(one) == *record);
     let name = operation.name;
     let expected: Vec<&str> = operation.sends.iter().map(|(_, record)| *record).collect();
     assert_eq!(

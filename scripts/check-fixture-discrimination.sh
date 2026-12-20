@@ -75,6 +75,15 @@ copy_tracked_files "$ROOT" "$scratch/repo" || fatal \
   "could not copy $ROOT's tracked files into $scratch/repo" \
   "confirm 'git ls-files' answers in $ROOT and 'df -h' for free space, then rerun"
 
+# The suite runs this repository's budget reporter under node, whose SDK is an installed
+# package rather than a tracked file. A link, so removing the scratch tree leaves them alone.
+[ -d "$ROOT/node_modules" ] || fatal \
+  "there is no node_modules in $ROOT, which the suite's budget reporter reads its SDK from" \
+  "run 'bun install --frozen-lockfile', then rerun"
+ln -s "$ROOT/node_modules" "$scratch/repo/node_modules" || fatal \
+  "could not link $ROOT/node_modules into $scratch/repo" \
+  "check the permissions of \$TMPDIR and 'df -h' for free space, then rerun"
+
 # Its own target directory, inside the scratch tree, for what cargo hands back — so nothing
 # it builds is uplifted over this repository's own artifacts — and this repository's build
 # directory for everything cargo builds on the way, so every registry dependency the gate's
