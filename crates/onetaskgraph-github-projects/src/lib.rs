@@ -692,7 +692,10 @@ mod projection;
 mod quota;
 mod relations;
 mod reporting;
+mod usage;
 mod visibility;
+
+pub use usage::{set_usage_verb, usage_environment};
 
 use accounting::Accounting;
 
@@ -5781,6 +5784,7 @@ impl GitHubProjectsSource {
         &self,
         mode: StatusOptionsMode,
     ) -> Result<StatusOptionsReport, SourceError> {
+        usage::operation("status_options", async move {
         let before = self.status_snapshot().await?;
         // A terminal category's option is as configured as an open one's: a terminal
         // write validates it before closing and refuses when the board lacks it. Both
@@ -5856,6 +5860,7 @@ impl GitHubProjectsSource {
             });
         }
         Ok(report)
+        }).await
     }
 
     /// A fresh snapshot of the Status field and every board item's assignment of it.
@@ -6109,6 +6114,7 @@ impl GitHubProjectsSource {
     // with no Status field and a non-github-projects source through the compiled CLI against
     // the loopback board. Transport errors are the shared `graphql` boundary's behavior.
     pub async fn fields(&self, mode: SetupMode) -> Result<FieldsReport, SourceError> {
+        usage::operation("fields", async move {
         let owned: Vec<BoardField> = if self.priorities.is_some() {
             vec![BoardField::Status, BoardField::Priority]
         } else {
@@ -6415,6 +6421,7 @@ impl GitHubProjectsSource {
             });
         }
         Ok(report)
+        }).await
     }
 
     /// Validate configuration and capture the named credential without exposing it.
@@ -6582,6 +6589,8 @@ impl GitHubProjectsSource {
                 .user_agent("onetaskgraph")
                 // Never send on a connection GitHub has had time to close.
                 .pool_idle_timeout(reporting::IDLE_CONNECTION_BOUND)
+                // `exchange` follows them, recording each request one leads to.
+                .redirect(reqwest::redirect::Policy::none())
                 .build()
                 .map_err(|e| SourceError::Config {
                     message: format!("cannot build HTTP client: {e}"),
@@ -6592,7 +6601,7 @@ impl GitHubProjectsSource {
     /// The client attachment requests go through, with its own redirect policy, built on the
     /// first one for the reason [`Self::client`] gives.
     fn asset_client(&self) -> Result<&Client, SourceError> {
-        built(&self.asset_client, || assets::client(&self.endpoint))
+        built(&self.asset_client, assets::client)
     }
 
     /// A snapshot of every request this source has sent, and what each cost.
@@ -7124,15 +7133,19 @@ impl GitHubProjectsSource {
                 accounting::Mode::Read
             },
         );
-        let response = match client
+        let request = client
             .post(self.endpoint.clone())
             .bearer_auth(self.token.expose_secret())
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .body(body)
-            .send()
+            .body(body);
+        let usage::Exchanged {
+            response,
+            sent: recorded,
+        } = match self
+            .api_exchange(client, request, usage::Asked::document(sent, doing))
             .await
         {
-            Ok(response) => response,
+            Ok(exchanged) => exchanged,
             Err(e) => {
                 let error = transport_error(&e);
                 let message = format!(
@@ -7230,6 +7243,7 @@ impl GitHubProjectsSource {
                     .and_then(Value::as_u64)
             })
         });
+        recorded.read(body.as_bytes(), exhausted, heard.reported_cost);
         heard.response_outcome =
             accounting::ResponseOutcome::of_graphql_reply(status, parsed.as_ref());
         if let Some(limiter) = Limiter::classify(status, exhausted, &body) {
@@ -16262,58 +16276,64 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         candidates: &[onetaskgraph_plugin_api::Address],
     ) -> Result<Vec<onetaskgraph_plugin_api::AddressedRecord>, SourceError> {
-        use onetaskgraph_plugin_api::{Address, AddressedRecord, MetadataRecord};
-        let mut references: Vec<IssueRef> = Vec::new();
-        let mut natives: Vec<&NativeId> = Vec::new();
-        for candidate in candidates {
-            match candidate {
-                Address::Location(url) => {
-                    if let Some(reference) =
-                        issue_url_reference(url, self.endpoint.host_str(), self.web_origin.as_ref())
-                            .filter(|reference| i32::try_from(reference.number).is_ok())
-                        && !references.contains(&reference)
+        usage::operation("addressed_records", async move {
+            use onetaskgraph_plugin_api::{Address, AddressedRecord, MetadataRecord};
+            let mut references: Vec<IssueRef> = Vec::new();
+            let mut natives: Vec<&NativeId> = Vec::new();
+            for candidate in candidates {
+                match candidate {
+                    Address::Location(url) => {
+                        if let Some(reference) = issue_url_reference(
+                            url,
+                            self.endpoint.host_str(),
+                            self.web_origin.as_ref(),
+                        )
+                        .filter(|reference| i32::try_from(reference.number).is_ok())
+                            && !references.contains(&reference)
+                        {
+                            references.push(reference);
+                        }
+                    }
+                    Address::Native(id) => natives.push(id),
+                }
+            }
+            let mut items: Vec<Resolved> = Vec::new();
+            for batch in references.chunks(REFERENCE_BATCH) {
+                let data = self
+                    .graphql(graphql::ISSUES_BY_REFERENCE, reference_batch(batch))
+                    .await?;
+                for slot in 0..batch.len() {
+                    if let Some(node) = referenced_issue(&data, slot)?
+                        && let Some(item) = self.resolve_issue_as(&held_issue(node)?, false).await?
                     {
-                        references.push(reference);
+                        items.push(item);
                     }
                 }
-                Address::Native(id) => natives.push(id),
             }
-        }
-        let mut items: Vec<Resolved> = Vec::new();
-        for batch in references.chunks(REFERENCE_BATCH) {
-            let data = self
-                .graphql(graphql::ISSUES_BY_REFERENCE, reference_batch(batch))
-                .await?;
-            for slot in 0..batch.len() {
-                if let Some(node) = referenced_issue(&data, slot)?
-                    && let Some(item) = self.resolve_issue_as(&held_issue(node)?, false).await?
-                {
+            for id in natives {
+                if let Some(item) = self.item_by_id(id).await? {
                     items.push(item);
                 }
             }
-        }
-        for id in natives {
-            if let Some(item) = self.item_by_id(id).await? {
-                items.push(item);
-            }
-        }
-        Ok(items
-            .into_iter()
-            .map(|item| {
-                let kind = match item.kind {
-                    BoardKind::Work(ItemKind::Task) => MetadataRecord::Task,
-                    BoardKind::Work(ItemKind::Project) => MetadataRecord::Project,
-                    BoardKind::Document => MetadataRecord::Document,
-                };
-                AddressedRecord::reported(
-                    kind,
-                    item.id.clone(),
-                    item.location().as_ref(),
-                    item.url.as_deref(),
-                    &item.metadata(),
-                )
-            })
-            .collect())
+            Ok(items
+                .into_iter()
+                .map(|item| {
+                    let kind = match item.kind {
+                        BoardKind::Work(ItemKind::Task) => MetadataRecord::Task,
+                        BoardKind::Work(ItemKind::Project) => MetadataRecord::Project,
+                        BoardKind::Document => MetadataRecord::Document,
+                    };
+                    AddressedRecord::reported(
+                        kind,
+                        item.id.clone(),
+                        item.location().as_ref(),
+                        item.url.as_deref(),
+                        &item.metadata(),
+                    )
+                })
+                .collect())
+        })
+        .await
     }
     /// GitHub's issue search, which narrows a read of the comments made since an instant, is
     /// an index behind the writes it indexes — the credentialed lane has watched it miss a newly
@@ -16467,14 +16487,21 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         target: &onetaskgraph_plugin_api::WriteTarget<'_>,
     ) -> Result<onetaskgraph_plugin_api::Visibility, SourceError> {
-        self.write_visibility(target).await
+        usage::operation(
+            "visibility",
+            async move { self.write_visibility(target).await },
+        )
+        .await
     }
     async fn visibility_with_project(
         &self,
         target: &onetaskgraph_plugin_api::WriteTarget<'_>,
         project: &onetaskgraph_plugin_api::WriteTarget<'_>,
     ) -> Result<onetaskgraph_plugin_api::Visibility, SourceError> {
-        self.write_visibility_with_project(target, project).await
+        usage::operation("visibility_with_project", async move {
+            self.write_visibility_with_project(target, project).await
+        })
+        .await
     }
     fn declare_visibility(&self, declared: onetaskgraph_plugin_api::Visibility) {
         self.declared_private.store(
@@ -16495,19 +16522,22 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         target: &onetaskgraph_plugin_api::WriteTarget<'_>,
     ) -> Result<Option<Repository>, SourceError> {
-        let onetaskgraph_plugin_api::WriteTarget::New {
-            repositories,
-            project,
-        } = target
-        else {
-            return Ok(None);
-        };
-        let target = self
-            .creation_rule(repositories, *project, "a new item")
-            .await?;
-        Repository::try_from(target.origin())
-            .map(Some)
-            .map_err(|message| SourceError::Malformed { message })
+        usage::operation("creation_repository", async move {
+            let onetaskgraph_plugin_api::WriteTarget::New {
+                repositories,
+                project,
+            } = target
+            else {
+                return Ok(None);
+            };
+            let target = self
+                .creation_rule(repositories, *project, "a new item")
+                .await?;
+            Repository::try_from(target.origin())
+                .map(Some)
+                .map_err(|message| SourceError::Malformed { message })
+        })
+        .await
     }
     /// Every issue of the repository a create of `target` files in whose body carries `key` in
     /// its metadata slot, read off that repository's issues newest first back to `since` —
@@ -16519,98 +16549,101 @@ impl TaskSource for GitHubProjectsSource {
         since: Option<DateTime<Utc>>,
         target: &onetaskgraph_plugin_api::WriteTarget<'_>,
     ) -> Result<Vec<NativeId>, SourceError> {
-        let _ = record;
-        let onetaskgraph_plugin_api::WriteTarget::New {
-            repositories,
-            project,
-        } = target
-        else {
-            return Ok(Vec::new());
-        };
-        let repository = self
-            .creation_rule(repositories, *project, "a new item")
-            .await?;
-        let wanted = Value::String(key.to_owned());
-        let mut found = Vec::new();
-        let mut after: Option<String> = None;
-        let mut followed = std::collections::HashSet::new();
-        loop {
-            let data = self
-                .graphql(
-                    graphql::ISSUES_BY_CREATION,
-                    json!({"owner": repository.owner, "name": repository.name,
-                           "first": MAX_PAGE_SIZE, "after": after}),
-                )
-                .await?;
-            let issues =
-                data.pointer("/repository/issues")
-                    .ok_or_else(|| SourceError::Malformed {
-                        message: format!(
-                            "GitHub answered no issues for repository {}",
-                            repository.slug()
-                        ),
-                    })?;
-            let malformed = |what: &str| SourceError::Malformed {
-                message: format!(
-                    "GitHub answered a page of repository {}'s issues {what}",
-                    repository.slug()
-                ),
+        usage::operation("created_with_key", async move {
+            let _ = record;
+            let onetaskgraph_plugin_api::WriteTarget::New {
+                repositories,
+                project,
+            } = target
+            else {
+                return Ok(Vec::new());
             };
-            let nodes = issues
-                .get("nodes")
-                .and_then(Value::as_array)
-                .ok_or_else(|| malformed("with no list of issues"))?;
-            let mut older = false;
-            for node in nodes {
-                let id = node
-                    .get("id")
-                    .and_then(Value::as_str)
-                    .filter(|id| !id.is_empty())
-                    .ok_or_else(|| malformed("holding an issue with no id"))?;
-                let created = optional_time(node, "createdAt")?
-                    .ok_or_else(|| malformed("holding an issue with no creation time"))?;
-                if since.is_some_and(|since| created < since) {
-                    older = true;
-                    break;
-                }
-                let body = match node.get("body") {
-                    Some(Value::String(body)) => Some(body.clone()),
-                    Some(Value::Null) => None,
-                    _ => return Err(malformed("holding an issue with no body member")),
-                };
-                let (_, metadata) = metadata_body(body)?;
-                if metadata.get(MetadataKey::CREATE_KEY) == Some(&wanted) {
-                    found.push(NativeId(id.to_owned()));
-                }
-            }
-            let next = issues
-                .pointer("/pageInfo/hasNextPage")
-                .and_then(Value::as_bool)
-                .ok_or_else(|| malformed("that does not say whether another follows"))?;
-            if older || !next {
-                return Ok(found);
-            }
-            // A page that says another follows names where it starts, and never a page already
-            // read: anything else would ask for the same pages again for ever.
-            let cursor = issues
-                .pointer("/pageInfo/endCursor")
-                .and_then(Value::as_str)
-                .filter(|cursor| !cursor.is_empty())
-                .map(str::to_owned);
-            if cursor
-                .as_ref()
-                .is_none_or(|cursor| !followed.insert(cursor.clone()))
-            {
-                return Err(SourceError::Malformed {
+            let repository = self
+                .creation_rule(repositories, *project, "a new item")
+                .await?;
+            let wanted = Value::String(key.to_owned());
+            let mut found = Vec::new();
+            let mut after: Option<String> = None;
+            let mut followed = std::collections::HashSet::new();
+            loop {
+                let data = self
+                    .graphql(
+                        graphql::ISSUES_BY_CREATION,
+                        json!({"owner": repository.owner, "name": repository.name,
+                           "first": MAX_PAGE_SIZE, "after": after}),
+                    )
+                    .await?;
+                let issues =
+                    data.pointer("/repository/issues")
+                        .ok_or_else(|| SourceError::Malformed {
+                            message: format!(
+                                "GitHub answered no issues for repository {}",
+                                repository.slug()
+                            ),
+                        })?;
+                let malformed = |what: &str| SourceError::Malformed {
                     message: format!(
-                        "GitHub answered a page of repository {}'s issues that says another \
-                         follows without a new cursor to it",
+                        "GitHub answered a page of repository {}'s issues {what}",
                         repository.slug()
                     ),
-                });
+                };
+                let nodes = issues
+                    .get("nodes")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| malformed("with no list of issues"))?;
+                let mut older = false;
+                for node in nodes {
+                    let id = node
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .filter(|id| !id.is_empty())
+                        .ok_or_else(|| malformed("holding an issue with no id"))?;
+                    let created = optional_time(node, "createdAt")?
+                        .ok_or_else(|| malformed("holding an issue with no creation time"))?;
+                    if since.is_some_and(|since| created < since) {
+                        older = true;
+                        break;
+                    }
+                    let body = match node.get("body") {
+                        Some(Value::String(body)) => Some(body.clone()),
+                        Some(Value::Null) => None,
+                        _ => return Err(malformed("holding an issue with no body member")),
+                    };
+                    let (_, metadata) = metadata_body(body)?;
+                    if metadata.get(MetadataKey::CREATE_KEY) == Some(&wanted) {
+                        found.push(NativeId(id.to_owned()));
+                    }
+                }
+                let next = issues
+                    .pointer("/pageInfo/hasNextPage")
+                    .and_then(Value::as_bool)
+                    .ok_or_else(|| malformed("that does not say whether another follows"))?;
+                if older || !next {
+                    return Ok(found);
+                }
+                // A page that says another follows names where it starts, and never a page already
+                // read: anything else would ask for the same pages again for ever.
+                let cursor = issues
+                    .pointer("/pageInfo/endCursor")
+                    .and_then(Value::as_str)
+                    .filter(|cursor| !cursor.is_empty())
+                    .map(str::to_owned);
+                if cursor
+                    .as_ref()
+                    .is_none_or(|cursor| !followed.insert(cursor.clone()))
+                {
+                    return Err(SourceError::Malformed {
+                        message: format!(
+                            "GitHub answered a page of repository {}'s issues that says another \
+                         follows without a new cursor to it",
+                            repository.slug()
+                        ),
+                    });
+                }
+                after = cursor;
             }
-            after = cursor;
-        }
+        })
+        .await
     }
 
     /// `Repository.issues` lists an issue GitHub committed only once its listing catches up.
@@ -16647,62 +16680,80 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         target: &onetaskgraph_plugin_api::WriteTarget<'_>,
     ) -> Result<Option<String>, SourceError> {
-        let onetaskgraph_plugin_api::WriteTarget::New {
-            repositories,
-            project,
-        } = target
-        else {
-            return Ok(None);
-        };
-        if self.creation_owners.is_empty() {
-            return Ok(None);
-        }
-        let target = self
-            .creation_rule(repositories, *project, "a new item")
-            .await?;
-        Ok(self.owner_refusal(&target))
+        usage::operation("creation_refusal", async move {
+            let onetaskgraph_plugin_api::WriteTarget::New {
+                repositories,
+                project,
+            } = target
+            else {
+                return Ok(None);
+            };
+            if self.creation_owners.is_empty() {
+                return Ok(None);
+            }
+            let target = self
+                .creation_rule(repositories, *project, "a new item")
+                .await?;
+            Ok(self.owner_refusal(&target))
+        })
+        .await
     }
 
     async fn health(&self) -> Result<Health, SourceError> {
-        let board = self.board_page(None, 1).await?;
-        Ok(Health {
-            reachable: true,
-            detail: Some(format!(
-                "reading GitHub project {}/{} ({})",
-                self.owner,
-                self.project_number,
-                required_str(&board, "title")?
-            )),
+        usage::operation("health", async move {
+            let board = self.board_page(None, 1).await?;
+            Ok(Health {
+                reachable: true,
+                detail: Some(format!(
+                    "reading GitHub project {}/{} ({})",
+                    self.owner,
+                    self.project_number,
+                    required_str(&board, "title")?
+                )),
+            })
         })
+        .await
     }
     /// The board's own node id, digested: the one request reading its fields, or none when
     /// this command has read them already.
     async fn designator(&self) -> Result<Option<Designator>, SourceError> {
-        let board = self.board_fields().await?;
-        Designator::of_backend(KIND, board.id.as_str())
-            .map(Some)
-            .map_err(|message| SourceError::Malformed { message })
+        usage::operation("designator", async move {
+            let board = self.board_fields().await?;
+            Designator::of_backend(KIND, board.id.as_str())
+                .map(Some)
+                .map_err(|message| SourceError::Malformed { message })
+        })
+        .await
     }
     async fn get_task(&self, id: &NativeId) -> Result<Option<Task>, SourceError> {
-        self.item_by_id(id)
-            .await?
-            .filter(|item| item.kind == BoardKind::Work(ItemKind::Task))
-            .map(|item| item.task())
-            .transpose()
+        usage::operation("get_task", async move {
+            self.item_by_id(id)
+                .await?
+                .filter(|item| item.kind == BoardKind::Work(ItemKind::Task))
+                .map(|item| item.task())
+                .transpose()
+        })
+        .await
     }
     async fn task_assets(
         &self,
         id: &NativeId,
     ) -> Result<Vec<onetaskgraph_plugin_api::Asset>, SourceError> {
-        self.held_assets(id, BoardKind::Work(ItemKind::Task)).await
+        usage::operation("task_assets", async move {
+            self.held_assets(id, BoardKind::Work(ItemKind::Task)).await
+        })
+        .await
     }
     async fn task_asset(
         &self,
         id: &NativeId,
         name: &onetaskgraph_plugin_api::AssetName,
     ) -> Result<Option<Vec<u8>>, SourceError> {
-        self.held_asset(id, BoardKind::Work(ItemKind::Task), name)
-            .await
+        usage::operation("task_asset", async move {
+            self.held_asset(id, BoardKind::Work(ItemKind::Task), name)
+                .await
+        })
+        .await
     }
     async fn set_task_rendering_with_assets(
         &self,
@@ -16712,27 +16763,36 @@ impl TaskSource for GitHubProjectsSource {
         _answers: &BTreeMap<String, Value>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
-        self.replace_rendering(
-            id,
-            BoardKind::Work(ItemKind::Task),
-            content,
-            provenance,
-            Some(assets),
-        )
+        usage::operation("set_task_rendering_with_assets", async move {
+            self.replace_rendering(
+                id,
+                BoardKind::Work(ItemKind::Task),
+                content,
+                provenance,
+                Some(assets),
+            )
+            .await
+        })
         .await
     }
     async fn document_assets(
         &self,
         id: &NativeId,
     ) -> Result<Vec<onetaskgraph_plugin_api::Asset>, SourceError> {
-        self.held_assets(id, BoardKind::Document).await
+        usage::operation("document_assets", async move {
+            self.held_assets(id, BoardKind::Document).await
+        })
+        .await
     }
     async fn document_asset(
         &self,
         id: &NativeId,
         name: &onetaskgraph_plugin_api::AssetName,
     ) -> Result<Option<Vec<u8>>, SourceError> {
-        self.held_asset(id, BoardKind::Document, name).await
+        usage::operation("document_asset", async move {
+            self.held_asset(id, BoardKind::Document, name).await
+        })
+        .await
     }
     async fn set_document_rendering_with_assets(
         &self,
@@ -16742,15 +16802,21 @@ impl TaskSource for GitHubProjectsSource {
         _answers: &BTreeMap<String, Value>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
-        self.replace_rendering(id, BoardKind::Document, content, provenance, Some(assets))
-            .await
+        usage::operation("set_document_rendering_with_assets", async move {
+            self.replace_rendering(id, BoardKind::Document, content, provenance, Some(assets))
+                .await
+        })
+        .await
     }
     async fn get_project(&self, id: &NativeId) -> Result<Option<Project>, SourceError> {
-        Ok(self
-            .item_by_id(id)
-            .await?
-            .filter(|item| item.kind == BoardKind::Work(ItemKind::Project))
-            .map(|item| item.project()))
+        usage::operation("get_project", async move {
+            Ok(self
+                .item_by_id(id)
+                .await?
+                .filter(|item| item.kind == BoardKind::Work(ItemKind::Project))
+                .map(|item| item.project()))
+        })
+        .await
     }
     /// Every narrowed search and origin lookup asked, a page at a time, as aliased fields of one
     /// [`graphql::SEARCH_BATCH`] request a round — a search's issue search in an `s<n>` field,
@@ -16771,102 +16837,108 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         asks: &[(TaskQuery, PageRequest)],
     ) -> Vec<Result<Page<Task>, SourceError>> {
-        self.search_batched(asks).await
+        usage::operation("query_tasks_batch", async move {
+            self.search_batched(asks).await
+        })
+        .await
     }
     async fn query_tasks(
         &self,
         query: &TaskQuery,
         page: &PageRequest,
     ) -> Result<Page<Task>, SourceError> {
-        validate_page(page)?;
-        refuse_unsearchable(query)?;
-        // A closed issue reads `done`, `cancelled` or — closed for a reason that implies no
-        // category — `unknown`; every other category reads only off an open issue or a draft. So
-        // a status filter naming none of those three asks every issue search it sends for open
-        // issues alone; each candidate's category is still confirmed from its own item below.
-        let open_only = open_only(query);
-        // A projected value with no comment activity is asked of the board's own field filter
-        // below; with comment activity, the issue search keeps reading what it always read and
-        // each candidate's field is confirmed in process.
-        if query.origin.is_none()
-            && !matches!(query.project, ProjectFilter::Is(_))
-            && (query.projected.is_empty() || query.commented_since.is_some())
-            && let Some(also) = search_qualifiers(query)
-        {
-            return self.search_tasks(query, page, &also).await;
-        }
-
-        // A read narrowed to one project asks that project for its own tasks, so nothing
-        // about it costs what the rest of the board holds. A read carrying a text, metadata
-        // or origin predicate asks GitHub the narrower question those predicates are, and a
-        // read narrowed to comment activity alone asks the board's own issue search for the
-        // issues updated since, which is every issue a comment could have been written or
-        // edited on since. Every other task read is a question about the whole board and is
-        // answered by reading it.
-        let (held, membership) = match (&query.project, query.commented_since) {
-            (ProjectFilter::Is(project), _) => (
-                match self.held_task_children(project)? {
-                    // Taken as `project_children` takes the project's own sub-issue read: with
-                    // every item this process wrote under it since, and none it moved away.
-                    Some(held) => self.completed_with_written(
-                        held.into_iter()
-                            .filter(|child| child.parent.as_ref() == Some(project))
-                            .collect(),
-                        |own| own.parent.as_ref() == Some(project),
-                    )?,
-                    None => self.project_children(project).await?,
-                },
-                // Answered by where these items came from; see `task_matches`.
-                &ProjectFilter::Any,
-            ),
-            (ProjectFilter::Any | ProjectFilter::Orphans, None)
-                if !query.projected.is_empty() && query.origin.is_none() =>
+        usage::operation("query_tasks", async move {
+            validate_page(page)?;
+            refuse_unsearchable(query)?;
+            // A closed issue reads `done`, `cancelled` or — closed for a reason that implies no
+            // category — `unknown`; every other category reads only off an open issue or a draft. So
+            // a status filter naming none of those three asks every issue search it sends for open
+            // issues alone; each candidate's category is still confirmed from its own item below.
+            let open_only = open_only(query);
+            // A projected value with no comment activity is asked of the board's own field filter
+            // below; with comment activity, the issue search keeps reading what it always read and
+            // each candidate's field is confirmed in process.
+            if query.origin.is_none()
+                && !matches!(query.project, ProjectFilter::Is(_))
+                && (query.projected.is_empty() || query.commented_since.is_some())
+                && let Some(also) = search_qualifiers(query)
             {
-                (self.projected_candidates(query).await?, &query.project)
+                return self.search_tasks(query, page, &also).await;
             }
-            (ProjectFilter::Any | ProjectFilter::Orphans, since) => {
-                match (self.narrowed(query).await?, since) {
-                    (Some(narrowed), _) => (narrowed, &query.project),
-                    (None, Some(since)) => (self.updated_since(since).await?, &query.project),
-                    // The board's own items list every draft; only the search half, which
-                    // completes them with issues they lag behind on, is narrowed — a closed
-                    // issue that half leaves out is at no category the filter keeps.
-                    // Every category it keeps reads only off an open item, so it reads the
-                    // board's open items alone, through the board's own filter.
-                    (None, None) if open_items_only(query) => {
-                        (self.open_items().await?, &query.project)
+
+            // A read narrowed to one project asks that project for its own tasks, so nothing
+            // about it costs what the rest of the board holds. A read carrying a text, metadata
+            // or origin predicate asks GitHub the narrower question those predicates are, and a
+            // read narrowed to comment activity alone asks the board's own issue search for the
+            // issues updated since, which is every issue a comment could have been written or
+            // edited on since. Every other task read is a question about the whole board and is
+            // answered by reading it.
+            let (held, membership) = match (&query.project, query.commented_since) {
+                (ProjectFilter::Is(project), _) => (
+                    match self.held_task_children(project)? {
+                        // Taken as `project_children` takes the project's own sub-issue read: with
+                        // every item this process wrote under it since, and none it moved away.
+                        Some(held) => self.completed_with_written(
+                            held.into_iter()
+                                .filter(|child| child.parent.as_ref() == Some(project))
+                                .collect(),
+                            |own| own.parent.as_ref() == Some(project),
+                        )?,
+                        None => self.project_children(project).await?,
+                    },
+                    // Answered by where these items came from; see `task_matches`.
+                    &ProjectFilter::Any,
+                ),
+                (ProjectFilter::Any | ProjectFilter::Orphans, None)
+                    if !query.projected.is_empty() && query.origin.is_none() =>
+                {
+                    (self.projected_candidates(query).await?, &query.project)
+                }
+                (ProjectFilter::Any | ProjectFilter::Orphans, since) => {
+                    match (self.narrowed(query).await?, since) {
+                        (Some(narrowed), _) => (narrowed, &query.project),
+                        (None, Some(since)) => (self.updated_since(since).await?, &query.project),
+                        // The board's own items list every draft; only the search half, which
+                        // completes them with issues they lag behind on, is narrowed — a closed
+                        // issue that half leaves out is at no category the filter keeps.
+                        // Every category it keeps reads only off an open item, so it reads the
+                        // board's open items alone, through the board's own filter.
+                        (None, None) if open_items_only(query) => {
+                            (self.open_items().await?, &query.project)
+                        }
+                        (None, None) if open_only => (
+                            self.board_completed_by(Some(OPEN_QUALIFIER)).await?.items,
+                            &query.project,
+                        ),
+                        (None, None) => (self.board().await?.items, &query.project),
                     }
-                    (None, None) if open_only => (
-                        self.board_completed_by(Some(OPEN_QUALIFIER)).await?.items,
-                        &query.project,
-                    ),
-                    (None, None) => (self.board().await?.items, &query.project),
+                }
+            };
+            // Every candidate this read confirms by its comments is read together.
+            let candidates = self.comment_candidates(held.iter(), query, membership)?;
+            self.hold_comment_pages(&candidates).await?;
+            // Filtered before paged: a page of a filtered result is a page of the survivors,
+            // never the survivors of a page.
+            let mut tasks = Vec::new();
+            for item in held
+                .iter()
+                .filter(|item| item.kind == BoardKind::Work(ItemKind::Task))
+            {
+                let task = item.task()?;
+                if task_matches(&task, query, membership)
+                    && self.projected_holds(item, query)?
+                    && self.commented_since(item, query.commented_since).await?
+                {
+                    tasks.push(task);
                 }
             }
-        };
-        // Every candidate this read confirms by its comments is read together.
-        let candidates = self.comment_candidates(held.iter(), query, membership)?;
-        self.hold_comment_pages(&candidates).await?;
-        // Filtered before paged: a page of a filtered result is a page of the survivors,
-        // never the survivors of a page.
-        let mut tasks = Vec::new();
-        for item in held
-            .iter()
-            .filter(|item| item.kind == BoardKind::Work(ItemKind::Task))
-        {
-            let task = item.task()?;
-            if task_matches(&task, query, membership)
-                && self.projected_holds(item, query)?
-                && self.commented_since(item, query.commented_since).await?
-            {
-                tasks.push(task);
-            }
-        }
-        Ok(offset_page(
-            tasks,
-            numeric_cursor(page.cursor.as_ref())?,
-            page.limit.min(MAX_PAGE_SIZE) as usize,
-        ))
+            Ok(offset_page(
+                tasks,
+                numeric_cursor(page.cursor.as_ref())?,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            ))
+        })
+        .await
     }
     /// Read board pages directly, at the board connection's consistency. Unlike
     /// `query_tasks`, this does not complete a lagging board with issue search: a complete
@@ -16877,6 +16949,7 @@ impl TaskSource for GitHubProjectsSource {
         page: &PageRequest,
         comments: Option<&PageRequest>,
     ) -> Result<Page<TaskDetailRead>, SourceError> {
+        usage::operation("query_task_details", async move {
         let Some(comments) = comments else {
             let tasks = self.query_tasks(query, page).await?;
             return Ok(Page {
@@ -16981,6 +17054,7 @@ impl TaskSource for GitHubProjectsSource {
             });
         }
         Ok(Page { items, next })
+        }).await
     }
 
     async fn query_projects(
@@ -16988,149 +17062,167 @@ impl TaskSource for GitHubProjectsSource {
         query: &ProjectQuery,
         page: &PageRequest,
     ) -> Result<Page<Project>, SourceError> {
-        validate_page(page)?;
-        refuse_unsearchable_text(query.text.as_ref())?;
-        // The projects a board holds are found by an issue search scoped to that board,
-        // never by walking the board's own item connection: what tells a project from a
-        // task is the `parent` each issue carries, which costs nothing to read. A query
-        // carrying a text asks that search for the text too, so it reads the issues that
-        // hold it rather than every issue of the board. One carrying none, after a walk of the
-        // board's own items this command already finished, is answered from that walk's
-        // issues — the search's own answer, a draft being no issue — and reads nothing more.
-        let held = match self.text_searched(query.text.as_ref()).await? {
-            Some(searched) => searched,
-            None => match self.walked_whole()? {
-                Some(walked) => walked
-                    .into_iter()
-                    .filter(|item| item.content_kind == ContentKind::Issue)
-                    .collect(),
-                None => self.board_issues().await?,
-            },
-        };
-        let projects = held
-            .iter()
-            .filter(|item| item.kind == BoardKind::Work(ItemKind::Project))
-            .map(Resolved::project)
-            .filter(|project| project_matches(project, query))
-            .collect();
-        Ok(offset_page(
-            projects,
-            numeric_cursor(page.cursor.as_ref())?,
-            page.limit.min(MAX_PAGE_SIZE) as usize,
-        ))
+        usage::operation("query_projects", async move {
+            validate_page(page)?;
+            refuse_unsearchable_text(query.text.as_ref())?;
+            // The projects a board holds are found by an issue search scoped to that board,
+            // never by walking the board's own item connection: what tells a project from a
+            // task is the `parent` each issue carries, which costs nothing to read. A query
+            // carrying a text asks that search for the text too, so it reads the issues that
+            // hold it rather than every issue of the board. One carrying none, after a walk of the
+            // board's own items this command already finished, is answered from that walk's
+            // issues — the search's own answer, a draft being no issue — and reads nothing more.
+            let held = match self.text_searched(query.text.as_ref()).await? {
+                Some(searched) => searched,
+                None => match self.walked_whole()? {
+                    Some(walked) => walked
+                        .into_iter()
+                        .filter(|item| item.content_kind == ContentKind::Issue)
+                        .collect(),
+                    None => self.board_issues().await?,
+                },
+            };
+            let projects = held
+                .iter()
+                .filter(|item| item.kind == BoardKind::Work(ItemKind::Project))
+                .map(Resolved::project)
+                .filter(|project| project_matches(project, query))
+                .collect();
+            Ok(offset_page(
+                projects,
+                numeric_cursor(page.cursor.as_ref())?,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            ))
+        })
+        .await
     }
     async fn query_projects_by_origin(
         &self,
         origin: &str,
         page: &PageRequest,
     ) -> Result<Page<Project>, SourceError> {
-        validate_page(page)?;
-        let projects = self
-            .copied_from(origin, BoardKind::Work(ItemKind::Project))
-            .await?
-            .iter()
-            .map(Resolved::project)
-            .collect();
-        Ok(offset_page(
-            projects,
-            numeric_cursor(page.cursor.as_ref())?,
-            page.limit.min(MAX_PAGE_SIZE) as usize,
-        ))
+        usage::operation("query_projects_by_origin", async move {
+            validate_page(page)?;
+            let projects = self
+                .copied_from(origin, BoardKind::Work(ItemKind::Project))
+                .await?
+                .iter()
+                .map(Resolved::project)
+                .collect();
+            Ok(offset_page(
+                projects,
+                numeric_cursor(page.cursor.as_ref())?,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            ))
+        })
+        .await
     }
     async fn get_document(&self, id: &NativeId) -> Result<Option<Document>, SourceError> {
-        let Some(item) = self
-            .document_by_id(id)
-            .await?
-            .filter(|item| item.kind == BoardKind::Document)
-        else {
-            return Ok(None);
-        };
-        self.expected.read_document(&item);
-        Ok(Some(item.document()))
+        usage::operation("get_document", async move {
+            let Some(item) = self
+                .document_by_id(id)
+                .await?
+                .filter(|item| item.kind == BoardKind::Document)
+            else {
+                return Ok(None);
+            };
+            self.expected.read_document(&item);
+            Ok(Some(item.document()))
+        })
+        .await
     }
     async fn query_documents_by_origin(
         &self,
         origin: &str,
         page: &PageRequest,
     ) -> Result<Page<Document>, SourceError> {
-        validate_page(page)?;
-        let documents = self
-            .copied_from(origin, BoardKind::Document)
-            .await?
-            .iter()
-            .map(Resolved::document)
-            .collect();
-        Ok(offset_page(
-            documents,
-            numeric_cursor(page.cursor.as_ref())?,
-            page.limit.min(MAX_PAGE_SIZE) as usize,
-        ))
+        usage::operation("query_documents_by_origin", async move {
+            validate_page(page)?;
+            let documents = self
+                .copied_from(origin, BoardKind::Document)
+                .await?
+                .iter()
+                .map(Resolved::document)
+                .collect();
+            Ok(offset_page(
+                documents,
+                numeric_cursor(page.cursor.as_ref())?,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            ))
+        })
+        .await
     }
     async fn query_documents(
         &self,
         query: &DocumentQuery,
         page: &PageRequest,
     ) -> Result<Page<Document>, SourceError> {
-        validate_page(page)?;
-        // Narrowed to one project, this is the same sub-issue read a task list scoped to
-        // that project makes — a document filed under a project is a sub-issue of it too,
-        // and which of them come back is the kind this caller asked for. Unscoped, a query
-        // carrying a text asks the board-scoped issue search for it, as a task query does,
-        // and only one carrying none reads the board.
-        let (held, membership) = match &query.project {
-            ProjectFilter::Is(project) => (
-                self.project_children(project).await?,
-                // Answered by where these items came from; see `task_matches`.
-                &ProjectFilter::Any,
-            ),
-            ProjectFilter::Any | ProjectFilter::Orphans => {
-                refuse_unsearchable_text(query.text.as_ref())?;
-                match self.text_searched(query.text.as_ref()).await? {
-                    Some(searched) => (searched, &query.project),
-                    // A walk of the board's own items this command already finished holds
-                    // every document the board read would: see `Self::walked`.
-                    None => match self.walked_whole()? {
-                        Some(walked) => (walked, &query.project),
-                        None => (self.board().await?.items, &query.project),
-                    },
+        usage::operation("query_documents", async move {
+            validate_page(page)?;
+            // Narrowed to one project, this is the same sub-issue read a task list scoped to
+            // that project makes — a document filed under a project is a sub-issue of it too,
+            // and which of them come back is the kind this caller asked for. Unscoped, a query
+            // carrying a text asks the board-scoped issue search for it, as a task query does,
+            // and only one carrying none reads the board.
+            let (held, membership) = match &query.project {
+                ProjectFilter::Is(project) => (
+                    self.project_children(project).await?,
+                    // Answered by where these items came from; see `task_matches`.
+                    &ProjectFilter::Any,
+                ),
+                ProjectFilter::Any | ProjectFilter::Orphans => {
+                    refuse_unsearchable_text(query.text.as_ref())?;
+                    match self.text_searched(query.text.as_ref()).await? {
+                        Some(searched) => (searched, &query.project),
+                        // A walk of the board's own items this command already finished holds
+                        // every document the board read would: see `Self::walked`.
+                        None => match self.walked_whole()? {
+                            Some(walked) => (walked, &query.project),
+                            None => (self.board().await?.items, &query.project),
+                        },
+                    }
                 }
-            }
-        };
-        // Filtered before paged, exactly as a task read is: a page of a filtered result is
-        // a page of the survivors, never the survivors of a page.
-        let documents = held
-            .iter()
-            .filter(|item| item.kind == BoardKind::Document)
-            .map(Resolved::document)
-            .filter(|document| document_matches(document, query, membership))
-            .collect();
-        Ok(offset_page(
-            documents,
-            numeric_cursor(page.cursor.as_ref())?,
-            page.limit.min(MAX_PAGE_SIZE) as usize,
-        ))
+            };
+            // Filtered before paged, exactly as a task read is: a page of a filtered result is
+            // a page of the survivors, never the survivors of a page.
+            let documents = held
+                .iter()
+                .filter(|item| item.kind == BoardKind::Document)
+                .map(Resolved::document)
+                .filter(|document| document_matches(document, query, membership))
+                .collect();
+            Ok(offset_page(
+                documents,
+                numeric_cursor(page.cursor.as_ref())?,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            ))
+        })
+        .await
     }
     async fn labels(&self, page: &PageRequest) -> Result<Page<Label>, SourceError> {
-        validate_page(page)?;
-        let offset = numeric_cursor(page.cursor.as_ref())?;
-        let mut labels = self
-            .board()
-            .await?
-            .items
-            .into_iter()
-            .flat_map(|item| item.labels)
-            .fold(Vec::new(), |mut all, label| {
-                if !all.iter().any(|x: &Label| x.id == label.id) {
-                    all.push(label);
-                }
-                all
-            });
-        labels.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
-        Ok(offset_page(
-            labels,
-            offset,
-            page.limit.min(MAX_PAGE_SIZE) as usize,
-        ))
+        usage::operation("labels", async move {
+            validate_page(page)?;
+            let offset = numeric_cursor(page.cursor.as_ref())?;
+            let mut labels = self
+                .board()
+                .await?
+                .items
+                .into_iter()
+                .flat_map(|item| item.labels)
+                .fold(Vec::new(), |mut all, label| {
+                    if !all.iter().any(|x: &Label| x.id == label.id) {
+                        all.push(label);
+                    }
+                    all
+                });
+            labels.sort_by(|a, b| a.name.cmp(&b.name).then(a.id.0.cmp(&b.id.0)));
+            Ok(offset_page(
+                labels,
+                offset,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            ))
+        })
+        .await
     }
     async fn task_dependencies(
         &self,
@@ -17138,7 +17230,10 @@ impl TaskSource for GitHubProjectsSource {
         direction: Direction,
         page: &PageRequest,
     ) -> Result<Page<DependencyEdge>, SourceError> {
-        self.dependencies(id, ItemKind::Task, direction, page).await
+        usage::operation("task_dependencies", async move {
+            self.dependencies(id, ItemKind::Task, direction, page).await
+        })
+        .await
     }
     async fn project_dependencies(
         &self,
@@ -17146,8 +17241,11 @@ impl TaskSource for GitHubProjectsSource {
         direction: Direction,
         page: &PageRequest,
     ) -> Result<Page<DependencyEdge>, SourceError> {
-        self.dependencies(id, ItemKind::Project, direction, page)
-            .await
+        usage::operation("project_dependencies", async move {
+            self.dependencies(id, ItemKind::Project, direction, page)
+                .await
+        })
+        .await
     }
 
     fn writes(&self) -> WriteSupport {
@@ -17161,31 +17259,40 @@ impl TaskSource for GitHubProjectsSource {
     /// metadata slot under their reserved keys, in place of any caller metadata of those
     /// names.
     async fn write_task(&self, write: &ItemWrite<Task>) -> Result<NativeId, SourceError> {
-        if write.item.project.is_some() {
-            self.projectless()?;
-        }
-        self.write_task_assets(write, None)
-            .await
-            .map(|written| written.id)
+        usage::operation("write_task", async move {
+            if write.item.project.is_some() {
+                self.projectless()?;
+            }
+            self.write_task_assets(write, None)
+                .await
+                .map(|written| written.id)
+        })
+        .await
     }
 
     async fn read_ahead_origins_for_copy(&self, origins: &[String]) -> Result<(), SourceError> {
-        self.origins_ahead(origins).await
+        usage::operation("read_ahead_origins_for_copy", async move {
+            self.origins_ahead(origins).await
+        })
+        .await
     }
 
     async fn member_classifications(
         &self,
         project: &NativeId,
     ) -> Result<Option<Vec<(Classification, Vec<Repository>)>>, SourceError> {
-        Ok(self
-            .member_classes
-            .lock()
-            .map_err(|_| SourceError::Unavailable {
-                message: "a project's members held for its classification were left \
+        usage::operation("member_classifications", async move {
+            Ok(self
+                .member_classes
+                .lock()
+                .map_err(|_| SourceError::Unavailable {
+                    message: "a project's members held for its classification were left \
                           inconsistent; run the command again"
-                    .into(),
-            })?
-            .remove(project))
+                        .into(),
+                })?
+                .remove(project))
+        })
+        .await
     }
 
     /// The issue's own web address, as the `createIssue` that made it in this command answered
@@ -17216,6 +17323,7 @@ impl TaskSource for GitHubProjectsSource {
 
     // llmlint: ignore[invalid_states_unrepresentable] The signature is the plugin contract's additive `TaskSource::write_tasks`, which the manager approved taking `ItemWrite<Task>` as `write_task` does; a create-only input type would be a new contract type. A write naming an existing target is refused below before anything is sent.
     async fn write_tasks(&self, writes: &[ItemWrite<Task>]) -> Result<Vec<NativeId>, SourceError> {
+        usage::operation("write_tasks", async move {
         if writes.iter().any(|write| write.item.project.is_some()) {
             self.projectless()?;
         }
@@ -17248,6 +17356,7 @@ impl TaskSource for GitHubProjectsSource {
             return Ok(created);
         }
         self.create_together(writes).await
+        }).await
     }
 
     fn begin_deferred_writes(&self) {
@@ -17257,8 +17366,11 @@ impl TaskSource for GitHubProjectsSource {
     }
 
     async fn finish_writes(&self) -> Result<(), SourceError> {
-        self.send_held_updates().await?;
-        self.send_held_back().await
+        usage::operation("finish_writes", async move {
+            self.send_held_updates().await?;
+            self.send_held_back().await
+        })
+        .await
     }
 
     async fn write_task_with_assets(
@@ -17267,32 +17379,38 @@ impl TaskSource for GitHubProjectsSource {
         _answers: Option<&BTreeMap<String, Value>>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
-        self.write_task_assets(write, Some(assets)).await
+        usage::operation("write_task_with_assets", async move {
+            self.write_task_assets(write, Some(assets)).await
+        })
+        .await
     }
 
     async fn write_project(&self, write: &ItemWrite<Project>) -> Result<NativeId, SourceError> {
-        self.projectless()?;
-        self.write_item(
-            &Incoming {
-                written: Written::Work(ItemKind::Project, &write.item.status),
-                title: &write.item.title,
-                content: write.item.content.as_deref(),
-                assets: None,
-                labels: &write.item.labels,
-                metadata: &write.item.metadata,
-                repositories: &write.item.repositories,
-                classification: write.item.classification,
-                parent: None,
-                delivers: &[],
-                delivered_by: &[],
-                priority: None,
-                assignees: None,
-            },
-            write.target.as_ref(),
-            &write.depends_on,
-        )
+        usage::operation("write_project", async move {
+            self.projectless()?;
+            self.write_item(
+                &Incoming {
+                    written: Written::Work(ItemKind::Project, &write.item.status),
+                    title: &write.item.title,
+                    content: write.item.content.as_deref(),
+                    assets: None,
+                    labels: &write.item.labels,
+                    metadata: &write.item.metadata,
+                    repositories: &write.item.repositories,
+                    classification: write.item.classification,
+                    parent: None,
+                    delivers: &[],
+                    delivered_by: &[],
+                    priority: None,
+                    assignees: None,
+                },
+                write.target.as_ref(),
+                &write.depends_on,
+            )
+            .await
+            .map(|written| written.id)
+        })
         .await
-        .map(|written| written.id)
     }
 
     fn task_body_size(
@@ -17355,9 +17473,12 @@ impl TaskSource for GitHubProjectsSource {
     /// naming an issue this board does not hold is refused rather than created, and an
     /// issue this call created is taken back when the rest of the write fails.
     async fn write_document(&self, write: &ItemWrite<Document>) -> Result<NativeId, SourceError> {
-        self.write_document_assets(write, None)
-            .await
-            .map(|written| written.id)
+        usage::operation("write_document", async move {
+            self.write_document_assets(write, None)
+                .await
+                .map(|written| written.id)
+        })
+        .await
     }
 
     async fn write_document_with_assets(
@@ -17366,7 +17487,10 @@ impl TaskSource for GitHubProjectsSource {
         _answers: Option<&BTreeMap<String, Value>>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
-        self.write_document_assets(write, Some(assets)).await
+        usage::operation("write_document_with_assets", async move {
+            self.write_document_assets(write, Some(assets)).await
+        })
+        .await
     }
 
     /// The assets of a create uploaded ahead of it, into the repository the create files in;
@@ -17376,11 +17500,14 @@ impl TaskSource for GitHubProjectsSource {
         write: &ItemWrite<Task>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
-        if write.target.is_some() {
-            return Ok(None);
-        }
-        let incoming = self.task_incoming(write, Some(assets))?;
-        self.upload_ahead(&incoming, assets).await.map(Some)
+        usage::operation("upload_task_assets", async move {
+            if write.target.is_some() {
+                return Ok(None);
+            }
+            let incoming = self.task_incoming(write, Some(assets))?;
+            self.upload_ahead(&incoming, assets).await.map(Some)
+        })
+        .await
     }
 
     /// As [`TaskSource::upload_task_assets`], for a document.
@@ -17389,12 +17516,15 @@ impl TaskSource for GitHubProjectsSource {
         write: &ItemWrite<Document>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetUploads>, SourceError> {
-        if write.target.is_some() {
-            return Ok(None);
-        }
-        self.upload_ahead(&document_incoming(write, Some(assets)), assets)
-            .await
-            .map(Some)
+        usage::operation("upload_document_assets", async move {
+            if write.target.is_some() {
+                return Ok(None);
+            }
+            self.upload_ahead(&document_incoming(write, Some(assets)), assets)
+                .await
+                .map(Some)
+        })
+        .await
     }
 
     /// Refused exactly as the write refuses it, from what the write reads: the mapping first,
@@ -17411,39 +17541,42 @@ impl TaskSource for GitHubProjectsSource {
         category: StatusCategory,
         target: Option<&NativeId>,
     ) -> Result<(), SourceError> {
-        let status = self.resolved_target(kind, category)?;
-        if status.option().is_none() {
-            return Ok(());
-        }
-        let fields = match target {
-            Some(target) => {
-                // A target this board does not hold is the write's own refusal to make.
-                let Some(item) = self.bound_item(target).await? else {
-                    return Ok(());
-                };
-                self.resolved_cache()?.insert(target.clone(), item.clone());
-                // Only the `Status` field decides whether the write can land.
-                self.fields_for(Some(&item), false, true, false)
-                    .await?
-                    .fields
+        usage::operation("check_status_write", async move {
+            let status = self.resolved_target(kind, category)?;
+            if status.option().is_none() {
+                return Ok(());
             }
-            None => {
-                let held = self
-                    .board_cache()?
-                    .as_ref()
-                    .map(|board| board.fields.clone());
-                match held.or_else(|| {
-                    self.fields_cache()
-                        .ok()
-                        .and_then(|cache| cache.as_ref().map(|board| board.fields.clone()))
-                }) {
-                    Some(fields) => fields,
-                    None => return Ok(()),
+            let fields = match target {
+                Some(target) => {
+                    // A target this board does not hold is the write's own refusal to make.
+                    let Some(item) = self.bound_item(target).await? else {
+                        return Ok(());
+                    };
+                    self.resolved_cache()?.insert(target.clone(), item.clone());
+                    // Only the `Status` field decides whether the write can land.
+                    self.fields_for(Some(&item), false, true, false)
+                        .await?
+                        .fields
                 }
-            }
-        };
-        self.column_for(&fields, kind, category, &status)
-            .map(|_| ())
+                None => {
+                    let held = self
+                        .board_cache()?
+                        .as_ref()
+                        .map(|board| board.fields.clone());
+                    match held.or_else(|| {
+                        self.fields_cache()
+                            .ok()
+                            .and_then(|cache| cache.as_ref().map(|board| board.fields.clone()))
+                    }) {
+                        Some(fields) => fields,
+                        None => return Ok(()),
+                    }
+                }
+            };
+            self.column_for(&fields, kind, category, &status)
+                .map(|_| ())
+        })
+        .await
     }
 
     /// Whether this instance's resolved mapping — its `status_mapping` over the shipped
@@ -17486,7 +17619,10 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         category: StatusCategory,
     ) -> Result<Option<Status>, SourceError> {
-        self.set_status(id, ItemKind::Task, category).await
+        usage::operation("set_task_status", async move {
+            self.set_status(id, ItemKind::Task, category).await
+        })
+        .await
     }
 
     /// Set one task's status and answer the task with it, reading the item once: the read the
@@ -17498,29 +17634,32 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         category: StatusCategory,
     ) -> Result<Option<Task>, SourceError> {
-        // Refused before anything is read, in the words the write itself refuses it.
-        self.resolved_target(ItemKind::Task, category)?;
-        let Some(item) = self
-            .bound_item(id)
-            .await?
-            .filter(|item| item.kind == BoardKind::Work(ItemKind::Task))
-        else {
-            return Ok(None);
-        };
-        let mut task = item.task()?;
-        self.held_cache
-            .lock()
-            .map_err(|_| SourceError::Unavailable {
-                message: "items read by issue reference were left inconsistent; run the \
+        usage::operation("set_task_status_reading", async move {
+            // Refused before anything is read, in the words the write itself refuses it.
+            self.resolved_target(ItemKind::Task, category)?;
+            let Some(item) = self
+                .bound_item(id)
+                .await?
+                .filter(|item| item.kind == BoardKind::Work(ItemKind::Task))
+            else {
+                return Ok(None);
+            };
+            let mut task = item.task()?;
+            self.held_cache
+                .lock()
+                .map_err(|_| SourceError::Unavailable {
+                    message: "items read by issue reference were left inconsistent; run the \
                           command again"
-                    .into(),
-            })?
-            .insert(id.clone(), item);
-        let Some(status) = self.set_status(id, ItemKind::Task, category).await? else {
-            return Ok(None);
-        };
-        task.status = status;
-        Ok(Some(task))
+                        .into(),
+                })?
+                .insert(id.clone(), item);
+            let Some(status) = self.set_status(id, ItemKind::Task, category).await? else {
+                return Ok(None);
+            };
+            task.status = status;
+            Ok(Some(task))
+        })
+        .await
     }
 
     /// Set one project's status alone, by exactly the paired write a task's status takes, for
@@ -17534,20 +17673,26 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         category: StatusCategory,
     ) -> Result<Option<Status>, SourceError> {
-        self.projectless()?;
-        self.set_status(id, ItemKind::Project, category).await
+        usage::operation("set_project_status", async move {
+            self.projectless()?;
+            self.set_status(id, ItemKind::Project, category).await
+        })
+        .await
     }
 
     /// Every task and project whose card contradicts its issue's closure, read through the
     /// board's own `is:closed` filter; see [`TaskSource::status_contradictions`].
     async fn status_contradictions(&self) -> Result<Vec<StatusContradiction>, SourceError> {
-        self.contradictions().await
+        usage::operation("status_contradictions", async move {
+            self.contradictions().await
+        })
+        .await
     }
 
     /// What this board holds for each issue reference, one request per fifty of them; see
     /// [`TaskSource::issue_holdings`].
     async fn issue_holdings(&self, issues: &[IssueRef]) -> Result<Vec<IssueHolding>, SourceError> {
-        self.holdings(issues).await
+        usage::operation("issue_holdings", async move { self.holdings(issues).await }).await
     }
 
     /// Set one task's priority alone: one `updateProjectV2ItemFieldValue` selecting the
@@ -17558,7 +17703,10 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         priority: Priority,
     ) -> Result<Option<Priority>, SourceError> {
-        self.set_priority(id, priority).await
+        usage::operation("set_task_priority", async move {
+            self.set_priority(id, priority).await
+        })
+        .await
     }
 
     /// Replace one task's content with a single body update that keeps the metadata slot
@@ -17568,7 +17716,10 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         content: &str,
     ) -> Result<Option<()>, SourceError> {
-        self.replace_content(id, content).await
+        usage::operation("set_task_content", async move {
+            self.replace_content(id, content).await
+        })
+        .await
     }
 
     /// Replace one task issue's content and its provenance slot entry with a single body
@@ -17580,15 +17731,18 @@ impl TaskSource for GitHubProjectsSource {
         provenance: &Value,
         _answers: &BTreeMap<String, Value>,
     ) -> Result<Option<()>, SourceError> {
-        self.replace_rendering(
-            id,
-            BoardKind::Work(ItemKind::Task),
-            content,
-            provenance,
-            None,
-        )
+        usage::operation("set_task_rendering", async move {
+            self.replace_rendering(
+                id,
+                BoardKind::Work(ItemKind::Task),
+                content,
+                provenance,
+                None,
+            )
+            .await
+            .map(|written| written.map(|_| ()))
+        })
         .await
-        .map(|written| written.map(|_| ()))
     }
 
     /// Replace one design-document issue's content and its provenance slot entry, on exactly
@@ -17600,9 +17754,12 @@ impl TaskSource for GitHubProjectsSource {
         provenance: &Value,
         _answers: &BTreeMap<String, Value>,
     ) -> Result<Option<()>, SourceError> {
-        self.replace_rendering(id, BoardKind::Document, content, provenance, None)
-            .await
-            .map(|written| written.map(|_| ()))
+        usage::operation("set_document_rendering", async move {
+            self.replace_rendering(id, BoardKind::Document, content, provenance, None)
+                .await
+                .map(|written| written.map(|_| ()))
+        })
+        .await
     }
 
     /// Replace one project issue's content and its provenance slot entry, on exactly the
@@ -17614,16 +17771,19 @@ impl TaskSource for GitHubProjectsSource {
         provenance: &Value,
         _answers: &BTreeMap<String, Value>,
     ) -> Result<Option<()>, SourceError> {
-        self.projectless()?;
-        self.replace_rendering(
-            id,
-            BoardKind::Work(ItemKind::Project),
-            content,
-            provenance,
-            None,
-        )
+        usage::operation("set_project_rendering", async move {
+            self.projectless()?;
+            self.replace_rendering(
+                id,
+                BoardKind::Work(ItemKind::Project),
+                content,
+                provenance,
+                None,
+            )
+            .await
+            .map(|written| written.map(|_| ()))
+        })
         .await
-        .map(|written| written.map(|_| ()))
     }
 
     /// Apply a targeted update with one read of the item and a write only for what differs:
@@ -17634,7 +17794,10 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         update: &TaskUpdate,
     ) -> Result<Option<TaskUpdateOutcome>, SourceError> {
-        self.targeted_update(id, update).await
+        usage::operation("update_task", async move {
+            self.targeted_update(id, update).await
+        })
+        .await
     }
 
     /// Each issue's sub-issue parent and children and its links, read in batches.
@@ -17642,14 +17805,18 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         ids: &[NativeId],
     ) -> Vec<Result<Option<onetaskgraph_plugin_api::Relations>, SourceError>> {
-        self.relations_of(ids).await
+        usage::operation(
+            "read_relations",
+            async move { self.relations_of(ids).await },
+        )
+        .await
     }
 
     async fn set_parents(
         &self,
         writes: &[onetaskgraph_plugin_api::ParentWrite],
     ) -> Vec<Result<onetaskgraph_plugin_api::ParentAnswer, SourceError>> {
-        self.parents_set(writes).await
+        usage::operation("set_parents", async move { self.parents_set(writes).await }).await
     }
 
     fn link_types(&self) -> onetaskgraph_plugin_api::LinkTypes {
@@ -17660,15 +17827,21 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         links: &[onetaskgraph_plugin_api::NativeLink],
     ) -> Vec<Result<(), SourceError>> {
-        self.native_links(links, relations::NativeWrite::Add).await
+        usage::operation("add_native_links", async move {
+            self.native_links(links, relations::NativeWrite::Add).await
+        })
+        .await
     }
 
     async fn remove_native_links(
         &self,
         links: &[onetaskgraph_plugin_api::NativeLink],
     ) -> Vec<Result<(), SourceError>> {
-        self.native_links(links, relations::NativeWrite::Remove)
-            .await
+        usage::operation("remove_native_links", async move {
+            self.native_links(links, relations::NativeWrite::Remove)
+                .await
+        })
+        .await
     }
 
     /// Every task read together — [`DETAIL_BATCH`] to a [`graphql::ISSUE_DETAILS`] request —
@@ -17689,7 +17862,10 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         updates: &[onetaskgraph_plugin_api::BatchUpdate],
     ) -> Vec<Result<onetaskgraph_plugin_api::BatchAnswer<TaskUpdateOutcome>, SourceError>> {
-        self.updates_batched(updates).await
+        usage::operation("update_tasks", async move {
+            self.updates_batched(updates).await
+        })
+        .await
     }
 
     /// Replace one task's `delivered_by` with a single body update that changes the
@@ -17699,7 +17875,10 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         delivered_by: &[TaskRef],
     ) -> Result<Option<()>, SourceError> {
-        self.replace_delivered_by(id, delivered_by).await
+        usage::operation("set_delivered_by", async move {
+            self.replace_delivered_by(id, delivered_by).await
+        })
+        .await
     }
 
     /// Set one key of one task issue's metadata with a single body update that changes the
@@ -17711,11 +17890,13 @@ impl TaskSource for GitHubProjectsSource {
         key: &MetadataKey,
         value: &Value,
     ) -> Result<Option<Task>, SourceError> {
-        Ok(self
-            .set_slot_key(id, BoardKind::Work(ItemKind::Task), key, value)
-            .await?
-            .map(|item| item.task())
-            .transpose()?)
+        usage::operation("set_task_metadata", async move {
+            self.set_slot_key(id, BoardKind::Work(ItemKind::Task), key, value)
+                .await?
+                .map(|item| item.task())
+                .transpose()
+        })
+        .await
     }
 
     /// Set one key of one project issue's metadata, on exactly the terms of
@@ -17726,11 +17907,14 @@ impl TaskSource for GitHubProjectsSource {
         key: &MetadataKey,
         value: &Value,
     ) -> Result<Option<Project>, SourceError> {
-        self.projectless()?;
-        Ok(self
-            .set_slot_key(id, BoardKind::Work(ItemKind::Project), key, value)
-            .await?
-            .map(|item| item.project()))
+        usage::operation("set_project_metadata", async move {
+            self.projectless()?;
+            Ok(self
+                .set_slot_key(id, BoardKind::Work(ItemKind::Project), key, value)
+                .await?
+                .map(|item| item.project()))
+        })
+        .await
     }
 
     /// Set one key of one design-document issue's metadata, on exactly the terms of
@@ -17741,10 +17925,13 @@ impl TaskSource for GitHubProjectsSource {
         key: &MetadataKey,
         value: &Value,
     ) -> Result<Option<Document>, SourceError> {
-        Ok(self
-            .set_slot_key(id, BoardKind::Document, key, value)
-            .await?
-            .map(|item| item.document()))
+        usage::operation("set_document_metadata", async move {
+            Ok(self
+                .set_slot_key(id, BoardKind::Document, key, value)
+                .await?
+                .map(|item| item.document()))
+        })
+        .await
     }
 
     /// Take one key out of one issue's metadata slot with a single body update that changes the
@@ -17755,38 +17942,46 @@ impl TaskSource for GitHubProjectsSource {
         id: &NativeId,
         key: &MetadataKey,
     ) -> Result<Option<Option<String>>, SourceError> {
-        let kind = match record {
-            onetaskgraph_plugin_api::MetadataRecord::Task => BoardKind::Work(ItemKind::Task),
-            onetaskgraph_plugin_api::MetadataRecord::Project => BoardKind::Work(ItemKind::Project),
-            onetaskgraph_plugin_api::MetadataRecord::Document => BoardKind::Document,
-        };
-        let Some(mut item) = self.bound_item(id).await?.filter(|item| item.kind == kind) else {
-            return Ok(None);
-        };
-        if item.slot.contains_key(key.as_str()) {
-            let mut slot = item.slot.clone();
-            slot.remove(key.as_str());
-            self.write_slot(&mut item, &slot).await?;
-            self.remember_written(item.clone(), false)?;
-        }
-        Ok(Some(match record {
-            onetaskgraph_plugin_api::MetadataRecord::Task => item.task()?.version,
-            onetaskgraph_plugin_api::MetadataRecord::Project => item.project().version,
-            onetaskgraph_plugin_api::MetadataRecord::Document => item.document().version,
-        }))
+        usage::operation("remove_record_metadata", async move {
+            let kind = match record {
+                onetaskgraph_plugin_api::MetadataRecord::Task => BoardKind::Work(ItemKind::Task),
+                onetaskgraph_plugin_api::MetadataRecord::Project => {
+                    BoardKind::Work(ItemKind::Project)
+                }
+                onetaskgraph_plugin_api::MetadataRecord::Document => BoardKind::Document,
+            };
+            let Some(mut item) = self.bound_item(id).await?.filter(|item| item.kind == kind) else {
+                return Ok(None);
+            };
+            if item.slot.contains_key(key.as_str()) {
+                let mut slot = item.slot.clone();
+                slot.remove(key.as_str());
+                self.write_slot(&mut item, &slot).await?;
+                self.remember_written(item.clone(), false)?;
+            }
+            Ok(Some(match record {
+                onetaskgraph_plugin_api::MetadataRecord::Task => item.task()?.version,
+                onetaskgraph_plugin_api::MetadataRecord::Project => item.project().version,
+                onetaskgraph_plugin_api::MetadataRecord::Document => item.document().version,
+            }))
+        })
+        .await
     }
 
     async fn delete_task(&self, id: &NativeId) -> Result<(), SourceError> {
-        self.delete_item(id).await
+        usage::operation("delete_task", async move { self.delete_item(id).await }).await
     }
 
     async fn delete_project(&self, id: &NativeId) -> Result<(), SourceError> {
-        self.projectless()?;
-        self.delete_item(id).await
+        usage::operation("delete_project", async move {
+            self.projectless()?;
+            self.delete_item(id).await
+        })
+        .await
     }
 
     async fn delete_document(&self, id: &NativeId) -> Result<(), SourceError> {
-        self.delete_item(id).await
+        usage::operation("delete_document", async move { self.delete_item(id).await }).await
     }
 
     /// One page of the task issue's own comments, walked by GitHub's own cursor.
@@ -17802,31 +17997,34 @@ impl TaskSource for GitHubProjectsSource {
         task: &NativeId,
         page: &PageRequest,
     ) -> Result<Option<Page<Comment>>, SourceError> {
-        validate_page(page)?;
-        let cached = self.resolved_cache()?.get(task).cloned();
-        if let Some(item) = cached {
-            if item.kind != BoardKind::Work(ItemKind::Task) {
-                return Ok(None);
+        usage::operation("task_comments", async move {
+            validate_page(page)?;
+            let cached = self.resolved_cache()?.get(task).cloned();
+            if let Some(item) = cached {
+                if item.kind != BoardKind::Work(ItemKind::Task) {
+                    return Ok(None);
+                }
+                if item.content_kind == ContentKind::DraftIssue {
+                    return Err(self.draft_has_no_comments(task));
+                }
             }
-            if item.content_kind == ContentKind::DraftIssue {
-                return Err(self.draft_has_no_comments(task));
+            // The first page a comment-activity read just read of this task, at the size asked, is
+            // that read's answer: taken, so it answers once.
+            if page.cursor.is_none()
+                && page.limit >= MAX_PAGE_SIZE
+                && let Some(held) = self.held_comments()?.remove(task)
+            {
+                return Ok(Some(held));
             }
-        }
-        // The first page a comment-activity read just read of this task, at the size asked, is
-        // that read's answer: taken, so it answers once.
-        if page.cursor.is_none()
-            && page.limit >= MAX_PAGE_SIZE
-            && let Some(held) = self.held_comments()?.remove(task)
-        {
-            return Ok(Some(held));
-        }
-        match self.issue_detail(task, page).await? {
-            Some(TaskDetailRead {
-                comments: Some(comments),
-                ..
-            }) => comments,
-            _ => Ok(None),
-        }
+            match self.issue_detail(task, page).await? {
+                Some(TaskDetailRead {
+                    comments: Some(comments),
+                    ..
+                }) => comments,
+                _ => Ok(None),
+            }
+        })
+        .await
     }
 
     /// Every id's task, with the first page of its comments when `comments` names it:
@@ -17837,48 +18035,51 @@ impl TaskSource for GitHubProjectsSource {
         ids: &[NativeId],
         comments: Option<&PageRequest>,
     ) -> Vec<Result<Option<TaskDetailRead>, SourceError>> {
-        if let Some(page) = comments
-            && let Err(error) = validate_page(page)
-        {
-            return ids.iter().map(|_| Err(error.clone())).collect();
-        }
-        // A first page of comments a comment-activity read of this command already read, beside
-        // the issue that read resolved, is that read's answer — taken, so it answers once — and
-        // only the rest are asked of GitHub: a listing's comments are then read once, not twice.
-        let mut answers: Vec<Option<Result<Option<TaskDetailRead>, SourceError>>> =
-            ids.iter().map(|_| None).collect();
-        if let Some(page) = comments
-            && page.cursor.is_none()
-            && page.limit >= MAX_PAGE_SIZE
-        {
-            for (at, id) in ids.iter().enumerate() {
-                answers[at] = self.held_detail(id);
+        usage::operation("get_task_details", async move {
+            if let Some(page) = comments
+                && let Err(error) = validate_page(page)
+            {
+                return ids.iter().map(|_| Err(error.clone())).collect();
             }
-        }
-        let unheld: Vec<NativeId> = ids
-            .iter()
-            .zip(&answers)
-            .filter(|(_, answer)| answer.is_none())
-            .map(|(id, _)| id.clone())
-            .collect();
-        let mut read = match (unheld.as_slice(), comments) {
-            ([], _) => Vec::new(),
-            ([id], Some(page)) => vec![self.issue_detail(id, page).await],
-            ([id], None) => vec![self.task_read(id).await],
-            _ => self.issue_details(&unheld, comments).await,
-        }
-        .into_iter();
-        answers
-            .into_iter()
-            .map(|answer| match answer {
-                Some(answer) => answer,
-                None => read.next().unwrap_or_else(|| {
-                    Err(SourceError::Malformed {
-                        message: "GitHub answered fewer issues than were asked for".into(),
-                    })
-                }),
-            })
-            .collect()
+            // A first page of comments a comment-activity read of this command already read, beside
+            // the issue that read resolved, is that read's answer — taken, so it answers once — and
+            // only the rest are asked of GitHub: a listing's comments are then read once, not twice.
+            let mut answers: Vec<Option<Result<Option<TaskDetailRead>, SourceError>>> =
+                ids.iter().map(|_| None).collect();
+            if let Some(page) = comments
+                && page.cursor.is_none()
+                && page.limit >= MAX_PAGE_SIZE
+            {
+                for (at, id) in ids.iter().enumerate() {
+                    answers[at] = self.held_detail(id);
+                }
+            }
+            let unheld: Vec<NativeId> = ids
+                .iter()
+                .zip(&answers)
+                .filter(|(_, answer)| answer.is_none())
+                .map(|(id, _)| id.clone())
+                .collect();
+            let mut read = match (unheld.as_slice(), comments) {
+                ([], _) => Vec::new(),
+                ([id], Some(page)) => vec![self.issue_detail(id, page).await],
+                ([id], None) => vec![self.task_read(id).await],
+                _ => self.issue_details(&unheld, comments).await,
+            }
+            .into_iter();
+            answers
+                .into_iter()
+                .map(|answer| match answer {
+                    Some(answer) => answer,
+                    None => read.next().unwrap_or_else(|| {
+                        Err(SourceError::Malformed {
+                            message: "GitHub answered fewer issues than were asked for".into(),
+                        })
+                    }),
+                })
+                .collect()
+        })
+        .await
     }
 
     /// Every id's task with the first page of its comments and its `blockedBy`, as a copy reads
@@ -17889,46 +18090,49 @@ impl TaskSource for GitHubProjectsSource {
         ids: &[NativeId],
         comments: &PageRequest,
     ) -> Vec<Result<Option<TaskDetailRead>, SourceError>> {
-        // A page past the first is a page of one task's comments, which the detail read of it
-        // alone answers.
-        if comments.cursor.is_some() {
-            return self.get_task_details(ids, Some(comments)).await;
-        }
-        if let Err(error) = validate_page(comments) {
-            return ids.iter().map(|_| Err(error.clone())).collect();
-        }
-        let mut read = Vec::with_capacity(ids.len());
-        for batch in ids.chunks(COPY_DETAIL_BATCH) {
-            match self
-                .graphql(
-                    graphql::ISSUE_COPY_DETAILS,
-                    copy_detail_batch(batch, comments, false),
-                )
-                .await
-            {
-                Ok(data) => {
-                    for (slot, id) in batch.iter().enumerate() {
-                        let read_one = match data.get(format!("i{slot}")) {
-                            Some(node) => self.detail_of(id, node, true, None).await,
-                            None => Err(SourceError::Malformed {
-                                message: format!(
-                                    "GitHub answered a batch read with no item for {}",
-                                    id.0
-                                ),
-                            }),
-                        };
-                        read.push(read_one);
-                    }
-                }
-                Err(error) if unresolvable_node(&error) => {
-                    for id in batch {
-                        read.push(self.issue_detail(id, comments).await);
-                    }
-                }
-                Err(error) => read.extend(batch.iter().map(|_| Err(error.clone()))),
+        usage::operation("get_task_details_for_copy", async move {
+            // A page past the first is a page of one task's comments, which the detail read of it
+            // alone answers.
+            if comments.cursor.is_some() {
+                return self.get_task_details(ids, Some(comments)).await;
             }
-        }
-        read
+            if let Err(error) = validate_page(comments) {
+                return ids.iter().map(|_| Err(error.clone())).collect();
+            }
+            let mut read = Vec::with_capacity(ids.len());
+            for batch in ids.chunks(COPY_DETAIL_BATCH) {
+                match self
+                    .graphql(
+                        graphql::ISSUE_COPY_DETAILS,
+                        copy_detail_batch(batch, comments, false),
+                    )
+                    .await
+                {
+                    Ok(data) => {
+                        for (slot, id) in batch.iter().enumerate() {
+                            let read_one = match data.get(format!("i{slot}")) {
+                                Some(node) => self.detail_of(id, node, true, None).await,
+                                None => Err(SourceError::Malformed {
+                                    message: format!(
+                                        "GitHub answered a batch read with no item for {}",
+                                        id.0
+                                    ),
+                                }),
+                            };
+                            read.push(read_one);
+                        }
+                    }
+                    Err(error) if unresolvable_node(&error) => {
+                        for id in batch {
+                            read.push(self.issue_detail(id, comments).await);
+                        }
+                    }
+                    Err(error) => read.extend(batch.iter().map(|_| Err(error.clone()))),
+                }
+            }
+            read
+        })
+        .await
     }
 
     /// Every id's item, whatever kind it is, read [`COPY_DETAIL_BATCH`] at a time with
@@ -17942,174 +18146,178 @@ impl TaskSource for GitHubProjectsSource {
     /// so each of its ids is read on its own and answered as that read answers; a draft, and an
     /// answer naming another issue than the one asked for, are left to their own reads too.
     async fn read_ahead_for_copy(&self, ids: &[NativeId]) -> Result<(), SourceError> {
-        // The origins asked just before go out now, beside the members of the one project this
-        // names when it names one; a project those origins answered whole is held for its next
-        // read by id rather than read again here.
-        let hinted = match ids {
-            [one] => Some(one),
-            _ => None,
-        };
-        self.send_pending_origins(hinted).await?;
-        if let Some(project) = hinted {
-            let answered = self.resolved_cache()?.get(project).cloned();
-            if let Some(answered) = answered
-                && answered.kind == BoardKind::Work(ItemKind::Project)
-            {
-                self.read_ahead()?.insert(project.clone(), Some(answered));
-                return Ok(());
-            }
-        }
-        let mut unread: Vec<NativeId> = Vec::new();
-        // Read whole by a listing of its project in this command, which a mutation naming it
-        // would have dropped: held as a batch would have held it, once every batch is answered.
-        let mut listed: Vec<NativeId> = Vec::new();
-        {
-            let created = self.created()?;
-            let held = self.read_ahead()?;
-            let carried = self.carried()?;
-            for id in ids {
-                if unread.contains(id)
-                    || listed.contains(id)
-                    || held.contains_key(id)
-                    || created.iter().any(|own| own.id == *id)
+        usage::operation("read_ahead_for_copy", async move {
+            // The origins asked just before go out now, beside the members of the one project this
+            // names when it names one; a project those origins answered whole is held for its next
+            // read by id rather than read again here.
+            let hinted = match ids {
+                [one] => Some(one),
+                _ => None,
+            };
+            self.send_pending_origins(hinted).await?;
+            if let Some(project) = hinted {
+                let answered = self.resolved_cache()?.get(project).cloned();
+                if let Some(answered) = answered
+                    && answered.kind == BoardKind::Work(ItemKind::Project)
                 {
-                    continue;
-                }
-                // An issue a listing carried without the whole of what blocks it is read in a
-                // batch too, which carries that, rather than having its dependency read sent
-                // on its own once the copy reconciles its edges.
-                let whole = carried.get(id).is_some_and(|item| {
-                    item.content_kind != ContentKind::Issue || item.blocked_by.is_some()
-                });
-                if whole {
-                    listed.push(id.clone());
-                } else {
-                    unread.push(id.clone());
+                    self.read_ahead()?.insert(project.clone(), Some(answered));
+                    return Ok(());
                 }
             }
-        }
-        // Nothing of an item's comments is wanted here: the smallest page keeps the read to
-        // what the item itself costs.
-        let comments = PageRequest {
-            cursor: None,
-            limit: 1,
-        };
-        // Held only once every batch has been answered, so a read-ahead that fails part way
-        // holds nothing — what a listing carried included, which stays carried — and every
-        // item is read on its own, as the method promises.
-        let mut read: Vec<(NativeId, Option<Resolved>)> = Vec::new();
-        // The issues the first id names as sub-issues, as `ISSUE_COPY_DETAILS`'s `children`
-        // answered them: what a project copy's orphan check asks, when that first id is its
-        // project.
-        let mut children: Option<(NativeId, Vec<(String, String)>)> = None;
-        for (index, batch) in unread.chunks(COPY_DETAIL_BATCH).enumerate() {
-            let data = match self
-                .graphql(
-                    graphql::ISSUE_COPY_DETAILS,
-                    copy_detail_batch(batch, &comments, index == 0),
-                )
-                .await
+            let mut unread: Vec<NativeId> = Vec::new();
+            // Read whole by a listing of its project in this command, which a mutation naming it
+            // would have dropped: held as a batch would have held it, once every batch is answered.
+            let mut listed: Vec<NativeId> = Vec::new();
             {
-                Ok(data) => data,
-                Err(error) if unresolvable_node(&error) => continue,
-                Err(error) => return Err(error),
-            };
-            for (slot, id) in batch.iter().enumerate() {
-                let Some(node) = data.get(format!("i{slot}")) else {
-                    continue;
-                };
-                let held = if node.is_null() {
-                    None
-                } else {
-                    match optional_str(node, "__typename")? {
-                        Some("DraftIssue") => continue,
-                        Some("Issue") if required_str(node, "id")? != id.0 => continue,
-                        _ => {}
+                let created = self.created()?;
+                let held = self.read_ahead()?;
+                let carried = self.carried()?;
+                for id in ids {
+                    if unread.contains(id)
+                        || listed.contains(id)
+                        || held.contains_key(id)
+                        || created.iter().any(|own| own.id == *id)
+                    {
+                        continue;
                     }
-                    // Remembered below with the rest, so a later batch refused leaves no
-                    // dependency read answered from this one either.
-                    self.resolve_issue_as(node, false).await?
+                    // An issue a listing carried without the whole of what blocks it is read in a
+                    // batch too, which carries that, rather than having its dependency read sent
+                    // on its own once the copy reconciles its edges.
+                    let whole = carried.get(id).is_some_and(|item| {
+                        item.content_kind != ContentKind::Issue || item.blocked_by.is_some()
+                    });
+                    if whole {
+                        listed.push(id.clone());
+                    } else {
+                        unread.push(id.clone());
+                    }
+                }
+            }
+            // Nothing of an item's comments is wanted here: the smallest page keeps the read to
+            // what the item itself costs.
+            let comments = PageRequest {
+                cursor: None,
+                limit: 1,
+            };
+            // Held only once every batch has been answered, so a read-ahead that fails part way
+            // holds nothing — what a listing carried included, which stays carried — and every
+            // item is read on its own, as the method promises.
+            let mut read: Vec<(NativeId, Option<Resolved>)> = Vec::new();
+            // The issues the first id names as sub-issues, as `ISSUE_COPY_DETAILS`'s `children`
+            // answered them: what a project copy's orphan check asks, when that first id is its
+            // project.
+            let mut children: Option<(NativeId, Vec<(String, String)>)> = None;
+            for (index, batch) in unread.chunks(COPY_DETAIL_BATCH).enumerate() {
+                let data = match self
+                    .graphql(
+                        graphql::ISSUE_COPY_DETAILS,
+                        copy_detail_batch(batch, &comments, index == 0),
+                    )
+                    .await
+                {
+                    Ok(data) => data,
+                    Err(error) if unresolvable_node(&error) => continue,
+                    Err(error) => return Err(error),
                 };
-                read.push((id.clone(), held));
-            }
-            if index == 0
-                && let Some(node) = data.get("children").filter(|node| !node.is_null())
-                && node.get("id").and_then(Value::as_str) == batch.first().map(|id| id.0.as_str())
-                && node.pointer("/subIssues/pageInfo/hasNextPage") == Some(&Value::Bool(false))
-            {
-                // A list GitHub did not answer is not an empty one: it would answer the project's
-                // task listing with nothing, and the orphan check with no orphans.
-                let listed = node
-                    .pointer("/subIssues/nodes")
-                    .and_then(Value::as_array)
-                    .ok_or_else(|| SourceError::Malformed {
-                        message: format!(
-                            "GitHub answered the sub-issues of project {} with no list of them",
-                            batch[0].0
-                        ),
-                    })?
-                    .iter()
-                    .map(|child| {
-                        Ok((
-                            required_str(child, "id")?.to_owned(),
-                            required_str(child, "title")?.to_owned(),
-                        ))
-                    })
-                    .collect::<Result<Vec<_>, SourceError>>()?;
-                children = Some((batch[0].clone(), listed));
-            }
-        }
-        // The project's tasks are known from this read alone when every child it named is held
-        // from it, but for a document, which its title says is one and which a task listing
-        // never answers: then a listing of the project's tasks is answered from them.
-        if let Some((project, listed)) = children
-            && read.iter().any(|(id, held)| {
-                *id == project
-                    && held
-                        .as_ref()
-                        .is_some_and(|held| held.kind == BoardKind::Work(ItemKind::Project))
-            })
-        {
-            let mut tasks = Vec::new();
-            let mut whole = true;
-            for (child, title) in &listed {
-                match read.iter().find(|(id, _)| id.0 == *child) {
-                    Some((_, Some(held))) if held.parent.as_ref() == Some(&project) => {
-                        if held.kind == BoardKind::Work(ItemKind::Task) {
-                            tasks.push(held.clone());
+                for (slot, id) in batch.iter().enumerate() {
+                    let Some(node) = data.get(format!("i{slot}")) else {
+                        continue;
+                    };
+                    let held = if node.is_null() {
+                        None
+                    } else {
+                        match optional_str(node, "__typename")? {
+                            Some("DraftIssue") => continue,
+                            Some("Issue") if required_str(node, "id")? != id.0 => continue,
+                            _ => {}
                         }
-                    }
-                    _ if title.starts_with(DESIGN_TITLE_PREFIX) => {}
-                    _ => whole = false,
+                        // Remembered below with the rest, so a later batch refused leaves no
+                        // dependency read answered from this one either.
+                        self.resolve_issue_as(node, false).await?
+                    };
+                    read.push((id.clone(), held));
+                }
+                if index == 0
+                    && let Some(node) = data.get("children").filter(|node| !node.is_null())
+                    && node.get("id").and_then(Value::as_str)
+                        == batch.first().map(|id| id.0.as_str())
+                    && node.pointer("/subIssues/pageInfo/hasNextPage") == Some(&Value::Bool(false))
+                {
+                    // A list GitHub did not answer is not an empty one: it would answer the project's
+                    // task listing with nothing, and the orphan check with no orphans.
+                    let listed = node
+                        .pointer("/subIssues/nodes")
+                        .and_then(Value::as_array)
+                        .ok_or_else(|| SourceError::Malformed {
+                            message: format!(
+                                "GitHub answered the sub-issues of project {} with no list of them",
+                                batch[0].0
+                            ),
+                        })?
+                        .iter()
+                        .map(|child| {
+                            Ok((
+                                required_str(child, "id")?.to_owned(),
+                                required_str(child, "title")?.to_owned(),
+                            ))
+                        })
+                        .collect::<Result<Vec<_>, SourceError>>()?;
+                    children = Some((batch[0].clone(), listed));
                 }
             }
-            if whole {
-                self.task_children()?.insert(project, tasks);
+            // The project's tasks are known from this read alone when every child it named is held
+            // from it, but for a document, which its title says is one and which a task listing
+            // never answers: then a listing of the project's tasks is answered from them.
+            if let Some((project, listed)) = children
+                && read.iter().any(|(id, held)| {
+                    *id == project
+                        && held
+                            .as_ref()
+                            .is_some_and(|held| held.kind == BoardKind::Work(ItemKind::Project))
+                })
+            {
+                let mut tasks = Vec::new();
+                let mut whole = true;
+                for (child, title) in &listed {
+                    match read.iter().find(|(id, _)| id.0 == *child) {
+                        Some((_, Some(held))) if held.parent.as_ref() == Some(&project) => {
+                            if held.kind == BoardKind::Work(ItemKind::Task) {
+                                tasks.push(held.clone());
+                            }
+                        }
+                        _ if title.starts_with(DESIGN_TITLE_PREFIX) => {}
+                        _ => whole = false,
+                    }
+                }
+                if whole {
+                    self.task_children()?.insert(project, tasks);
+                }
             }
-        }
-        let mut resolved = self.resolved_cache()?;
-        let mut ahead = self.read_ahead()?;
-        let mut carried = self.carried()?;
-        for item in read.iter().filter_map(|(_, held)| held.as_ref()) {
-            resolved.insert(item.id.clone(), item.clone());
-        }
-        // Taken only if still carried: a mutation naming it while the batches ran dropped it,
-        // and its next read is then its own.
-        for id in &listed {
-            let Some(item) = carried.remove(id) else {
-                continue;
-            };
-            // The whole of what it is blocked by came with it, so the dependency read a copy
-            // makes next is answered from this one, as a copy's detail read is.
-            if item.blocked_by.is_some() {
+            let mut resolved = self.resolved_cache()?;
+            let mut ahead = self.read_ahead()?;
+            let mut carried = self.carried()?;
+            for item in read.iter().filter_map(|(_, held)| held.as_ref()) {
                 resolved.insert(item.id.clone(), item.clone());
             }
-            read.push((id.clone(), Some(item)));
-        }
-        for (id, held) in read {
-            ahead.insert(id, held);
-        }
-        Ok(())
+            // Taken only if still carried: a mutation naming it while the batches ran dropped it,
+            // and its next read is then its own.
+            for id in &listed {
+                let Some(item) = carried.remove(id) else {
+                    continue;
+                };
+                // The whole of what it is blocked by came with it, so the dependency read a copy
+                // makes next is answered from this one, as a copy's detail read is.
+                if item.blocked_by.is_some() {
+                    resolved.insert(item.id.clone(), item.clone());
+                }
+                read.push((id.clone(), Some(item)));
+            }
+            for (id, held) in read {
+                ahead.insert(id, held);
+            }
+            Ok(())
+        })
+        .await
     }
 
     /// Add one comment to the task's issue, as the account the token belongs to.
@@ -18122,45 +18330,48 @@ impl TaskSource for GitHubProjectsSource {
         task: &NativeId,
         comment: &NewComment,
     ) -> Result<Option<Comment>, SourceError> {
-        if let Some(author) = &comment.author {
-            return Err(SourceError::Refused {
-                message: format!(
-                    "source {} cannot post a comment as {author:?}: GitHub records the account \
+        usage::operation("add_comment", async move {
+            if let Some(author) = &comment.author {
+                return Err(SourceError::Refused {
+                    message: format!(
+                        "source {} cannot post a comment as {author:?}: GitHub records the account \
                      the token signs in as the author of every comment; next: leave --author \
                      out, and the comment is posted as that account",
-                    self.name
-                ),
-            });
-        }
-        let Some(issue) = self.commented_issue(task).await? else {
-            return Ok(None);
-        };
-        let data = self
-            .graphql(
-                graphql::ADD_COMMENT,
-                json!({"input":{"subjectId":issue.0,"body":comment.body.as_str()}}),
-            )
-            .await?;
-        let subject = data
-            .pointer("/addComment/subject")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment addition returned no subject".into(),
-            })?;
-        if required_str(subject, "id")? != issue.0 {
-            return Err(SourceError::Malformed {
-                message: "GitHub comment addition answered about another issue".into(),
-            });
-        }
-        let added = data
-            .pointer("/addComment/commentEdge/node")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment addition returned no comment".into(),
-            })?;
-        let added = comment_from(added)?;
-        self.remember_commented(&issue)?;
-        Ok(Some(added))
+                        self.name
+                    ),
+                });
+            }
+            let Some(issue) = self.commented_issue(task).await? else {
+                return Ok(None);
+            };
+            let data = self
+                .graphql(
+                    graphql::ADD_COMMENT,
+                    json!({"input":{"subjectId":issue.0,"body":comment.body.as_str()}}),
+                )
+                .await?;
+            let subject = data
+                .pointer("/addComment/subject")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment addition returned no subject".into(),
+                })?;
+            if required_str(subject, "id")? != issue.0 {
+                return Err(SourceError::Malformed {
+                    message: "GitHub comment addition answered about another issue".into(),
+                });
+            }
+            let added = data
+                .pointer("/addComment/commentEdge/node")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment addition returned no comment".into(),
+                })?;
+            let added = comment_from(added)?;
+            self.remember_commented(&issue)?;
+            Ok(Some(added))
+        })
+        .await
     }
 
     /// Every task commented on read together — [`DETAIL_BATCH`] to a
@@ -18177,7 +18388,10 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         comments: &[onetaskgraph_plugin_api::BatchComment],
     ) -> Vec<Result<onetaskgraph_plugin_api::BatchAnswer<Comment>, SourceError>> {
-        self.comments_batched(comments).await
+        usage::operation("add_comments", async move {
+            self.comments_batched(comments).await
+        })
+        .await
     }
 
     async fn edit_comment(
@@ -18186,34 +18400,37 @@ impl TaskSource for GitHubProjectsSource {
         comment: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<Comment>, SourceError> {
-        let Some(issue) = self.commented_issue(task).await? else {
-            return Ok(None);
-        };
-        let Some(held) = self.comment_on(&issue, comment).await? else {
-            return Ok(None);
-        };
-        // A comment a copy wrote keeps its origin through an edit: its marker is carried over.
-        let body = CommentOrigin::kept(&held, body)?;
-        let data = self
-            .graphql(
-                graphql::UPDATE_COMMENT,
-                json!({"input":{"id":comment.0,"body":body.as_str()}}),
-            )
-            .await?;
-        let edited = data
-            .pointer("/updateIssueComment/issueComment")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment update returned no comment".into(),
-            })?;
-        let edited = comment_from(edited)?;
-        if edited.id != *comment {
-            return Err(SourceError::Malformed {
-                message: "GitHub comment update returned the wrong comment".into(),
-            });
-        }
-        self.remember_commented(&issue)?;
-        Ok(Some(edited))
+        usage::operation("edit_comment", async move {
+            let Some(issue) = self.commented_issue(task).await? else {
+                return Ok(None);
+            };
+            let Some(held) = self.comment_on(&issue, comment).await? else {
+                return Ok(None);
+            };
+            // A comment a copy wrote keeps its origin through an edit: its marker is carried over.
+            let body = CommentOrigin::kept(&held, body)?;
+            let data = self
+                .graphql(
+                    graphql::UPDATE_COMMENT,
+                    json!({"input":{"id":comment.0,"body":body.as_str()}}),
+                )
+                .await?;
+            let edited = data
+                .pointer("/updateIssueComment/issueComment")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment update returned no comment".into(),
+                })?;
+            let edited = comment_from(edited)?;
+            if edited.id != *comment {
+                return Err(SourceError::Malformed {
+                    message: "GitHub comment update returned the wrong comment".into(),
+                });
+            }
+            self.remember_commented(&issue)?;
+            Ok(Some(edited))
+        })
+        .await
     }
 
     async fn delete_comment(
@@ -18221,24 +18438,27 @@ impl TaskSource for GitHubProjectsSource {
         task: &NativeId,
         comment: &NativeId,
     ) -> Result<Option<NativeId>, SourceError> {
-        let Some(issue) = self.commented_issue(task).await? else {
-            return Ok(None);
-        };
-        if !self.comment_is_on(&issue, comment).await? {
-            return Ok(None);
-        }
-        self.held_comments()?.remove(&issue);
-        let data = self
-            .graphql(graphql::DELETE_COMMENT, json!({"input":{"id":comment.0}}))
-            .await?;
-        // The payload says nothing about the comment it removed, so what is checked is that
-        // GitHub answered the mutation at all rather than leaving it unanswered.
-        data.get("deleteIssueComment")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment deletion returned no payload".into(),
-            })?;
-        Ok(Some(comment.clone()))
+        usage::operation("delete_comment", async move {
+            let Some(issue) = self.commented_issue(task).await? else {
+                return Ok(None);
+            };
+            if !self.comment_is_on(&issue, comment).await? {
+                return Ok(None);
+            }
+            self.held_comments()?.remove(&issue);
+            let data = self
+                .graphql(graphql::DELETE_COMMENT, json!({"input":{"id":comment.0}}))
+                .await?;
+            // The payload says nothing about the comment it removed, so what is checked is that
+            // GitHub answered the mutation at all rather than leaving it unanswered.
+            data.get("deleteIssueComment")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment deletion returned no payload".into(),
+                })?;
+            Ok(Some(comment.clone()))
+        })
+        .await
     }
 
     /// A board's documents are issues, and an issue keeps comments.
@@ -18254,86 +18474,92 @@ impl TaskSource for GitHubProjectsSource {
         &self,
         documents: &[(NativeId, PageRequest)],
     ) -> Result<Vec<Option<Page<DocumentComment>>>, SourceError> {
-        let mut answers = Vec::with_capacity(documents.len());
-        for batch in documents.chunks(100) {
-            let mut variables = json!({});
-            // A listing already resolved these ids. A direct caller may supply other ids;
-            // keep the single-document membership and draft checks at that boundary too.
-            let mut resolved = Vec::with_capacity(batch.len());
-            for (id, page) in batch {
-                validate_page(page)?;
-                let cached = self.resolved_cache()?.get(id).cloned();
-                resolved.push(match cached {
-                    Some(item) if item.kind != BoardKind::Document => None,
-                    Some(item) if item.content_kind == ContentKind::DraftIssue => {
-                        return Err(self.draft_has_no_comments(id));
-                    }
-                    Some(item) => Some(item.id),
-                    None => self.commented_document(id).await?,
-                });
-            }
-            if resolved.iter().all(Option::is_none) {
-                answers.extend(batch.iter().map(|_| None));
-                continue;
-            }
-            for index in 0..100 {
-                let entry = batch.get(index);
-                let issue = resolved.get(index).and_then(Option::as_ref);
-                variables[format!("id{index}")] = json!(issue.map_or("", |id| id.0.as_str()));
-                variables[format!("send{index}")] = json!(issue.is_some());
-                variables[format!("first{index}")] =
-                    json!(entry.map_or(1, |(_, page)| page.limit.min(MAX_PAGE_SIZE)));
-                variables[format!("after{index}")] = json!(
-                    entry
-                        .and_then(|(_, page)| page.cursor.as_ref())
-                        .map(|c| c.0.as_str())
-                );
-            }
-            let data = match self.graphql(graphql::DOCUMENT_COMMENTS, variables).await {
-                Ok(data) => data,
-                Err(error) if unresolvable_node(&error) => {
-                    // GitHub can refuse the whole nodes request when one id disappeared.
-                    // Preserve the single-document missing/error answer for each input.
-                    for (id, page) in batch {
-                        answers.push(self.document_comments(id, page).await?);
-                    }
+        usage::operation("document_comments_many", async move {
+            let mut answers = Vec::with_capacity(documents.len());
+            for batch in documents.chunks(100) {
+                let mut variables = json!({});
+                // A listing already resolved these ids. A direct caller may supply other ids;
+                // keep the single-document membership and draft checks at that boundary too.
+                let mut resolved = Vec::with_capacity(batch.len());
+                for (id, page) in batch {
+                    validate_page(page)?;
+                    let cached = self.resolved_cache()?.get(id).cloned();
+                    resolved.push(match cached {
+                        Some(item) if item.kind != BoardKind::Document => None,
+                        Some(item) if item.content_kind == ContentKind::DraftIssue => {
+                            return Err(self.draft_has_no_comments(id));
+                        }
+                        Some(item) => Some(item.id),
+                        None => self.commented_document(id).await?,
+                    });
+                }
+                if resolved.iter().all(Option::is_none) {
+                    answers.extend(batch.iter().map(|_| None));
                     continue;
                 }
-                Err(error) => return Err(error),
-            };
-            let viewer = required_str(
-                data.get("viewer").ok_or_else(|| SourceError::Malformed {
-                    message: "GitHub answered document comments without viewer".into(),
-                })?,
-                "login",
-            )?;
-            for (index, (id, page)) in batch.iter().enumerate() {
-                if resolved[index].is_none() {
-                    answers.push(None);
-                    continue;
+                for index in 0..100 {
+                    let entry = batch.get(index);
+                    let issue = resolved.get(index).and_then(Option::as_ref);
+                    variables[format!("id{index}")] = json!(issue.map_or("", |id| id.0.as_str()));
+                    variables[format!("send{index}")] = json!(issue.is_some());
+                    variables[format!("first{index}")] =
+                        json!(entry.map_or(1, |(_, page)| page.limit.min(MAX_PAGE_SIZE)));
+                    variables[format!("after{index}")] = json!(
+                        entry
+                            .and_then(|(_, page)| page.cursor.as_ref())
+                            .map(|c| c.0.as_str())
+                    );
                 }
-                let node = data
-                    .get(format!("d{index}"))
-                    .ok_or_else(|| SourceError::Malformed {
-                        message: format!("GitHub answered document comments without {}", id.0),
-                    })?;
-                if node.is_null() {
-                    answers.push(None);
-                } else {
-                    let read =
-                        comment_page(node, &id.0, page.cursor.as_ref().map(|c| c.0.as_str()))?;
-                    answers.push(Some(Page {
-                        items: read
-                            .items
-                            .into_iter()
-                            .map(|comment| written_by(comment, viewer))
-                            .collect(),
-                        next: read.next,
-                    }));
+                let data = match self.graphql(graphql::DOCUMENT_COMMENTS, variables).await {
+                    Ok(data) => data,
+                    Err(error) if unresolvable_node(&error) => {
+                        // GitHub can refuse the whole nodes request when one id disappeared.
+                        // Preserve the single-document missing/error answer for each input.
+                        for (id, page) in batch {
+                            answers.push(self.document_comments(id, page).await?);
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                let viewer = required_str(
+                    data.get("viewer").ok_or_else(|| SourceError::Malformed {
+                        message: "GitHub answered document comments without viewer".into(),
+                    })?,
+                    "login",
+                )?;
+                for (index, (id, page)) in batch.iter().enumerate() {
+                    if resolved[index].is_none() {
+                        answers.push(None);
+                        continue;
+                    }
+                    let node =
+                        data.get(format!("d{index}"))
+                            .ok_or_else(|| SourceError::Malformed {
+                                message: format!(
+                                    "GitHub answered document comments without {}",
+                                    id.0
+                                ),
+                            })?;
+                    if node.is_null() {
+                        answers.push(None);
+                    } else {
+                        let read =
+                            comment_page(node, &id.0, page.cursor.as_ref().map(|c| c.0.as_str()))?;
+                        answers.push(Some(Page {
+                            items: read
+                                .items
+                                .into_iter()
+                                .map(|comment| written_by(comment, viewer))
+                                .collect(),
+                            next: read.next,
+                        }));
+                    }
                 }
             }
-        }
-        Ok(answers)
+            Ok(answers)
+        })
+        .await
     }
 
     /// One page of the document issue's own comments, oldest first, by GitHub's own cursor —
@@ -18343,35 +18569,38 @@ impl TaskSource for GitHubProjectsSource {
         document: &NativeId,
         page: &PageRequest,
     ) -> Result<Option<Page<DocumentComment>>, SourceError> {
-        validate_page(page)?;
-        let Some(issue) = self.commented_document(document).await? else {
-            return Ok(None);
-        };
-        let viewer = self.viewer_login().await?;
-        let after = page.cursor.as_ref().map(|cursor| cursor.0.as_str());
-        let asked = self
-            .graphql(
-                graphql::ISSUE_COMMENTS,
-                json!({"id":issue.0,"first":page.limit.min(MAX_PAGE_SIZE),"after":after}),
-            )
-            .await;
-        let data = match asked {
-            Ok(data) => data,
-            Err(error) if unresolvable_node(&error) => return Ok(None),
-            Err(error) => return Err(error),
-        };
-        let Some(node) = data.get("node").filter(|value| !value.is_null()) else {
-            return Ok(None);
-        };
-        let read = comment_page(node, &issue.0, after)?;
-        Ok(Some(Page {
-            items: read
-                .items
-                .into_iter()
-                .map(|comment| written_by(comment, &viewer))
-                .collect(),
-            next: read.next,
-        }))
+        usage::operation("document_comments", async move {
+            validate_page(page)?;
+            let Some(issue) = self.commented_document(document).await? else {
+                return Ok(None);
+            };
+            let viewer = self.viewer_login().await?;
+            let after = page.cursor.as_ref().map(|cursor| cursor.0.as_str());
+            let asked = self
+                .graphql(
+                    graphql::ISSUE_COMMENTS,
+                    json!({"id":issue.0,"first":page.limit.min(MAX_PAGE_SIZE),"after":after}),
+                )
+                .await;
+            let data = match asked {
+                Ok(data) => data,
+                Err(error) if unresolvable_node(&error) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let Some(node) = data.get("node").filter(|value| !value.is_null()) else {
+                return Ok(None);
+            };
+            let read = comment_page(node, &issue.0, after)?;
+            Ok(Some(Page {
+                items: read
+                    .items
+                    .into_iter()
+                    .map(|comment| written_by(comment, &viewer))
+                    .collect(),
+                next: read.next,
+            }))
+        })
+        .await
     }
 
     async fn add_document_comment(
@@ -18379,34 +18608,37 @@ impl TaskSource for GitHubProjectsSource {
         document: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
-        let Some(issue) = self.commented_document(document).await? else {
-            return Ok(None);
-        };
-        let viewer = self.viewer_login().await?;
-        let data = self
-            .graphql(
-                graphql::ADD_COMMENT,
-                json!({"input":{"subjectId":issue.0,"body":body.as_str()}}),
-            )
-            .await?;
-        let subject = data
-            .pointer("/addComment/subject")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment addition returned no subject".into(),
-            })?;
-        if required_str(subject, "id")? != issue.0 {
-            return Err(SourceError::Malformed {
-                message: "GitHub comment addition answered about another issue".into(),
-            });
-        }
-        let added = data
-            .pointer("/addComment/commentEdge/node")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment addition returned no comment".into(),
-            })?;
-        Ok(Some(written_by(comment_from(added)?, &viewer)))
+        usage::operation("add_document_comment", async move {
+            let Some(issue) = self.commented_document(document).await? else {
+                return Ok(None);
+            };
+            let viewer = self.viewer_login().await?;
+            let data = self
+                .graphql(
+                    graphql::ADD_COMMENT,
+                    json!({"input":{"subjectId":issue.0,"body":body.as_str()}}),
+                )
+                .await?;
+            let subject = data
+                .pointer("/addComment/subject")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment addition returned no subject".into(),
+                })?;
+            if required_str(subject, "id")? != issue.0 {
+                return Err(SourceError::Malformed {
+                    message: "GitHub comment addition answered about another issue".into(),
+                });
+            }
+            let added = data
+                .pointer("/addComment/commentEdge/node")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment addition returned no comment".into(),
+                })?;
+            Ok(Some(written_by(comment_from(added)?, &viewer)))
+        })
+        .await
     }
 
     async fn edit_document_comment(
@@ -18415,32 +18647,35 @@ impl TaskSource for GitHubProjectsSource {
         comment: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
-        let Some(issue) = self.commented_document(document).await? else {
-            return Ok(None);
-        };
-        if self.comment_on(&issue, comment).await?.is_none() {
-            return Ok(None);
-        }
-        let viewer = self.viewer_login().await?;
-        let data = self
-            .graphql(
-                graphql::UPDATE_COMMENT,
-                json!({"input":{"id":comment.0,"body":body.as_str()}}),
-            )
-            .await?;
-        let edited = data
-            .pointer("/updateIssueComment/issueComment")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment update returned no comment".into(),
-            })?;
-        let edited = comment_from(edited)?;
-        if edited.id != *comment {
-            return Err(SourceError::Malformed {
-                message: "GitHub comment update returned the wrong comment".into(),
-            });
-        }
-        Ok(Some(written_by(edited, &viewer)))
+        usage::operation("edit_document_comment", async move {
+            let Some(issue) = self.commented_document(document).await? else {
+                return Ok(None);
+            };
+            if self.comment_on(&issue, comment).await?.is_none() {
+                return Ok(None);
+            }
+            let viewer = self.viewer_login().await?;
+            let data = self
+                .graphql(
+                    graphql::UPDATE_COMMENT,
+                    json!({"input":{"id":comment.0,"body":body.as_str()}}),
+                )
+                .await?;
+            let edited = data
+                .pointer("/updateIssueComment/issueComment")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment update returned no comment".into(),
+                })?;
+            let edited = comment_from(edited)?;
+            if edited.id != *comment {
+                return Err(SourceError::Malformed {
+                    message: "GitHub comment update returned the wrong comment".into(),
+                });
+            }
+            Ok(Some(written_by(edited, &viewer)))
+        })
+        .await
     }
 
     async fn delete_document_comment(
@@ -18448,21 +18683,24 @@ impl TaskSource for GitHubProjectsSource {
         document: &NativeId,
         comment: &NativeId,
     ) -> Result<Option<NativeId>, SourceError> {
-        let Some(issue) = self.commented_document(document).await? else {
-            return Ok(None);
-        };
-        if self.comment_on(&issue, comment).await?.is_none() {
-            return Ok(None);
-        }
-        let data = self
-            .graphql(graphql::DELETE_COMMENT, json!({"input":{"id":comment.0}}))
-            .await?;
-        data.get("deleteIssueComment")
-            .filter(|value| !value.is_null())
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub comment deletion returned no payload".into(),
-            })?;
-        Ok(Some(comment.clone()))
+        usage::operation("delete_document_comment", async move {
+            let Some(issue) = self.commented_document(document).await? else {
+                return Ok(None);
+            };
+            if self.comment_on(&issue, comment).await?.is_none() {
+                return Ok(None);
+            }
+            let data = self
+                .graphql(graphql::DELETE_COMMENT, json!({"input":{"id":comment.0}}))
+                .await?;
+            data.get("deleteIssueComment")
+                .filter(|value| !value.is_null())
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub comment deletion returned no payload".into(),
+                })?;
+            Ok(Some(comment.clone()))
+        })
+        .await
     }
 
     /// Every request this source has recorded, and what each of GitHub's two budgets was
@@ -18476,7 +18714,7 @@ impl TaskSource for GitHubProjectsSource {
     /// afresh each time and counted in nothing [`metering`](TaskSource::metering) reports:
     /// GitHub documents the endpoint as free. See [`quota`].
     async fn quota(&self) -> Result<Vec<onetaskgraph_plugin_api::QuotaReading>, SourceError> {
-        self.rate_limits().await
+        usage::operation("quota", async move { self.rate_limits().await }).await
     }
 
     /// Drop every item, search answer and board read this source holds, so the next command

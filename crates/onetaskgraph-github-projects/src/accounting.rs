@@ -452,6 +452,17 @@ impl Spend {
             basis: Basis::NotRun,
         }
     }
+    /// What one request against `budget` is attributed: nothing where a rate limiter refused
+    /// it, what GitHub reported where it did, and that budget's own minimum otherwise.
+    // llmlint: ignore[invalid_states_unrepresentable] `rate_limited` is the one question of how a request ended that its spend turns on, and both answers are meaningful; this accounting and the usage record each hold an outcome of their own, so either one's type here would make the other translate into it.
+    pub(crate) const fn of(budget: Budget, rate_limited: bool, reported_cost: Option<u64>) -> Self {
+        match (rate_limited, budget, reported_cost) {
+            (true, _, _) => Self::not_run(),
+            (false, Budget::Rest, _) => Self::counted(),
+            (false, Budget::Graphql, Some(cost)) => Self::reported(cost),
+            (false, Budget::Graphql, None) => Self::modelled(),
+        }
+    }
     /// The amount, in that budget's own unit.
     #[must_use]
     pub const fn amount(self) -> u64 {
@@ -694,22 +705,15 @@ impl Sending {
     /// However it ended, with the rate-limit facts its response's headers carried.
     #[must_use]
     pub fn finished(self, outcome: Outcome, limits: RateLimit) -> Request {
-        let spend = match (self.drawn, outcome) {
-            (_, Outcome::RateLimited) => Spend::not_run(),
-            (Drawn::Rest, _) => Spend::counted(),
-            (
-                Drawn::Graphql {
-                    reported_cost: Some(cost),
-                },
-                _,
-            ) => Spend::reported(cost),
-            (
-                Drawn::Graphql {
-                    reported_cost: None,
-                },
-                _,
-            ) => Spend::modelled(),
+        let reported_query_cost = match self.drawn {
+            Drawn::Graphql { reported_cost } => reported_cost,
+            Drawn::Rest => None,
         };
+        let spend = Spend::of(
+            self.call.budget(),
+            outcome == Outcome::RateLimited,
+            reported_query_cost,
+        );
         Request {
             call: self.call,
             mode: self.mode,
@@ -717,10 +721,7 @@ impl Sending {
             limits,
             spend,
             document: self.document,
-            reported_query_cost: match self.drawn {
-                Drawn::Graphql { reported_cost } => reported_cost,
-                Drawn::Rest => None,
-            },
+            reported_query_cost,
             response_outcome: if outcome == Outcome::Answered {
                 ResponseOutcome::Success
             } else {

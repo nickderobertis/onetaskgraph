@@ -233,6 +233,17 @@ credentials from its own process environment: doing so would make it work on a h
 where the engine's resolution would have failed, which is exactly the difference the
 `config show` verb reports and a user relies on.
 
+The process environment a spawned plugin is given is otherwise cleared, but for what the
+operating system needs to open a socket and one fixed list that says where the engine
+records the GitHub requests made on its behalf, so a plugin that reaches GitHub can record
+its own beside them: `ONEVCS_USAGE_DIR` (the store's resolved directory, or empty where there
+is none), `ONEVCS_USAGE_MACHINE`, `ONEVCS_USAGE_LABELS`, `ONEVCS_USAGE_MANAGER_SESSION`,
+`ONEVCS_USAGE_DISABLE`, `ONEVCS_USAGE_CI_INSTANCE`, `GITHUB_ACTIONS`, `GITHUB_REPOSITORY`,
+`GITHUB_WORKFLOW`, `GITHUB_JOB`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `RUNNER_OS`. None
+of them holds a credential or anything derived from one, each is present only where the
+engine's own is, and a plugin may ignore them all. What each means is the `onevcs-usage`
+crate's to say.
+
 The two names this product knows are `LINEAR_API_KEY` and `GH_PROJECTS_TOKEN`. There
 is no second spelling of either, anywhere, and nothing translates between spellings.
 

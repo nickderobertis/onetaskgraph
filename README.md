@@ -2796,6 +2796,16 @@ The cache is an efficiency layer and never a snapshot: it serves the pinned vers
 one, keeps one entry per record, and is shared and cleared freely. To keep an exact version of a
 task, copy it into a folder of Markdown of your own with `task copy`.
 
+### The record of each GitHub request
+
+A GitHub Projects source writes one line for every HTTP request it sends, retries and followed
+redirects included, into the usage store `onevcs` keeps on the machine or in the CI job that sent
+it: `ONEVCS_USAGE_DIR`, else `$ONEVCS_HOME/usage`, else `~/.onevcs/usage`. `onevcs usage report`
+adds them up beside what `gh` and `onevcs` spent. A line names the request's route, status, cost
+and rate-limit reading, its repository where its path has one, a fingerprint of the token, the
+source (`onetaskgraph.source`) and the verb (`onetaskgraph.verb`), and never a token, a title or a
+body. Recording sends GitHub nothing. `ONEVCS_USAGE_DISABLE=1` turns it off.
+
 ### Which owners a GitHub Projects source creates issues for
 
 <!-- llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] Held by the journeys in

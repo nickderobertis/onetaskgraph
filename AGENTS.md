@@ -198,6 +198,16 @@ authority. The placement a projection keeps between processes — ids under a pl
 setup-context token, never work content — sits beside `designator.json` in the source's cache
 directory on the same terms. See [the projection intent API](docs/task-projection.md).
 
+**Named exception: the record of each GitHub request.** The GitHub Projects source writes one
+`onevcs-usage` record for every HTTP request it sends into that crate's store (README, "The
+record of each GitHub request"). It holds the request's route, repository, cost and quota
+reading and no task title, body or credential, and no query is answered from it. **Nothing cargo
+starts here records** (`.cargo/config.toml` sets `ONEVCS_USAGE_DISABLE`), because every suite's
+GitHub is a stand-in and its requests would be false lines in the machine's or CI job's account;
+`scripts/live-crate-test.sh` turns it back on for the credentialed journeys alone. The source
+follows redirects itself (`src/usage.rs`) so that each hop is a record: a client built with a
+redirect policy of its own hides them.
+
 **A destination write is not a cache, and the difference is stated rather than assumed.**
 A destination write is at the user's explicit request, names its destination, goes through
 that source's own write interface into that source's own store, and is never read back to
@@ -1757,6 +1767,13 @@ them do; this is the inventory of what is owed, not a status board.
      pause — a read, a mutation and an attachment read alike — and a mutation or an upload
      whose connection closes unanswered, or whose answer is cut short, is sent exactly once and
      fails naming the operation, that the write's outcome is unknown, and the idle time.
+185. Every HTTP request a GitHub board is sent — each page, retry, followed redirect, unanswered
+     request, visibility check and quota read — is one record in the usage store under the
+     configured token's fingerprint, its source and its verb, saying the status, outcome, cost and
+     window its own answer gave; the same operations send the same requests with recording on and
+     off (`board-recording-added-requests`), and nothing is written with it off. The binary names
+     the verb a person typed, a board behind the stdio protocol records beside it, and a spawned
+     plugin is given where to record and no credential.
 
 ## The public boundary
 
@@ -1984,6 +2001,10 @@ so there the row reads unavailable naming the refused read. `onetaskgraph-ci-che
 
 ## Commits, releases, and merging
 
+- **A job handed a token of the account runs onevcs's `github-usage` action first** when its
+  steps ask GitHub through `gh`, `onevcs` or `onetaskgraph`, so what it spends stays with the
+  job; `.github/policy/tests/usage-action.test.mjs` holds the placement and lists the jobs whose
+  only GitHub caller the action records nothing of.
 - **Squash-merge only, via pull request, with auto-merge.** One PR is one commit whose
   subject is the PR title and whose body is the PR description. Queue it with
   `gh pr merge --auto --squash`.
@@ -2073,8 +2094,8 @@ so there the row reads unavailable naming the refused read. `onetaskgraph-ci-che
   unreleased commits into a PR, merging it cuts the release, and the tag fires build and
   publish. It must authenticate with `RELEASE_PLZ_TOKEN` — a tag pushed by the default
   `GITHUB_TOKEN` fires no workflow, so the release would silently ship nothing.
-  `.github/workflows/release-plz.yml` is one job, `release-plz`, whose first step is the
-  guard that was a job of its own: without both `RELEASE_PLZ_TOKEN` and
+  `.github/workflows/release-plz.yml` is one job, `release-plz`, whose `guard` step
+  is the guard that was a job of its own: without both `RELEASE_PLZ_TOKEN` and
   `CARGO_REGISTRY_TOKEN` every later step is skipped. **The release PR merges itself**:
   its last step, `scripts/enable-release-automerge.py`, asks GitHub's
   `enablePullRequestAutoMerge` to squash-merge the newest open `release-plz-` pull request

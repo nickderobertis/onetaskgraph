@@ -112,3 +112,5 @@ def no_ambient_configuration(configuration_prefix: str, monkeypatch: pytest.Monk
     for name in list(os.environ):
         if name.startswith(configuration_prefix):
             monkeypatch.delenv(name)
+    # A board here is a stand-in, whose requests are no part of this machine's GitHub usage.
+    monkeypatch.setenv("ONEVCS_USAGE_DISABLE", "1")

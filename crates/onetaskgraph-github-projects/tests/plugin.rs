@@ -54,6 +54,10 @@ mod github_schema;
 // rather than a target of its own because it is this board it drives.
 mod status_by_kind;
 
+// What this source records of its own requests, likewise over this file's board.
+#[path = "journey/usage.rs"]
+mod usage;
+
 struct Secrets;
 impl SecretResolver for Secrets {
     fn get(&self, var: &str) -> Option<SecretString> {

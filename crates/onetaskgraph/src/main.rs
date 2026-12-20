@@ -35,7 +35,7 @@ use onetaskgraph_plugin_api::{
     SharedClock, SourceName, StatusCategory, TextQuery, system_clock,
 };
 use onetaskgraph_status_options::{
-    FieldsReport, GitHubProjectsConfig, SetupMode, StatusOptionsReport,
+    FieldsReport, GitHubProjectsConfig, SetupMode, StatusOptionsReport, set_usage_verb,
 };
 use serde::Serialize;
 
@@ -118,6 +118,14 @@ fn main() -> ExitCode {
         .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// The verb `matches` was given, as a person types it: `task status set`.
+fn verb(matches: &clap::ArgMatches) -> String {
+    std::iter::successors(matches.subcommand(), |(_, inner)| inner.subcommand())
+        .map(|(name, _)| name)
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 async fn command() -> ExitCode {
     let matches = Cli::command().get_matches();
     let cli = match <Cli as clap::FromArgMatches>::from_arg_matches(&matches) {
@@ -137,6 +145,8 @@ async fn command() -> ExitCode {
             Err(error) => fail(&error.to_string(), EXIT_FAILURE),
         };
     }
+    // Not for the plugin host above, whose requests are each recorded under what it was asked.
+    set_usage_verb(verb(&matches));
     // The configuration flags are global — they parse on every verb, because every verb
     // the engine adds will read them — so the layer they make is built before any verb
     // runs. A malformed `--set` is then refused wherever it was written rather than only

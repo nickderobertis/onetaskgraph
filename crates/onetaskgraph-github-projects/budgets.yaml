@@ -1,0 +1,18 @@
+# The command names the saved telemetry it reads as its last argument, so a job that ran none of
+# this crate's tests reads the row as unavailable.
+schema_version: 1
+budgets:
+  - id: board-recording-added-requests
+    description: >-
+      GitHub requests the board source sends beyond those its operations need, over one pass of
+      the usage journey with recording on. Protects the account's shared GitHub quota from the
+      recording that accounts for it.
+    labels: [github]
+    measure: reported
+    command: [node, usage-requests-budget.mjs, ../../target/debug/telemetry/onetaskgraph-github-projects/board-recording-added-requests.json]
+    unit: requests
+    direction: max
+    # Basis: design. Every field of a record comes from the request sent and the response
+    # received, so recording has nothing to ask GitHub for.
+    threshold: 0
+    timeout_seconds: 60

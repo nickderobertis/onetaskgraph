@@ -331,6 +331,18 @@ fn keep_platform_state(command: &mut Command) {
 #[cfg(not(windows))]
 fn keep_platform_state(_command: &mut Command) {}
 
+/// Where this process records the GitHub requests it makes, and under what, so a plugin that
+/// reaches GitHub records its own beside them (§3.1). A fixed list that names the store's
+/// directory, never a home directory, and holds no credential nor anything derived from one.
+#[cfg(feature = "github-projects")]
+fn keep_usage_context(command: &mut Command) {
+    command.envs(onetaskgraph_github_projects::usage_environment());
+}
+
+/// Nothing to keep: this build holds no plugin that records what it sends.
+#[cfg(not(feature = "github-projects"))]
+fn keep_usage_context(_command: &mut Command) {}
+
 impl Peer {
     /// Spawn `program` and take its three streams.
     ///
@@ -356,6 +368,7 @@ impl Peer {
             // unrelated token held by its host process.
             .env_clear();
         keep_platform_state(&mut command);
+        keep_usage_context(&mut command);
         let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

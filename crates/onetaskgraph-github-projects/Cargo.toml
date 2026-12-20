@@ -13,11 +13,15 @@ async-trait.workspace = true
 chrono.workspace = true
 github-graphql-node-count.workspace = true
 onetaskgraph-plugin-api.workspace = true
+onevcs-usage.workspace = true
 reqwest = { version = "0.12.23", default-features = false, features = ["json", "native-tls-vendored"] }
 schemars.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# A usage record names the credential a request was sent under by its fingerprint.
+sha2.workspace = true
+time.workspace = true
 # The timer, for waiting a rate limit out and spacing this source's own mutations. It
 # needs no runtime of its own — the caller already has one.
 tokio.workspace = true

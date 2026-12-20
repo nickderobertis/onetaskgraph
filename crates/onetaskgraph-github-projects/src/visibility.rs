@@ -259,14 +259,15 @@ impl GitHubProjectsSource {
             0,
             endpoint.method().mode(),
         );
-        let response = client
+        let request = client
             .get(url)
             .bearer_auth(self.token.expose_secret())
-            .header("accept", "application/vnd.github+json")
-            .send()
+            .header("accept", "application/vnd.github+json");
+        let exchanged = self
+            .api_exchange(client, request, crate::usage::Asked::Rest)
             .await;
-        let response = match response {
-            Ok(response) => response,
+        let crate::usage::Exchanged { response, sent } = match exchanged {
+            Ok(exchanged) => exchanged,
             Err(error) => {
                 let error = crate::transport_error(&error);
                 let why = format!("the request failed{}: {error}", sending.circumstances());
@@ -300,6 +301,7 @@ impl GitHubProjectsSource {
         let body = response.bytes().await;
         let body = match body {
             Ok(body) => {
+                sent.read(&body, limits.exhausted(), None);
                 admitted.end_reported(
                     None,
                     &self.ended(

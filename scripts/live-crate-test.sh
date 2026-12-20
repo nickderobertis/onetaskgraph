@@ -56,6 +56,15 @@ for value in "$CRATE" "$BINARY" "$JOURNEY" ${also_build:+"$also_build"}; do
   esac
 done
 
+# A credentialed journey really asks GitHub, so what it sends is recorded where this machine's or
+# this CI job's other calls are. .cargo/config.toml turns that off for everything else cargo runs,
+# whose GitHub is a stand-in. The store is named outright, because a journey that spawns the
+# binary hands it a home directory of its own.
+recorded() {
+  ONEVCS_USAGE_DISABLE="${ONEVCS_USAGE_DISABLE:-0}" \
+    ONEVCS_USAGE_DIR="${ONEVCS_USAGE_DIR:-${ONEVCS_HOME:-$HOME/.onevcs}/usage}" "$@"
+}
+
 run_journey() {
   # A crate tagged coverage:uninstrumented has no instrumented run standing in for the rest, so
   # it returns to the whole-suite run below.
@@ -77,7 +86,8 @@ run_journey() {
     echo "live-crate-test: next: name the credentialed journey its project.json's test target runs as it is spelled in tests/." >&2
     exit 2
   fi
-  exec cargo test --quiet -p "$CRATE" --all-features --locked --test "$BINARY" -- --exact "$JOURNEY"
+  recorded cargo test --quiet -p "$CRATE" --all-features --locked --test "$BINARY" -- --exact "$JOURNEY"
+  exit
 }
 
 # The whole crate where nothing instrumented stands in for it, with the credentialed journey
@@ -129,7 +139,7 @@ for kind, name in kinds:
     cargo test --quiet -p "$also_build" --all-features --locked --no-run
   fi
   cargo test --quiet -p "$CRATE" --all-features --locked --test "$BINARY" --no-run
-  cargo test --quiet -p "$CRATE" --all-features --locked --test "$BINARY" &
+  recorded cargo test --quiet -p "$CRATE" --all-features --locked --test "$BINARY" &
   journey_pid=$!
   cargo test --quiet -p "$CRATE" --all-features --locked ${others[@]+"${others[@]}"} || status=$?
   if [ "$status" -eq 0 ] && [[ " ${others[*]-} " == *" --lib "* ]]; then
@@ -158,6 +168,12 @@ esac
 
 if "$journey_only"; then
   run_journey
+fi
+
+# With the board's credential the journey asks GitHub itself, so it runs apart from the rest of the
+# suite and is recorded (above).
+if [ -n "${GH_PROJECTS_TOKEN:-}" ] && grep -qsF '"coverage:uninstrumented"' "$(dirname "$0")/../crates/$CRATE/project.json"; then
+  run_whole_suite_journey_first
 fi
 
 if [ -n "$also_build" ]; then

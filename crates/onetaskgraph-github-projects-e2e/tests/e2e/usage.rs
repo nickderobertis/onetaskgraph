@@ -1,0 +1,203 @@
+//! What a command leaves in the usage store of the machine it ran on: one record for each
+//! request a GitHub board was sent, under the verb it was given, whichever side of the plugin
+//! protocol the board is on — and none of the work it read.
+//!
+//! What each record says is the plugin's own journey (`tests/journey/usage.rs` in
+//! `onetaskgraph-github-projects`). These hold what only the binary decides.
+
+use std::path::PathBuf;
+
+use onetaskgraph_e2e_support::common::SourceBoundary;
+use onetaskgraph_e2e_support::onevcs;
+use serde_json::{Value, json};
+
+use crate::cache::tree;
+use crate::common::{Sandbox, stderr};
+use crate::fixtures::{GitHubBoardFields, document, github_projects_with_board};
+
+const TOKEN_VARIABLE: &str = "GITHUB_PROJECTS_FIXTURE_TOKEN";
+
+/// A sandbox over the loopback board, whose commands record into a store of its own.
+struct Recorded {
+    sandbox: Sandbox,
+    board: GitHubBoardFields,
+    store: PathBuf,
+}
+
+impl Recorded {
+    fn new(boundary: SourceBoundary) -> Self {
+        let sandbox = Sandbox::new();
+        let (config, board) = github_projects_with_board(&sandbox);
+        let source = boundary.source_with_secrets("github-projects", config, &[TOKEN_VARIABLE]);
+        sandbox.project_document(&document(&json!({ "board": source })));
+        let store = sandbox.subdirectory("usage");
+        Self {
+            sandbox,
+            board,
+            store,
+        }
+    }
+
+    fn command(&self, arguments: &[&str]) -> std::process::Output {
+        self.sandbox
+            .command()
+            .env("ONEVCS_USAGE_DISABLE", "0")
+            .env("ONEVCS_USAGE_DIR", &self.store)
+            .env(
+                "ONEVCS_USAGE_LABELS",
+                r#"{"orchestrator.node":"fixture-node"}"#,
+            )
+            .env("ONEVCS_USAGE_MACHINE", "fixture-machine")
+            .args(arguments)
+            .assert()
+            .get_output()
+            .clone()
+    }
+
+    fn records(&self) -> Vec<Value> {
+        tree(&self.store)
+            .into_values()
+            .flat_map(|bytes| {
+                String::from_utf8(bytes)
+                    .expect("a text record")
+                    .lines()
+                    .map(|line| serde_json::from_str(line).expect("a JSON record"))
+                    .collect::<Vec<Value>>()
+            })
+            .collect()
+    }
+}
+
+#[test]
+fn a_board_s_requests_are_recorded_under_the_verb_on_either_side_of_the_plugin_protocol() {
+    for (boundary, verb, caller) in [
+        (SourceBoundary::Direct, "task show", "onetaskgraph"),
+        (
+            SourceBoundary::Subprocess,
+            "get_task_details",
+            "onetaskgraph-source",
+        ),
+    ] {
+        let recorded = Recorded::new(boundary);
+        let output = recorded.command(&["task", "show", "board:T-1", "--json"]);
+        assert!(output.status.success(), "{}", stderr(&output));
+        let records = recorded.records();
+        assert_eq!(
+            records.len(),
+            recorded.board.served().len(),
+            "{boundary:?}: one record for each request the board served"
+        );
+        assert!(!records.is_empty(), "{boundary:?}");
+        for record in &records {
+            assert_eq!(
+                record["labels"],
+                json!({"onetaskgraph.source": "board", "onetaskgraph.verb": verb,
+                       "orchestrator.node": "fixture-node"}),
+                "{boundary:?}"
+            );
+            assert_eq!(record["machine"], "fixture-machine", "{boundary:?}");
+            assert_eq!(
+                record["caller"].as_str().unwrap().trim_end_matches(".exe"),
+                caller,
+                "{boundary:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn recording_writes_to_the_usage_store_alone_and_holds_nothing_of_the_work() {
+    let recorded = Recorded::new(SourceBoundary::Direct);
+    let root = recorded.sandbox.project().to_path_buf();
+    let before = tree(&root);
+    let output = recorded.command(&["task", "show", "board:T-1", "--json"]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    let shown: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let task = &shown["items"][0]["item"];
+    let written: Vec<(PathBuf, Vec<u8>)> = tree(&root)
+        .into_iter()
+        .filter(|(path, bytes)| before.get(path) != Some(bytes))
+        .collect();
+    assert!(!written.is_empty(), "nothing was recorded");
+    for (path, bytes) in written {
+        assert!(
+            path.starts_with(&recorded.store),
+            "{} changed",
+            path.display()
+        );
+        let text = String::from_utf8(bytes).unwrap();
+        for member in ["title", "content", "url"] {
+            let work = task[member].as_str().filter(|work| !work.is_empty());
+            let work = work.unwrap_or_else(|| panic!("the fixture task has a {member}"));
+            assert!(!text.contains(work), "a record holds the task's {member}");
+        }
+    }
+}
+
+/// A plugin that says what environment it was given and then ends.
+const ENVIRONMENT: &str = "import json, os, sys; \
+    open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(dict(os.environ)))";
+
+#[test]
+fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
+    let recorded = Recorded::new(SourceBoundary::Direct);
+    let seen = recorded.sandbox.project().join("environment.json");
+    recorded.sandbox.project_document(&document(&json!({
+        "peer": {"plugin": "subprocess", "config": {
+            "command": onevcs::python(),
+            "args": ["-c", ENVIRONMENT, seen.display().to_string()],
+            "settings": {},
+        }},
+    })));
+    let output = recorded
+        .sandbox
+        .command()
+        .env("ONEVCS_USAGE_DISABLE", "1")
+        .env("ONEVCS_USAGE_DIR", &recorded.store)
+        .env("ONEVCS_USAGE_MACHINE", "fixture-machine")
+        .env("ONEVCS_USAGE_CI_INSTANCE", "c7")
+        .env("ONEVCS_USAGE_MANAGER_SESSION", "fixture-session")
+        .env("ONEVCS_USAGE_LABELS", r#"{"orchestrator.node":"n"}"#)
+        .env("GITHUB_ACTIONS", "true")
+        .env("GITHUB_REPOSITORY", "acme/alpha")
+        .env("GITHUB_WORKFLOW", "CI")
+        .env("GITHUB_JOB", "build")
+        .env("GITHUB_RUN_ID", "77")
+        .env("GITHUB_RUN_ATTEMPT", "2")
+        .env("RUNNER_OS", "Linux")
+        .env("GH_TOKEN", "ghp_ambient-fixture")
+        .env("GITHUB_TOKEN", "ghp_ambient-fixture")
+        .env("HOME", recorded.sandbox.project())
+        .args(["task", "list", "--source", "peer"])
+        .assert()
+        .get_output()
+        .clone();
+    assert!(!output.status.success(), "it spoke no protocol");
+    let given: std::collections::BTreeMap<String, String> =
+        serde_json::from_slice(&std::fs::read(&seen).expect("the plugin ran")).unwrap();
+    let store = recorded.store.display().to_string();
+    for (name, value) in [
+        ("ONEVCS_USAGE_DISABLE", "1"),
+        ("ONEVCS_USAGE_DIR", store.as_str()),
+        ("ONEVCS_USAGE_MACHINE", "fixture-machine"),
+        ("ONEVCS_USAGE_CI_INSTANCE", "c7"),
+        ("ONEVCS_USAGE_MANAGER_SESSION", "fixture-session"),
+        ("ONEVCS_USAGE_LABELS", r#"{"orchestrator.node":"n"}"#),
+        ("GITHUB_ACTIONS", "true"),
+        ("GITHUB_REPOSITORY", "acme/alpha"),
+        ("GITHUB_WORKFLOW", "CI"),
+        ("GITHUB_JOB", "build"),
+        ("GITHUB_RUN_ID", "77"),
+        ("GITHUB_RUN_ATTEMPT", "2"),
+        ("RUNNER_OS", "Linux"),
+    ] {
+        assert_eq!(given.get(name).map(String::as_str), Some(value), "{name}");
+    }
+    for name in ["GH_TOKEN", "GITHUB_TOKEN", "HOME"] {
+        assert!(!given.contains_key(name), "{name} crossed to the plugin");
+    }
+    assert!(
+        !given.values().any(|value| value.contains("ghp_ambient")),
+        "a credential crossed to the plugin: {given:?}"
+    );
+}

@@ -13,7 +13,7 @@ use onetaskgraph_plugin_api::{SecretResolver, SourceError, SourceName};
 pub use onetaskgraph_github_projects::{
     BoardField, FieldOutcome, FieldReport, FieldsReport, GitHubProjectsConfig, MetadataFieldConfig,
     MetadataFieldReport, NonTextFieldType, SetupMode, StatusOptionsMode, StatusOptionsOutcome,
-    StatusOptionsReport,
+    StatusOptionsReport, set_usage_verb,
 };
 
 /// Plan or apply the guarded setup of every board field one configured source names: its
