@@ -364,7 +364,11 @@ impl Sent<'_> {
 
 impl Drop for Sent<'_> {
     fn drop(&mut self) {
-        if matches!(self.progress, Progress::NeverLeft) {
+        // The store's own refusal, asked before a record is built: building one asks for the
+        // host name, which outside Linux starts a process.
+        let disabled =
+            std::env::var_os(onevcs_usage::DISABLE_ENV).is_some_and(|value| value == "1");
+        if disabled || matches!(self.progress, Progress::NeverLeft) {
             return;
         }
         let mut labels = vec![(SOURCE_LABEL, self.source.name.as_str())];
