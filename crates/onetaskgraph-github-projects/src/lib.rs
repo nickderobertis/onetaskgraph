@@ -7243,7 +7243,7 @@ impl GitHubProjectsSource {
                     .and_then(Value::as_u64)
             })
         });
-        recorded.read(body.as_bytes(), exhausted, heard.reported_cost);
+        recorded.read(body.as_bytes(), heard.reported_cost);
         heard.response_outcome =
             accounting::ResponseOutcome::of_graphql_reply(status, parsed.as_ref());
         if let Some(limiter) = Limiter::classify(status, exhausted, &body) {

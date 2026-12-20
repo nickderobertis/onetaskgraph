@@ -68,6 +68,7 @@ pub fn set_usage_verb(verb: impl Into<String>) {
 
 /// Run `work` as the library operation `name`, which its requests are recorded under. One
 /// operation calling another stays the one its caller asked for.
+// llmlint: ignore[invalid_states_unrepresentable] `name` is the `TaskSource` method it is called in, spelled there as a literal and only ever written as a label; an enum would restate all eighty method names of that trait in a second list for nothing to read.
 pub(crate) async fn operation<T>(name: &'static str, work: impl Future<Output = T>) -> T {
     let outermost = OPERATION.try_with(|outer| *outer).unwrap_or(name);
     OPERATION.scope(outermost, work).await
@@ -124,6 +125,13 @@ pub(crate) enum Asked {
 }
 
 impl Asked {
+    fn kind(&self) -> Kind {
+        match self {
+            Self::Document(_) => Kind::Graphql,
+            Self::Rest => Kind::Rest,
+        }
+    }
+
     /// The GraphQL `document`, under the name it declares, or where it declares none — as no
     /// document of this source's does — under `inventoried`, its name in
     /// [`graphql::DOCUMENTS`](crate::graphql::DOCUMENTS).
@@ -148,15 +156,35 @@ pub(crate) enum Redirects {
     Trusted { fixture: Option<Url> },
 }
 
+/// Why a redirect is not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NotFollowed {
+    TooManyHops,
+    TooManyAttachmentHops,
+    UntrustedAttachment,
+    NotHttp,
+}
+
+impl std::fmt::Display for NotFollowed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TooManyHops => "too many redirects",
+            Self::TooManyAttachmentHops => "too many attachment redirects",
+            Self::UntrustedAttachment => "attachment redirect destination is not trusted",
+            Self::NotHttp => "URL scheme is not allowed",
+        })
+    }
+}
+
 /// The most redirects the API client follows.
 const API_REDIRECTS: usize = 10;
 
 impl Redirects {
     /// Whether the redirect to `next`, after the `visited` addresses already asked, is followed,
     /// or why it is not.
-    fn admit(&self, next: &Url, visited: usize) -> Result<(), &'static str> {
+    fn admit(&self, next: &Url, visited: usize) -> Result<(), NotFollowed> {
         match self {
-            Self::Any if visited > API_REDIRECTS => Err("too many redirects"),
+            Self::Any if visited > API_REDIRECTS => Err(NotFollowed::TooManyHops),
             Self::Any => Ok(()),
             Self::Trusted { fixture } => {
                 crate::assets::admit_redirect(fixture.as_ref(), next, visited)
@@ -171,7 +199,7 @@ pub(crate) enum SendError {
     /// The request, or one a redirect led to, could not be completed.
     Transport(reqwest::Error),
     /// The answer redirected somewhere this source does not go.
-    Redirect { from: Url, why: &'static str },
+    Redirect { from: Url, why: NotFollowed },
 }
 
 impl std::fmt::Display for SendError {
@@ -204,16 +232,31 @@ pub(crate) struct Sent<'a> {
     credential: Option<Credential>,
     at: DateTime<Utc>,
     started: Duration,
-    ended: Option<Duration>,
-    answer: Option<Answered>,
-    /// Whether an HTTP request left at all: not where no connection could be made.
-    left: bool,
+    progress: Progress,
+}
+
+/// How far a request got.
+enum Progress {
+    /// It left, and nothing has come back.
+    Waiting,
+    /// No connection could be made for it, so there was no request to record.
+    NeverLeft,
+    /// Its response arrived, at `at` on the source's clock.
+    Answered { at: Duration, answer: Answered },
+}
+
+/// What a response's headers said of the window it was charged to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Window {
+    Exhausted,
+    NotKnownExhausted,
 }
 
 /// What a response said of the request it answers.
 struct Answered {
     status: StatusCode,
     limits: accounting::RateLimit,
+    window: Window,
     /// Set where GitHub refused it for a rate limit, with the limit where it said which.
     refusal: Option<Option<Limiter>>,
     reported_cost: Option<u64>,
@@ -222,44 +265,45 @@ struct Answered {
 impl Sent<'_> {
     /// Its response's headers arrived.
     fn answered(&mut self, response: &Response) {
-        self.ended = Some(self.source.clock.now());
-        self.answer = Some(Answered {
-            status: response.status(),
-            limits: accounting::RateLimit::read(|name| {
-                response
-                    .headers()
-                    .get(name)
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned)
-            }),
-            refusal: None,
-            reported_cost: None,
-        });
+        let header = |name: &str| response.headers().get(name)?.to_str().ok();
+        self.progress = Progress::Answered {
+            at: self.source.clock.now(),
+            answer: Answered {
+                status: response.status(),
+                limits: accounting::RateLimit::read(|name| header(name).map(str::to_owned)),
+                window: if header("x-ratelimit-remaining") == Some("0") {
+                    Window::Exhausted
+                } else {
+                    Window::NotKnownExhausted
+                },
+                refusal: None,
+                reported_cost: None,
+            },
+        };
     }
 
     /// Its response was read whole: write its record, with what `body` says of a rate limit and
     /// of its own cost.
-    pub(crate) fn read(mut self, body: &[u8], exhausted: bool, reported_cost: Option<u64>) {
-        self.ended = Some(self.source.clock.now());
-        let is_graphql = self.is_graphql();
-        if let Some(answer) = &mut self.answer {
+    pub(crate) fn read(mut self, body: &[u8], reported_cost: Option<u64>) {
+        let (kind, now) = (self.asked.kind(), self.source.clock.now());
+        if let Progress::Answered { at, answer } = &mut self.progress {
+            *at = now;
             answer.reported_cost = reported_cost;
-            answer.refusal = refusal(is_graphql, answer.status, exhausted, body);
+            answer.refusal = refusal(kind, answer.status, answer.window, body);
         }
     }
 
-    fn is_graphql(&self) -> bool {
-        matches!(self.asked, Asked::Document(_))
-    }
-
     fn record(&self) -> Record {
-        let (route, repository) = if self.is_graphql() {
-            (GRAPHQL_ROUTE.to_owned(), None)
-        } else {
-            addressed(&self.url)
+        let kind = self.asked.kind();
+        let (route, repository) = match kind {
+            Kind::Graphql => (GRAPHQL_ROUTE.to_owned(), None),
+            Kind::Rest => addressed(&self.url),
         };
         let source = onevcs_usage::rate_limit_source(&route);
-        let answer = self.answer.as_ref();
+        let (ended, answer) = match &self.progress {
+            Progress::Answered { at, answer } => (*at, Some(answer)),
+            Progress::Waiting | Progress::NeverLeft => (self.source.clock.now(), None),
+        };
         let refusal = answer.and_then(|answer| answer.refusal);
         let outcome = match answer {
             None => Outcome::Unanswered,
@@ -267,10 +311,7 @@ impl Sent<'_> {
             Some(answer) if answer.status.as_u16() < 400 => Outcome::Answered,
             Some(_) => Outcome::Refused,
         };
-        let took = self
-            .ended
-            .unwrap_or_else(|| self.source.clock.now())
-            .saturating_sub(self.started);
+        let took = ended.saturating_sub(self.started);
         Record {
             schema_version: onevcs_usage::SCHEMA_VERSION,
             at: instant(self.at),
@@ -278,11 +319,7 @@ impl Sent<'_> {
             tool: TOOL.to_owned(),
             tool_version: env!("CARGO_PKG_VERSION").to_owned(),
             caller: caller(),
-            kind: if self.is_graphql() {
-                Kind::Graphql
-            } else {
-                Kind::Rest
-            },
+            kind,
             method: self.method.to_string(),
             route,
             operation: match &self.asked {
@@ -298,7 +335,7 @@ impl Sent<'_> {
                 Limiter::Secondary => RateLimitKind::Secondary,
             }),
             cost: cost(
-                self.is_graphql(),
+                kind,
                 outcome,
                 source,
                 answer.and_then(|answer| answer.reported_cost),
@@ -319,7 +356,7 @@ impl Sent<'_> {
 
 impl Drop for Sent<'_> {
     fn drop(&mut self) {
-        if !self.left {
+        if matches!(self.progress, Progress::NeverLeft) {
             return;
         }
         let mut labels = vec![(SOURCE_LABEL, self.source.name.as_str())];
@@ -375,14 +412,14 @@ impl GitHubProjectsSource {
                 asked: asked.clone(),
                 at: Utc::now(),
                 started: self.clock.now(),
-                ended: None,
-                answer: None,
-                left: true,
+                progress: Progress::Waiting,
             };
             let response = match client.execute(request).await {
                 Ok(response) => response,
                 Err(error) => {
-                    sent.left = !error.is_connect() && !error.is_builder();
+                    if error.is_connect() || error.is_builder() {
+                        sent.progress = Progress::NeverLeft;
+                    }
                     // The address first asked, as the client named it: one a redirect led to
                     // may be signed.
                     return Err(SendError::Transport(error.with_url(original)));
@@ -402,7 +439,7 @@ impl GitHubProjectsSource {
             if !matches!(to.url().scheme(), "http" | "https") {
                 return Err(SendError::Redirect {
                     from,
-                    why: "URL scheme is not allowed",
+                    why: NotFollowed::NotHttp,
                 });
             }
             (request, asked) = (to, asking);
@@ -411,7 +448,8 @@ impl GitHubProjectsSource {
 }
 
 /// The request `response` redirects `request` to, or `None` where it redirects nowhere: as a
-/// browser, and the client this stands in for, would send it.
+/// browser, and the client this stands in for, would send it. This source sends only `GET` and
+/// `POST`.
 fn redirected(
     mut request: Request,
     asked: &Asked,
@@ -430,9 +468,7 @@ fn redirected(
         .join(std::str::from_utf8(location.as_bytes()).ok()?)
         .ok()?;
     if drops_body {
-        if request.method() != Method::HEAD {
-            *request.method_mut() = Method::GET;
-        }
+        *request.method_mut() = Method::GET;
         *request.body_mut() = None;
         for name in [
             CONTENT_TYPE,
@@ -477,20 +513,15 @@ fn refer(headers: &mut HeaderMap, mut from: Url, to: &Url) {
 /// Whether GitHub refused a request for a rate limit, and for which, as the record's contract
 /// reads one: a 403 or a 429 this source reads as a limit, or a GraphQL answer of any status
 /// holding an error of type `RATE_LIMITED`.
-fn refusal(
-    is_graphql: bool,
-    status: StatusCode,
-    exhausted: bool,
-    body: &[u8],
-) -> Option<Option<Limiter>> {
+fn refusal(kind: Kind, status: StatusCode, window: Window, body: &[u8]) -> Option<Option<Limiter>> {
     let text = String::from_utf8_lossy(body);
-    let limiter = Limiter::classify(status, exhausted, &text);
+    let limiter = Limiter::classify(status, window == Window::Exhausted, &text);
     let forbidden = matches!(
         status,
         StatusCode::FORBIDDEN | StatusCode::TOO_MANY_REQUESTS
     );
     let typed = || {
-        is_graphql
+        kind == Kind::Graphql
             && text.contains("RATE_LIMITED")
             && serde_json::from_str::<Value>(&text).is_ok_and(|answer| {
                 answer["errors"].as_array().is_some_and(|errors| {
@@ -503,16 +534,10 @@ fn refusal(
 
 /// What a request cost, on this source's own accounting of one, with `GET /rate_limit` apart:
 /// GitHub charges nothing for it.
-fn cost(
-    is_graphql: bool,
-    outcome: Outcome,
-    source: RateLimitSource,
-    reported_cost: Option<u64>,
-) -> Cost {
-    let unit = if is_graphql {
-        CostUnit::Points
-    } else {
-        CostUnit::Requests
+fn cost(kind: Kind, outcome: Outcome, source: RateLimitSource, reported_cost: Option<u64>) -> Cost {
+    let (unit, budget) = match kind {
+        Kind::Graphql => (CostUnit::Points, accounting::Budget::Graphql),
+        Kind::Rest => (CostUnit::Requests, accounting::Budget::Rest),
     };
     if source == RateLimitSource::RateLimitEndpoint && outcome != Outcome::RateLimited {
         return Cost {
@@ -521,11 +546,6 @@ fn cost(
             basis: CostBasis::Uncharged,
         };
     }
-    let budget = if is_graphql {
-        accounting::Budget::Graphql
-    } else {
-        accounting::Budget::Rest
-    };
     let spend = Spend::of(budget, outcome == Outcome::RateLimited, reported_cost);
     Cost {
         unit,
@@ -588,6 +608,7 @@ fn addressed(url: &Url) -> (String, Option<String>) {
 
 /// `token` told apart from others without revealing it.
 fn credential(token: &str) -> Option<Credential> {
+    // llmlint: ignore[invalid_states_unrepresentable] The record's contract makes a token's type free-form text, so that a kind GitHub adds later needs no new schema version; these words are that contract's, read nowhere but in the record.
     let token_type = [
         ("ghp_", "classic-pat"),
         ("github_pat_", "fine-grained-pat"),
@@ -643,6 +664,31 @@ mod tests {
             };
             assert_eq!(asked, name);
         }
+    }
+
+    #[test]
+    fn a_redirect_names_where_it_came_from_and_never_tells_plain_http_of_https() {
+        let referer = |from: &str, to: &str| {
+            let mut headers = HeaderMap::new();
+            headers.insert(REFERER, HeaderValue::from_static("http://earlier.example/"));
+            refer(
+                &mut headers,
+                Url::parse(from).unwrap(),
+                &Url::parse(to).unwrap(),
+            );
+            headers
+                .get(REFERER)
+                .map(|value| value.to_str().unwrap().to_owned())
+        };
+        assert_eq!(
+            referer(
+                "https://user:secret@a.example/x?y=1#z",
+                "https://b.example/"
+            )
+            .as_deref(),
+            Some("https://a.example/x?y=1")
+        );
+        assert_eq!(referer("https://a.example/x", "http://b.example/"), None);
     }
 
     #[test]

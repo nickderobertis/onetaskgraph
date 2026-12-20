@@ -301,7 +301,7 @@ impl GitHubProjectsSource {
         let body = response.bytes().await;
         let body = match body {
             Ok(body) => {
-                sent.read(&body, limits.exhausted(), None);
+                sent.read(&body, None);
                 admitted.end_reported(
                     None,
                     &self.ended(

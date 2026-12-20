@@ -10,7 +10,7 @@ pub(super) fn admit_redirect(
     fixture: Option<&Url>,
     to: &Url,
     visited: usize,
-) -> Result<(), &'static str> {
+) -> Result<(), crate::usage::NotFollowed> {
     let trusted = fixture.is_some_and(|fixture| to.origin() == fixture.origin())
         || (to.scheme() == "https"
             && to.port_or_known_default() == Some(443)
@@ -24,9 +24,9 @@ pub(super) fn admit_redirect(
                 ) || host.ends_with(".githubusercontent.com")
             }));
     if !trusted || !to.username().is_empty() || to.password().is_some() {
-        Err("attachment redirect destination is not trusted")
+        Err(crate::usage::NotFollowed::UntrustedAttachment)
     } else if visited >= 10 {
-        Err("too many attachment redirects")
+        Err(crate::usage::NotFollowed::TooManyAttachmentHops)
     } else {
         Ok(())
     }
@@ -450,7 +450,7 @@ impl GitHubProjectsSource {
                     return Err(SourceError::Unavailable { message });
                 }
             };
-            sent.read(&bytes, exhausted, None);
+            sent.read(&bytes, None);
             let body = String::from_utf8_lossy(&bytes);
             let limiter = Limiter::classify(status, exhausted, &body);
             admitted.end_reported(

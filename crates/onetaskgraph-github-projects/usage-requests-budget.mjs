@@ -48,13 +48,14 @@ try {
   if (!path || rest.length > 0)
     throw Error("usage: node usage-requests-budget.mjs <the usage journey's recording>");
   const operations = recorded(path);
-  const total = (field) => operations.reduce((sum, one) => sum + one[field].length, 0);
+  let added = 0;
   const detail = operations.map(({ operation, received, expected }) => {
     const extra = extras(received, expected);
+    added += extra.length;
     const named = extra.length > 0 ? ` (extra: ${extra.join(", ")})` : "";
     return `${operation}: received ${received.length}, expected ${expected.length}${named}`;
   });
-  report(total("received") - total("expected"), detail.join("\n"));
+  report(added, detail.join("\n"));
 } catch (error) {
   console.error(`usage-requests-budget: ${error.message}`);
   process.exitCode = 1;

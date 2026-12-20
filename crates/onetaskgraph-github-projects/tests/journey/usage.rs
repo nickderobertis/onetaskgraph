@@ -45,6 +45,8 @@ enum Fault {
     RedirectGraphql,
     /// Redirect it to another origin.
     RedirectGraphqlAway,
+    /// Redirect it as GitHub's older statuses do, which turns a POST into a GET.
+    RedirectGraphqlAsGet,
     /// Redirect every one.
     RedirectGraphqlForever,
     /// Close the connection of the first request having answered nothing.
@@ -236,6 +238,23 @@ const FORWARDED_AWAY: Operation = Operation {
     sends: &[("POST /graphql reading one issue", REDIRECTED)],
 };
 
+/// Without its document the request asks GraphQL nothing, so it is recorded as the read it is.
+const TURNED_INTO_A_READ: Operation = Operation {
+    name: "API request redirected as a read",
+    verb: "get_task",
+    fault: Fault::RedirectGraphqlAsGet,
+    sends: &[
+        (
+            "POST /graphql reading one issue",
+            "/graphql 302 answered - 1 points lower-bound -",
+        ),
+        (
+            "GET /moved/graphql",
+            "/moved/graphql 200 answered - 1 requests counted -",
+        ),
+    ],
+};
+
 /// The first request and the ten redirects of it the API client follows.
 const REDIRECTED_FOREVER: Operation = Operation {
     name: "API request redirected forever",
@@ -262,6 +281,8 @@ const REDIRECTED: &str = "/graphql 307 answered - 1 points lower-bound -";
 struct Received {
     /// Its method and path, and for GraphQL the name of its document.
     line: String,
+    /// Its request line and headers as they arrived.
+    head: String,
     /// What was left of the window when it was answered, and which window; none where it was
     /// not answered.
     remaining: Option<(u32, &'static str)>,
@@ -396,6 +417,7 @@ fn serve(
         }
         Fault::RedirectGraphql
         | Fault::RedirectGraphqlAway
+        | Fault::RedirectGraphqlAsGet
         | Fault::RedirectGraphqlForever
         | Fault::Close
         | Fault::Limited(_) => document.is_some(),
@@ -416,6 +438,7 @@ fn serve(
     };
     exchanges.received.push(Received {
         line,
+        head: head.clone(),
         remaining: (fault != Fault::Close).then_some((remaining, resource)),
     });
     drop(exchanges);
@@ -429,6 +452,7 @@ fn serve(
         ),
         Fault::RedirectAttachment => redirect("302 Found", "/moved/attachment"),
         Fault::RedirectAttachmentAway => redirect("302 Found", elsewhere),
+        Fault::RedirectGraphqlAsGet => redirect("302 Found", "/moved/graphql"),
         Fault::RedirectGraphqlAway => redirect("307 Temporary Redirect", elsewhere),
         Fault::RedirectGraphql | Fault::RedirectGraphqlForever => {
             redirect("307 Temporary Redirect", "/moved/graphql")
@@ -510,6 +534,7 @@ fn answer(
         ("GET", "/repos/acme/work", None) => {
             ("200 OK", json(json!({"id":42,"visibility":"private"})))
         }
+        ("GET", "/moved/graphql", None) => ("200 OK", json(json!({"data":{"node":null}}))),
         ("GET", "/rate_limit", None) => (
             "200 OK",
             json(json!({"resources":{"core":{"limit":ALLOWANCE,"used":1,
@@ -653,7 +678,7 @@ async fn one_operation() {
                 onetaskgraph_plugin_api::Visibility::Private
             );
         }
-        "API request redirected away" => {
+        "API request redirected away" | "API request redirected as a read" => {
             assert_eq!(source.get_task(&held).await.unwrap(), None);
         }
         "API request redirected forever" => {
@@ -942,4 +967,87 @@ fn a_request_no_connection_could_be_made_for_was_never_sent_and_is_not_recorded(
         &[("ONEVCS_USAGE_DIR", store.path().as_os_str())],
     );
     assert_eq!(records(store.path()), []);
+}
+
+#[test]
+fn a_redirect_that_turns_a_post_into_a_get_leaves_the_document_behind() {
+    let github = StandIn::start();
+    let store = tempfile::tempdir().unwrap();
+    let received = github.run(
+        &TURNED_INTO_A_READ,
+        &[("ONEVCS_USAGE_DIR", store.path().as_os_str())],
+    );
+    let expected: Vec<&str> = TURNED_INTO_A_READ
+        .sends
+        .iter()
+        .map(|(sent, _)| *sent)
+        .collect();
+    assert_eq!(lines(&received), expected);
+    assert_recorded(&TURNED_INTO_A_READ, &received, store.path());
+    let read = received[1].head.to_ascii_lowercase();
+    assert!(!read.contains("\ncontent-type:"), "{read}");
+    assert!(!read.contains("\ncontent-length:"), "{read}");
+    let referer = format!("\nreferer: {}/graphql", github.origin);
+    assert!(read.contains(&referer), "{read}");
+}
+
+/// What the budget's own command makes of `recording`: its exit, what it reported and what it
+/// said.
+fn reported(recording: Option<&Value>) -> (bool, Option<Value>, String) {
+    let directory = tempfile::tempdir().unwrap();
+    let (saved, result) = (
+        directory.path().join("recording.json"),
+        directory.path().join("result.json"),
+    );
+    if let Some(recording) = recording {
+        std::fs::write(&saved, recording.to_string()).unwrap();
+    }
+    let output = Command::new("node")
+        .current_dir(env!("CARGO_MANIFEST_DIR"))
+        .arg("usage-requests-budget.mjs")
+        .arg(&saved)
+        .env("ONEBUDGETSPEC_RESULT", &result)
+        .output()
+        .expect("node runs");
+    let report = std::fs::read(&result)
+        .ok()
+        .and_then(|text| serde_json::from_slice(&text).ok());
+    let said = String::from_utf8_lossy(&output.stderr).into_owned();
+    (output.status.success(), report, said)
+}
+
+#[test]
+fn the_budget_reports_every_extra_request_and_nothing_for_a_recording_it_cannot_read() {
+    let recording = json!({"schema_version": 1, "operations": [
+        {"operation": "one more", "received": ["GET /a", "GET /a", "GET /b"],
+         "expected": ["GET /a", "GET /b"]},
+        // One short, which accounts for no request of the other's.
+        {"operation": "one short", "received": ["GET /a"], "expected": ["GET /a", "GET /b"]},
+    ]});
+    let (succeeded, report, said) = reported(Some(&recording));
+    assert!(succeeded, "{said}");
+    let report = report.expect("a report");
+    assert_eq!(report["value"], 1, "{report}");
+    assert!(
+        report["detail"]
+            .as_str()
+            .unwrap()
+            .contains("one more: received 3, expected 2 (extra: GET /a)"),
+        "{report}"
+    );
+    for (unreadable, why) in [
+        (None, "cannot read the usage journey's recording"),
+        (
+            Some(json!({"schema_version": 1, "operations": []})),
+            "is not a recording the usage journey wrote",
+        ),
+        (
+            Some(json!({"schema_version": 2, "operations": recording["operations"]})),
+            "is not a recording the usage journey wrote",
+        ),
+    ] {
+        let (succeeded, report, said) = reported(unreadable.as_ref());
+        assert!(!succeeded && report.is_none(), "{said}");
+        assert!(said.contains(why), "{said}");
+    }
 }

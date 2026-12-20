@@ -175,7 +175,7 @@ impl GitHubProjectsSource {
                 return Err(unreadable(why));
             }
         };
-        sent.read(&body, limits.exhausted(), None);
+        sent.read(&body, None);
         admitted.end_reported(
             None,
             &self.ended(
