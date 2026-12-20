@@ -91,7 +91,11 @@ fn verb() -> Option<String> {
 #[must_use]
 pub fn usage_environment() -> Vec<(&'static str, String)> {
     let mut variables = onevcs_usage::child_env();
-    variables.push((onevcs_usage::MACHINE_ENV, onevcs_usage::machine()));
+    // Only a name this process was given: the child finds the same host name itself, and only
+    // if it records, where asking here would start a process outside Linux on every spawn.
+    if let Ok(machine) = std::env::var(onevcs_usage::MACHINE_ENV) {
+        variables.push((onevcs_usage::MACHINE_ENV, machine));
+    }
     // Empty names no store, which is also what this process found.
     let root = onevcs_usage::root().and_then(|root| root.into_os_string().into_string().ok());
     variables.push((onevcs_usage::DIR_ENV, root.unwrap_or_default()));

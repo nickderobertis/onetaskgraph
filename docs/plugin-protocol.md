@@ -240,8 +240,8 @@ its own beside them: `ONEVCS_USAGE_DIR` (the store's resolved directory, or empt
 is none), `ONEVCS_USAGE_MACHINE`, `ONEVCS_USAGE_LABELS`, `ONEVCS_USAGE_MANAGER_SESSION`,
 `ONEVCS_USAGE_DISABLE`, `ONEVCS_USAGE_CI_INSTANCE`, `GITHUB_ACTIONS`, `GITHUB_REPOSITORY`,
 `GITHUB_WORKFLOW`, `GITHUB_JOB`, `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT` and `RUNNER_OS`. None
-of them holds a credential or anything derived from one, `ONEVCS_USAGE_DISABLE` is present only where the
-engine's own is, the last eight only in a GitHub Actions job, and a plugin may ignore them all. What each means is the `onevcs-usage`
+of them holds a credential or anything derived from one, `ONEVCS_USAGE_DISABLE` and `ONEVCS_USAGE_MACHINE` are present only where the
+engine's own are, the last eight only in a GitHub Actions job, and a plugin may ignore them all. What each means is the `onevcs-usage`
 crate's to say.
 
 The two names this product knows are `LINEAR_API_KEY` and `GH_PROJECTS_TOKEN`. There
