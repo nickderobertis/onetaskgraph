@@ -472,6 +472,7 @@ fn redirected(
     };
     let location = response.headers().get(LOCATION)?;
     let from = request.url().clone();
+    // One that names no address, or is no text, leaves the redirect as the answer.
     let to = from
         .join(std::str::from_utf8(location.as_bytes()).ok()?)
         .ok()?;

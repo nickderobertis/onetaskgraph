@@ -57,8 +57,8 @@ enum Fault {
     Close,
     /// Answer it, and close the connection before the whole of the body.
     Truncate,
-    /// Refuse it for no reason of a rate limit's.
-    Refuse,
+    /// Answer it with this status line, these headers and this body.
+    Answer(&'static str, &'static str, &'static str),
     /// Never answer it, and never close it.
     Hold,
     /// Answer the first request HTTP 200 refusing it for a rate limit, as the message says.
@@ -432,7 +432,7 @@ fn serve(
         | Fault::RedirectGraphqlForever
         | Fault::Close
         | Fault::Truncate
-        | Fault::Refuse
+        | Fault::Answer(..)
         | Fault::Hold
         | Fault::Limited(_) => document.is_some(),
     };
@@ -469,7 +469,9 @@ fn serve(
             return;
         }
         Fault::Truncate => ("200 OK", String::new(), b"{\"data\":".to_vec()),
-        Fault::Refuse => ("502 Bad Gateway", String::new(), b"{}".to_vec()),
+        Fault::Answer(status, headers, body) => {
+            (status, headers.to_owned(), body.as_bytes().to_vec())
+        }
         Fault::RefuseUpload => (
             "429 Too Many Requests",
             "retry-after: 1\r\n".to_owned(),
@@ -691,7 +693,7 @@ async fn one_operation() {
                 "{error}"
             );
         }
-        "API request redirected" => {
+        "API request redirected" | "API request redirected for good" => {
             assert!(source.get_task(&held).await.unwrap().is_some());
         }
         "request left unanswered" => {
@@ -709,6 +711,7 @@ async fn one_operation() {
             );
         }
         "API request redirected away" | "API request redirected as a read" => {
+            // A GET the document was left behind by reads no task.
             assert_eq!(source.get_task(&held).await.unwrap(), None);
         }
         "API request redirected forever" => {
@@ -734,7 +737,7 @@ async fn one_operation() {
             let given_up = tokio::time::timeout(Duration::from_secs(1), asking).await;
             assert!(given_up.is_err(), "the stand-in answered");
         }
-        "no connection" | "answer cut short" | "refused request" => {
+        "no connection" | "answer cut short" | "refused request" | "redirected nowhere" => {
             let error = source.get_task(&held).await.unwrap_err();
             assert!(matches!(error, SourceError::Unavailable { .. }), "{error}");
         }
@@ -1101,6 +1104,79 @@ fn the_budget_reports_every_extra_request_and_nothing_for_a_recording_it_cannot_
     }
 }
 
+/// Every status that redirects is followed as its own meaning has it, and one that says nowhere
+/// to go is the answer.
+#[test]
+fn each_redirecting_status_is_followed_with_or_without_the_document_and_only_somewhere() {
+    const SENT: &str = "POST /graphql reading one issue";
+    const TO: &str = "location: /moved/graphql\r\n";
+    const READ: (&str, &str) = (
+        "GET /moved/graphql",
+        "/moved/graphql 200 answered - 1 requests counted -",
+    );
+    const KEPT: (&str, &str) = (
+        "POST /moved/graphql reading one issue",
+        "/graphql 200 answered - 3 points reported -",
+    );
+    let redirected = |name, status, headers, sends| Operation {
+        name,
+        verb: "get_task",
+        fault: Fault::Answer(status, headers, ""),
+        sends,
+    };
+    let github = StandIn::start();
+    for operation in [
+        redirected(
+            "API request redirected as a read",
+            "301 Moved Permanently",
+            TO,
+            &[
+                (SENT, "/graphql 301 answered - 1 points lower-bound -"),
+                READ,
+            ],
+        ),
+        redirected(
+            "API request redirected as a read",
+            "303 See Other",
+            TO,
+            &[
+                (SENT, "/graphql 303 answered - 1 points lower-bound -"),
+                READ,
+            ],
+        ),
+        redirected(
+            "API request redirected for good",
+            "308 Permanent Redirect",
+            TO,
+            &[
+                (SENT, "/graphql 308 answered - 1 points lower-bound -"),
+                KEPT,
+            ],
+        ),
+        redirected(
+            "redirected nowhere",
+            "307 Temporary Redirect",
+            "",
+            &[(SENT, REDIRECTED)],
+        ),
+        redirected(
+            "redirected nowhere",
+            "307 Temporary Redirect",
+            "location: http://[\r\n",
+            &[(SENT, REDIRECTED)],
+        ),
+    ] {
+        let store = tempfile::tempdir().unwrap();
+        let received = github.run(
+            &operation,
+            &[("ONEVCS_USAGE_DIR", store.path().as_os_str())],
+        );
+        let expected: Vec<&str> = operation.sends.iter().map(|(sent, _)| *sent).collect();
+        assert_eq!(lines(&received), expected, "{:?}", operation.fault);
+        assert_recorded(&operation, &received, store.path());
+    }
+}
+
 #[test]
 fn a_request_that_comes_to_no_whole_answer_is_recorded_with_what_was_heard_of_it() {
     const SENT: &str = "POST /graphql reading one issue";
@@ -1115,8 +1191,19 @@ fn a_request_that_comes_to_no_whole_answer_is_recorded_with_what_was_heard_of_it
         Operation {
             name: "refused request",
             verb: "get_task",
-            fault: Fault::Refuse,
+            fault: Fault::Answer("502 Bad Gateway", "", "{}"),
             sends: &[(SENT, "/graphql 502 refused - 1 points lower-bound -")],
+        },
+        // GitHub's own type says it was a limit; nothing says which.
+        Operation {
+            name: "refused request",
+            verb: "get_task",
+            fault: Fault::Answer(
+                "400 Bad Request",
+                "",
+                r#"{"errors":[{"type":"RATE_LIMITED","message":"Slow down."}]}"#,
+            ),
+            sends: &[(SENT, "/graphql 400 rate-limited - 0 points not-run -")],
         },
         Operation {
             name: "request given up",
