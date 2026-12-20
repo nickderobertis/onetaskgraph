@@ -58,11 +58,11 @@ done
 
 # A credentialed journey really asks GitHub, so what it sends is recorded where this machine's or
 # this CI job's other calls are. .cargo/config.toml turns that off for everything else cargo runs,
-# whose GitHub is a stand-in. The store is named outright, because a journey that spawns the
-# binary hands it a home directory of its own.
+# whose GitHub is a stand-in. onevcs's home is named outright, because a journey that spawns the
+# binary gives it no home directory to find that in; a value already set, empty included, stands.
 recorded() {
   ONEVCS_USAGE_DISABLE="${ONEVCS_USAGE_DISABLE:-0}" \
-    ONEVCS_USAGE_DIR="${ONEVCS_USAGE_DIR:-${ONEVCS_HOME:-$HOME/.onevcs}/usage}" "$@"
+    ONEVCS_HOME="${ONEVCS_HOME-$HOME/.onevcs}" "$@"
 }
 
 run_journey() {

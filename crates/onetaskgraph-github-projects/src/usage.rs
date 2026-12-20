@@ -90,28 +90,36 @@ fn verb() -> Option<String> {
 /// it.
 #[must_use]
 pub fn usage_environment() -> Vec<(&'static str, String)> {
-    /// What [`onevcs_usage::ci`] reads, and whether the store is written at all.
-    const PASSED_ON: [&str; 9] = [
-        onevcs_usage::DISABLE_ENV,
-        onevcs_usage::CI_INSTANCE_ENV,
-        "GITHUB_ACTIONS",
-        "GITHUB_REPOSITORY",
-        "GITHUB_WORKFLOW",
-        "GITHUB_JOB",
-        "GITHUB_RUN_ID",
-        "GITHUB_RUN_ATTEMPT",
-        "RUNNER_OS",
-    ];
     let mut variables = onevcs_usage::child_env();
     variables.push((onevcs_usage::MACHINE_ENV, onevcs_usage::machine()));
     // Empty names no store, which is also what this process found.
     let root = onevcs_usage::root().and_then(|root| root.into_os_string().into_string().ok());
     variables.push((onevcs_usage::DIR_ENV, root.unwrap_or_default()));
-    variables.extend(
-        PASSED_ON
-            .into_iter()
-            .filter_map(|name| Some((name, std::env::var(name).ok()?))),
-    );
+    if let Ok(disabled) = std::env::var(onevcs_usage::DISABLE_ENV) {
+        variables.push((onevcs_usage::DISABLE_ENV, disabled));
+    }
+    // Taken apart whole, so a field the record gains is one this has to name.
+    if let Some(onevcs_usage::Ci {
+        repository,
+        workflow,
+        job,
+        run_id,
+        run_attempt,
+        instance,
+        runner_os,
+    }) = onevcs_usage::ci()
+    {
+        variables.extend([
+            ("GITHUB_ACTIONS", "true".to_owned()),
+            ("GITHUB_REPOSITORY", repository),
+            ("GITHUB_WORKFLOW", workflow),
+            ("GITHUB_JOB", job),
+            ("GITHUB_RUN_ID", run_id),
+            ("GITHUB_RUN_ATTEMPT", run_attempt),
+            (onevcs_usage::CI_INSTANCE_ENV, instance),
+            ("RUNNER_OS", runner_os),
+        ]);
+    }
     variables
 }
 

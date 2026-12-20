@@ -248,7 +248,7 @@ cat >"$scratch/recorded-cargo/cargo" <<'CARGO'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$CARGO_RECORD"
 if [ "${ONEVCS_USAGE_DISABLE:-}" = 0 ]; then
-  printf '%s in %s\n' "$*" "$ONEVCS_USAGE_DIR" >>"$CARGO_RECORD.usage"
+  printf '%s in %s\n' "$*" "$ONEVCS_HOME" >>"$CARGO_RECORD.usage"
 fi
 if [ "${*: -1}" = --list ] && [ -z "${CARGO_LISTS_NOTHING:-}" ]; then
   arguments=("$@")
@@ -273,7 +273,7 @@ live_crate_test() {
 # The credentialed journey's GitHub requests are recorded in this host's store, and nothing
 # else's are, because every other suite asks a stand-in.
 unset ONEVCS_USAGE_DISABLE
-export ONEVCS_USAGE_DIR="$scratch/usage"
+export ONEVCS_HOME="$scratch/usage"
 ONETASKGRAPH_TESTS_UNDER_COVERAGE=1 live_crate_test onetaskgraph-linear-e2e e2e \
   linear_assets::live_disposable_issue_and_document_assets_copy_and_recopy
 [ "$LIVE_STATUS" -eq 0 ] && [ "$RECORDED" = "test --quiet -p onetaskgraph-linear-e2e --all-features --locked --test e2e -- --exact linear_assets::live_disposable_issue_and_document_assets_copy_and_recopy --list

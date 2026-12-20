@@ -2800,7 +2800,7 @@ task, copy it into a folder of Markdown of your own with `task copy`.
 
 A GitHub Projects source writes one line for every HTTP request it sends, retries and followed
 redirects included, into the usage store `onevcs` keeps on the machine or in the CI job that sent
-it: `ONEVCS_USAGE_DIR`, else `$ONEVCS_HOME/usage`, else `~/.onevcs/usage`. `onevcs usage report`
+it, where the [`onevcs-usage`](https://docs.rs/onevcs-usage) crate says. `onevcs usage report`
 adds them up beside what `gh` and `onevcs` spent. A line names the request's route, status, cost
 and rate-limit reading, its repository where its path has one, a fingerprint of the token, the
 source (`onetaskgraph.source`) and the verb (`onetaskgraph.verb`), and never a token, a title or a

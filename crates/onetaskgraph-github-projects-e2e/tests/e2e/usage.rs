@@ -17,6 +17,18 @@ use crate::fixtures::{GitHubBoardFields, document, github_projects_with_board};
 
 const TOKEN_VARIABLE: &str = "GITHUB_PROJECTS_FIXTURE_TOKEN";
 
+/// The CI job every command here runs in, as its runner names it.
+const JOB: [(&str, &str); 8] = [
+    ("GITHUB_ACTIONS", "true"),
+    ("GITHUB_REPOSITORY", "acme/alpha"),
+    ("GITHUB_WORKFLOW", "CI"),
+    ("GITHUB_JOB", "build"),
+    ("GITHUB_RUN_ID", "77"),
+    ("GITHUB_RUN_ATTEMPT", "2"),
+    ("ONEVCS_USAGE_CI_INSTANCE", "c7"),
+    ("RUNNER_OS", "Linux"),
+];
+
 /// A sandbox over the loopback board, whose commands record into a store of its own.
 struct Recorded {
     sandbox: Sandbox,
@@ -48,6 +60,7 @@ impl Recorded {
                 r#"{"orchestrator.node":"fixture-node"}"#,
             )
             .env("ONEVCS_USAGE_MACHINE", "fixture-machine")
+            .envs(JOB)
             .args(arguments)
             .assert()
             .get_output()
@@ -96,6 +109,13 @@ fn a_board_s_requests_are_recorded_under_the_verb_on_either_side_of_the_plugin_p
                 "{boundary:?}"
             );
             assert_eq!(record["machine"], "fixture-machine", "{boundary:?}");
+            assert_eq!(
+                record["ci"],
+                json!({"repository": "acme/alpha", "workflow": "CI", "job": "build",
+                       "run_id": "77", "run_attempt": "2", "instance": "c7",
+                       "runner_os": "Linux"}),
+                "{boundary:?}"
+            );
             assert_eq!(
                 record["caller"].as_str().unwrap().trim_end_matches(".exe"),
                 caller,
@@ -155,16 +175,9 @@ fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
         .env("ONEVCS_USAGE_DISABLE", "1")
         .env("ONEVCS_USAGE_DIR", &recorded.store)
         .env("ONEVCS_USAGE_MACHINE", "fixture-machine")
-        .env("ONEVCS_USAGE_CI_INSTANCE", "c7")
         .env("ONEVCS_USAGE_MANAGER_SESSION", "fixture-session")
         .env("ONEVCS_USAGE_LABELS", r#"{"orchestrator.node":"n"}"#)
-        .env("GITHUB_ACTIONS", "true")
-        .env("GITHUB_REPOSITORY", "acme/alpha")
-        .env("GITHUB_WORKFLOW", "CI")
-        .env("GITHUB_JOB", "build")
-        .env("GITHUB_RUN_ID", "77")
-        .env("GITHUB_RUN_ATTEMPT", "2")
-        .env("RUNNER_OS", "Linux")
+        .envs(JOB)
         .env("GH_TOKEN", "ghp_ambient-fixture")
         .env("GITHUB_TOKEN", "ghp_ambient-fixture")
         .env("HOME", recorded.sandbox.project())
@@ -180,17 +193,12 @@ fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
         ("ONEVCS_USAGE_DISABLE", "1"),
         ("ONEVCS_USAGE_DIR", store.as_str()),
         ("ONEVCS_USAGE_MACHINE", "fixture-machine"),
-        ("ONEVCS_USAGE_CI_INSTANCE", "c7"),
         ("ONEVCS_USAGE_MANAGER_SESSION", "fixture-session"),
         ("ONEVCS_USAGE_LABELS", r#"{"orchestrator.node":"n"}"#),
-        ("GITHUB_ACTIONS", "true"),
-        ("GITHUB_REPOSITORY", "acme/alpha"),
-        ("GITHUB_WORKFLOW", "CI"),
-        ("GITHUB_JOB", "build"),
-        ("GITHUB_RUN_ID", "77"),
-        ("GITHUB_RUN_ATTEMPT", "2"),
-        ("RUNNER_OS", "Linux"),
-    ] {
+    ]
+    .into_iter()
+    .chain(JOB)
+    {
         assert_eq!(given.get(name).map(String::as_str), Some(value), "{name}");
     }
     for name in ["GH_TOKEN", "GITHUB_TOKEN", "HOME"] {
