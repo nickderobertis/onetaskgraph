@@ -158,9 +158,12 @@ fn recording_writes_to_the_usage_store_alone_and_holds_nothing_of_the_work() {
 const ENVIRONMENT: &str = "import json, os, sys; \
     open(sys.argv[1], 'w', encoding='utf-8').write(json.dumps(dict(os.environ)))";
 
-#[test]
-fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
-    let recorded = Recorded::new(SourceBoundary::Direct);
+/// The environment a subprocess plugin is spawned with, by a `task list` run with `machine` as
+/// the engine's `ONEVCS_USAGE_MACHINE` or with none.
+fn spawned_environment(
+    recorded: &Recorded,
+    machine: Option<&str>,
+) -> std::collections::BTreeMap<String, String> {
     let seen = recorded.sandbox.project().join("environment.json");
     recorded.sandbox.project_document(&document(&json!({
         "peer": {"plugin": "subprocess", "config": {
@@ -169,12 +172,14 @@ fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
             "settings": {},
         }},
     })));
-    let output = recorded
-        .sandbox
-        .command()
+    let mut command = recorded.sandbox.command();
+    match machine {
+        Some(machine) => command.env("ONEVCS_USAGE_MACHINE", machine),
+        None => command.env_remove("ONEVCS_USAGE_MACHINE"),
+    };
+    let output = command
         .env("ONEVCS_USAGE_DISABLE", "1")
         .env("ONEVCS_USAGE_DIR", &recorded.store)
-        .env("ONEVCS_USAGE_MACHINE", "fixture-machine")
         .env("ONEVCS_USAGE_MANAGER_SESSION", "fixture-session")
         .env("ONEVCS_USAGE_LABELS", r#"{"orchestrator.node":"n"}"#)
         .envs(JOB)
@@ -186,8 +191,13 @@ fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
         .get_output()
         .clone();
     assert!(!output.status.success(), "it spoke no protocol");
-    let given: std::collections::BTreeMap<String, String> =
-        serde_json::from_slice(&std::fs::read(&seen).expect("the plugin ran")).unwrap();
+    serde_json::from_slice(&std::fs::read(&seen).expect("the plugin ran")).unwrap()
+}
+
+#[test]
+fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
+    let recorded = Recorded::new(SourceBoundary::Direct);
+    let given = spawned_environment(&recorded, Some("fixture-machine"));
     let store = recorded.store.display().to_string();
     for (name, value) in [
         ("ONEVCS_USAGE_DISABLE", "1"),
@@ -228,4 +238,15 @@ fn a_spawned_plugin_is_given_where_to_record_and_no_credential() {
         !given.values().any(|value| value.contains("ghp_ambient")),
         "a credential crossed to the plugin: {given:?}"
     );
+}
+
+/// Asking the host name starts a process outside Linux, so the engine passes on only a machine it
+/// was given; a plugin that records finds the same host name itself, as `onevcs-usage` does.
+#[test]
+fn a_spawned_plugin_is_given_no_machine_where_the_engine_was_given_none() {
+    let recorded = Recorded::new(SourceBoundary::Direct);
+    let given = spawned_environment(&recorded, None);
+    assert_eq!(given.get("ONEVCS_USAGE_MACHINE"), None, "{given:?}");
+    let store = recorded.store.display().to_string();
+    assert_eq!(given.get("ONEVCS_USAGE_DIR"), Some(&store), "{given:?}");
 }
