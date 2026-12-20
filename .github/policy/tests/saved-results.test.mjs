@@ -53,6 +53,10 @@ const context = (eventName, headRef) => ({
 const SAVING = {
   "github-workflow-policy": { file: ".github/policy/project.json", cached: false },
   "report-job": { file: ".github/reporting/project.json", cached: false },
+  "onetaskgraph-github-projects": {
+    file: "crates/onetaskgraph-github-projects/project.json",
+    cached: true,
+  },
   "onetaskgraph-github-projects-e2e": {
     file: "crates/onetaskgraph-github-projects-e2e/project.json",
     cached: true,

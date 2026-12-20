@@ -1636,7 +1636,7 @@ fn a_rust_callers_listing_pins_the_reads_that_follow_it_in_the_same_engine() {
 }
 
 /// Every file under `root`, with its bytes.
-fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+pub(crate) fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     let mut files = std::collections::BTreeMap::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {

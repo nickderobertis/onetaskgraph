@@ -98,4 +98,5 @@ mod write_rollback;
 mod asset_board;
 mod assets;
 mod budget_runner;
+mod usage;
 mod visibility_cost;

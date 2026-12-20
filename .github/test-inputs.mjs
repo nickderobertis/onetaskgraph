@@ -107,6 +107,7 @@ export const policyJourneyFiles = [
   ".github/policy/tests/rust-cache-warm.test.mjs",
   ".github/policy/tests/rust-cache-save.test.mjs",
   ".github/policy/tests/saved-results.test.mjs",
+  ".github/policy/tests/usage-action.test.mjs",
 ];
 
 // Repository files the budget journeys read, beyond the workflow graph: the root budgets file,

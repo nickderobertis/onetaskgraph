@@ -80,7 +80,12 @@ schemars = { version = "1.2.2", features = ["chrono04"] }
 # Only its types are used: the store never matches a term itself.
 privateterms = "0.1.0"
 secrecy = "0.10.3"
-# A template's digest: `sha256:` over every file of its chain.
+# The record every tool of the stack writes for a GitHub request, and the local store those
+# records go to: the one source of that shape, and the only onevcs crate this workspace names.
+onevcs-usage = "0.1.1"
+# The instant a usage record carries is this crate's type. Nothing else here uses it.
+time = { version = "0.3", default-features = false, features = ["std"] }
+# A template's digest, `sha256:` over every file of its chain, and a credential's fingerprint.
 sha2 = "0.10.9"
 uuid = { version = "1.29.0", default-features = false, features = ["std", "v5", "serde"] }
 reqwest = { version = "0.12.28", default-features = false, features = ["json", "native-tls-vendored"] }

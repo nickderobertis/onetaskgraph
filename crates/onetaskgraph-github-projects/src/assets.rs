@@ -3,41 +3,43 @@
 use super::*;
 use onetaskgraph_plugin_api::{AssetName, AssetUpload, AssetUploads, AssetWrite};
 
-/// Attachment redirects may stay on the fixture origin or GitHub's HTTPS content hosts.
+/// Attachment redirects may stay on the fixture origin or GitHub's HTTPS content hosts, and a
+/// request follows at most nine of them: `visited` counts the addresses already asked.
 /// Keep this policy separate from the existing API client.
-pub(super) fn client(endpoint: &Url) -> Result<Client, SourceError> {
-    let fixture_origin = endpoint
-        .host_str()
-        .is_some_and(|host| matches!(host, "localhost" | "127.0.0.1" | "::1"))
-        .then(|| endpoint.origin());
+pub(super) fn admit_redirect(
+    fixture: Option<&Url>,
+    to: &Url,
+    visited: usize,
+) -> Result<(), crate::usage::NotFollowed> {
+    let trusted = fixture.is_some_and(|fixture| to.origin() == fixture.origin())
+        || (to.scheme() == "https"
+            && to.port_or_known_default() == Some(443)
+            && to.host_str().is_some_and(|host| {
+                matches!(
+                    host,
+                    "github.com"
+                        | "api.github.com"
+                        | "uploads.github.com"
+                        | "github-production-user-asset-6210df.s3.amazonaws.com"
+                ) || host.ends_with(".githubusercontent.com")
+            }));
+    if !trusted || !to.username().is_empty() || to.password().is_some() {
+        Err(crate::usage::NotFollowed::UntrustedAttachment)
+    } else if visited >= 10 {
+        Err(crate::usage::NotFollowed::TooManyAttachmentHops)
+    } else {
+        Ok(())
+    }
+}
+
+/// The client attachment requests go through. It follows no redirect itself:
+/// [`GitHubProjectsSource::exchange`] does, as [`admit_redirect`] allows.
+pub(super) fn client() -> Result<Client, SourceError> {
     Client::builder()
         .user_agent("onetaskgraph")
         // As the API client: never send on a connection GitHub has had time to close.
         .pool_idle_timeout(crate::reporting::IDLE_CONNECTION_BOUND)
-        .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-            let url = attempt.url();
-            let trusted = fixture_origin
-                .as_ref()
-                .is_some_and(|origin| url.origin() == *origin)
-                || (url.scheme() == "https"
-                    && url.port_or_known_default() == Some(443)
-                    && url.host_str().is_some_and(|host| {
-                        matches!(
-                            host,
-                            "github.com"
-                                | "api.github.com"
-                                | "uploads.github.com"
-                                | "github-production-user-asset-6210df.s3.amazonaws.com"
-                        ) || host.ends_with(".githubusercontent.com")
-                    }));
-            if !trusted || !url.username().is_empty() || url.password().is_some() {
-                attempt.error("attachment redirect destination is not trusted")
-            } else if attempt.previous().len() >= 10 {
-                attempt.error("too many attachment redirects")
-            } else {
-                attempt.follow()
-            }
-        }))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|error| SourceError::Config {
             message: format!("cannot build attachment HTTP client: {error}"),
@@ -294,6 +296,9 @@ impl GitHubProjectsSource {
         };
         let endpoint =
             accounting::Endpoint::parse(method, path).expect("a literal REST endpoint template");
+        let redirects = crate::usage::Redirects::Trusted {
+            fixture: self.loopback().then(|| self.endpoint.clone()),
+        };
         let mut waited = Duration::ZERO;
         let mut waits = 0;
         let mut backoff = self.pacing.retry_backoff;
@@ -337,10 +342,12 @@ impl GitHubProjectsSource {
                     .map_or(0, <[u8]>::len),
                 method.mode(),
             );
-            let response = client.execute(attempt).await;
+            let response = self
+                .exchange(client, attempt, crate::usage::Asked::Rest, &redirects)
+                .await;
             self.paced(ticket, mutation);
-            let response = match response {
-                Ok(response) => response,
+            let crate::usage::Exchanged { response, sent } = match response {
+                Ok(exchanged) => exchanged,
                 Err(error) => {
                     let error = super::transport_error(&error);
                     let message = format!(
@@ -443,6 +450,7 @@ impl GitHubProjectsSource {
                     return Err(SourceError::Unavailable { message });
                 }
             };
+            sent.read(&bytes, None);
             let body = String::from_utf8_lossy(&bytes);
             let limiter = Limiter::classify(status, exhausted, &body);
             admitted.end_reported(

@@ -25,7 +25,8 @@
       "//": "Uncached: it reaches the network and writes to the shared cargo registry outside the workspace, so no input in the tree describes its result."
     },
     "check": {
-      "executor": "nx:noop"
+      "executor": "nx:noop",
+      "dependsOn": ["format-check", "lint", "typecheck", "test", "coverage", "budgets"]
     },
     "format": {
       "executor": "nx:run-commands",
@@ -118,7 +119,32 @@
       ],
       "outputs": [
         "{workspaceRoot}/target/debug/telemetry/github-live-session/*/main.json",
-        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/assets.json"
+        "{workspaceRoot}/target/debug/telemetry/github-live-session/*/assets.json",
+        "{workspaceRoot}/target/debug/telemetry/onetaskgraph-github-projects/*.json"
+      ]
+    },
+    "budgets": {
+      "executor": "nx:run-commands",
+      "dependsOn": ["test"],
+      "options": {
+        "command": "bun run onebudgetspec check crates/onetaskgraph-github-projects/budgets.yaml --save-results target/budget-results/onetaskgraph-github-projects-budget-results.json"
+      },
+      "cache": true,
+      "inputs": [
+        "default",
+        "^default",
+        {
+          "dependentTasksOutputFiles": "**/telemetry/onetaskgraph-github-projects/*.json"
+        },
+        {
+          "runtime": "node -p process.platform"
+        },
+        "versionFreeNpm",
+        "{workspaceRoot}/.tool-versions"
+      ],
+      "//": "Judges the requests the usage journey's stand-in received, which `test` recorded, on every platform. The cache includes the measured code, telemetry and onebudgetspec pins.",
+      "outputs": [
+        "{workspaceRoot}/target/budget-results/onetaskgraph-github-projects-budget-results.json"
       ]
     },
     "build": {

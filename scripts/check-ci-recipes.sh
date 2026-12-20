@@ -242,10 +242,14 @@ tag_refused "a live crate's test target running cargo beside the script" "every 
 mkdir -p "$scratch/recorded-cargo"
 # Asked to list, it answers with the test it was asked for, unless CARGO_LISTS_NOTHING is set.
 # Asked for metadata, it answers with a crate holding a library and two test targets. Asked to
-# run exactly the command CARGO_FAILS_ON spells, it fails it.
+# run exactly the command CARGO_FAILS_ON spells, it fails it. A command started with usage
+# recording on is kept a second time, beside the record.
 cat >"$scratch/recorded-cargo/cargo" <<'CARGO'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >>"$CARGO_RECORD"
+if [ "${ONEVCS_USAGE_DISABLE:-}" = 0 ]; then
+  printf '%s in %s\n' "$*" "$ONEVCS_HOME" >>"$CARGO_RECORD.usage"
+fi
 if [ "${*: -1}" = --list ] && [ -z "${CARGO_LISTS_NOTHING:-}" ]; then
   arguments=("$@")
   echo "${arguments[$#-2]}: test"
@@ -260,10 +264,16 @@ CARGO
 chmod +x "$scratch/recorded-cargo/cargo"
 live_crate_test() {
   : >"$scratch/cargo-record"
+  : >"$scratch/cargo-record.usage"
   LIVE_OUTPUT="$(cd "$REPO" && PATH="$scratch/recorded-cargo:$PATH" CARGO_RECORD="$scratch/cargo-record" \
     bash scripts/live-crate-test.sh "$@" 2>&1)" && LIVE_STATUS=0 || LIVE_STATUS=$?
   RECORDED="$(cat "$scratch/cargo-record")"
+  USAGE="$(cat "$scratch/cargo-record.usage")"
 }
+# The credentialed journey's GitHub requests are recorded in this host's store, and nothing
+# else's are, because every other suite asks a stand-in.
+unset ONEVCS_USAGE_DISABLE
+export ONEVCS_HOME="$scratch/usage"
 ONETASKGRAPH_TESTS_UNDER_COVERAGE=1 live_crate_test onetaskgraph-linear-e2e e2e \
   linear_assets::live_disposable_issue_and_document_assets_copy_and_recopy
 [ "$LIVE_STATUS" -eq 0 ] && [ "$RECORDED" = "test --quiet -p onetaskgraph-linear-e2e --all-features --locked --test e2e -- --exact linear_assets::live_disposable_issue_and_document_assets_copy_and_recopy --list
@@ -281,6 +291,13 @@ ONETASKGRAPH_TESTS_UNDER_COVERAGE=1 live_crate_test onetaskgraph-linear live \
   real_linear_reads_nothing_that_is_not_there
 [ "$LIVE_STATUS" -eq 0 ] && [ "$(sort <<<"$RECORDED")" = "$WHOLE_SUITE" ] \
   || fail "live-crate-test.sh did not run onetaskgraph-linear, tagged coverage:uninstrumented, whole with its journey first: ran '$RECORDED' (exit $LIVE_STATUS)"
+[ "$USAGE" = "test --quiet -p onetaskgraph-linear --all-features --locked --test live in $scratch/usage" ] \
+  || fail "live-crate-test.sh recorded the GitHub usage of '$USAGE', not of the credentialed journey alone"
+GH_PROJECTS_TOKEN=stand-in ONETASKGRAPH_TESTS_UNDER_COVERAGE= live_crate_test onetaskgraph-linear live \
+  real_linear_reads_nothing_that_is_not_there
+[ "$LIVE_STATUS" -eq 0 ] && [ "$(sort <<<"$RECORDED")" = "$WHOLE_SUITE" ] \
+  && [ "$USAGE" = "test --quiet -p onetaskgraph-linear --all-features --locked --test live in $scratch/usage" ] \
+  || fail "with the board's credential, live-crate-test.sh did not run the journey apart from the suite and record it alone: ran '$RECORDED', recorded '$USAGE' (exit $LIVE_STATUS)"
 # A journey that fails fails the target, and the rest of the suite still runs beside it.
 CARGO_FAILS_ON="test --quiet -p onetaskgraph-linear --all-features --locked --test live" ONETASKGRAPH_TESTS_UNDER_COVERAGE=1 live_crate_test onetaskgraph-linear live \
   real_linear_reads_nothing_that_is_not_there
@@ -303,6 +320,7 @@ ONETASKGRAPH_TESTS_UNDER_COVERAGE= live_crate_test onetaskgraph-github-projects-
 [ "$LIVE_STATUS" -eq 0 ] && [ "$RECORDED" = "test --quiet -p onetaskgraph-github-projects --all-features --locked --no-run
 test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked" ] \
   || fail "elsewhere, live-crate-test.sh ran '$RECORDED' (exit $LIVE_STATUS), not the plugin's build and the whole suite"
+[ -z "$USAGE" ] || fail "live-crate-test.sh recorded the GitHub usage of '$USAGE' without a credential"
 # `--journey-only` is the credentialed journey alone on every platform, for a target holding
 # nothing else (the GitHub e2e suite's asset journey, whose stand-ins its suite's own test runs).
 for under in "" 1; do
@@ -311,6 +329,8 @@ for under in "" 1; do
   [ "$LIVE_STATUS" -eq 0 ] && [ "$RECORDED" = "test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked --test live -- --exact disposable_task_and_document_asset_copies --list
 test --quiet -p onetaskgraph-github-projects-e2e --all-features --locked --test live -- --exact disposable_task_and_document_asset_copies" ] \
     || fail "with --journey-only and ONETASKGRAPH_TESTS_UNDER_COVERAGE='$under', live-crate-test.sh ran '$RECORDED' (exit $LIVE_STATUS), not the credentialed journey alone"
+  [ "$USAGE" = "$(tail -1 <<<"$RECORDED") in $scratch/usage" ] \
+    || fail "with --journey-only, live-crate-test.sh recorded the GitHub usage of '$USAGE', not of the credentialed journey"
 done
 ONETASKGRAPH_TESTS_UNDER_COVERAGE=yes live_crate_test onetaskgraph-linear live \
   real_linear_applies_every_declared_capability_and_leaves_no_residue

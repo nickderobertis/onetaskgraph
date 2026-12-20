@@ -310,6 +310,9 @@ jobs:
       ONETASKGRAPH_SDK_WITHOUT_CLI: "1"
       UV_NO_SYNC: "1"
     steps:
+      # What it records is proved by onevcs's actions/github-usage/test/action.test.mjs at this
+      # release; driving it here would spend the account's token on a real runner.
+      - uses: nickderobertis/onevcs/actions/github-usage@v0.76.1
       - uses: actions/checkout@v7
         with:
           # The merge base, the release shortcut and main's history all need the full history.

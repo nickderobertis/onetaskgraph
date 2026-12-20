@@ -25,3 +25,11 @@ rustflags = ["-D", "warnings"]
 # binary drops the 2-3x of its size debuginfo was. `release` is untouched.
 [profile.dev]
 debug = 0
+
+# What cargo runs here — the suites and every program they spawn — asks loopback stand-ins for
+# GitHub, and a usage record of one of those would be a false line in this machine's or this CI
+# job's account of its quota. So nothing cargo starts records unless it says otherwise: a value
+# already in the environment wins, which is how scripts/live-crate-test.sh has the credentialed
+# journeys recorded.
+[env]
+ONEVCS_USAGE_DISABLE = "1"
