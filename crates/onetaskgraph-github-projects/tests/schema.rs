@@ -1186,7 +1186,7 @@ fn the_field_setup_requests_validate_and_the_input_0_12_13_sent_is_refused() {
         Err(vec![
             "Variable \"$input\" has invalid value: Expected value of type \
              \"UpdateProjectV2FieldInput\" not to include unknown field \"projectId\", found: { \
-             fieldId: \"PVTSSF-status\", projectId: \"PVT-board\", singleSelectOptions: \
+             projectId: \"PVT-board\", fieldId: \"PVTSSF-status\", singleSelectOptions: \
              [[Object], [Object]] }."
                 .to_owned()
         ])
@@ -1564,7 +1564,7 @@ fn the_schema_check_refuses_a_request_breaking_each_validation_rule() {
             json!({"input": {"projectId": "PVT_1", "dataType": "SINGLE_SELECT",
                 "name": "Priority", "singleSelectOptions": [{"name": "High", "color": "GRAY"}]}}),
             &[
-                "Variable \"$input\" has invalid value at .singleSelectOptions[0]: Expected value of type \"ProjectV2SingleSelectFieldOptionInput\" to include required field \"description\", found: { color: \"GRAY\", name: \"High\" }.",
+                "Variable \"$input\" has invalid value at .singleSelectOptions[0]: Expected value of type \"ProjectV2SingleSelectFieldOptionInput\" to include required field \"description\", found: { name: \"High\", color: \"GRAY\" }.",
             ],
         ),
     ];

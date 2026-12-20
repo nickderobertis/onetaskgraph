@@ -26,9 +26,28 @@ const PUBLISHED_CONTEXTS: &[(u64, u64)] = &[
     (7, 0xaeff_5ebc_2544_36cd),
 ];
 
-/// FNV-1a over `value`'s JSON, whose object keys serde_json keeps sorted.
+/// `value` with every object's keys sorted, which serde_json's `preserve_order` — on or off as
+/// this crate's dependencies have it — otherwise decides.
+fn sorted(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(members) => {
+            let members: std::collections::BTreeMap<_, _> = members.iter().collect();
+            Value::Object(
+                members
+                    .into_iter()
+                    .map(|(key, member)| (key.clone(), sorted(member)))
+                    .collect(),
+            )
+        }
+        Value::Array(items) => Value::Array(items.iter().map(sorted).collect()),
+        scalar => scalar.clone(),
+    }
+}
+
+/// FNV-1a over `value`'s JSON, its object keys sorted.
 fn digest(value: &serde_json::Value) -> u64 {
-    serde_json::to_string(value)
+    serde_json::to_string(&sorted(value))
         .expect("a schema renders")
         .bytes()
         .fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
