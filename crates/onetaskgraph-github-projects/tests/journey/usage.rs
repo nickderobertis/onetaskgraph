@@ -51,6 +51,12 @@ enum Fault {
     RedirectGraphqlForever,
     /// Close the connection of the first request having answered nothing.
     Close,
+    /// Answer it, and close the connection before the whole of the body.
+    Truncate,
+    /// Refuse it for no reason of a rate limit's.
+    Refuse,
+    /// Never answer it, and never close it.
+    Hold,
     /// Answer the first request HTTP 200 refusing it for a rate limit, as the message says.
     Limited(&'static str),
 }
@@ -420,6 +426,9 @@ fn serve(
         | Fault::RedirectGraphqlAsGet
         | Fault::RedirectGraphqlForever
         | Fault::Close
+        | Fault::Truncate
+        | Fault::Refuse
+        | Fault::Hold
         | Fault::Limited(_) => document.is_some(),
     };
     let fault = if applies { fault } else { Fault::None };
@@ -439,12 +448,19 @@ fn serve(
     exchanges.received.push(Received {
         line,
         head: head.clone(),
-        remaining: (fault != Fault::Close).then_some((remaining, resource)),
+        remaining: (!matches!(fault, Fault::Close | Fault::Hold)).then_some((remaining, resource)),
     });
     drop(exchanges);
     let redirect = |status, to: &str| (status, format!("location: {to}\r\n"), Vec::new());
     let (status, headers, answer) = match fault {
         Fault::Close => return,
+        Fault::Hold => {
+            // Ends when the source, having given the request up, closes it.
+            let _ = stream.read(&mut [0_u8; 1]);
+            return;
+        }
+        Fault::Truncate => ("200 OK", String::new(), b"{\"data\":".to_vec()),
+        Fault::Refuse => ("502 Bad Gateway", String::new(), b"{}".to_vec()),
         Fault::RefuseUpload => (
             "429 Too Many Requests",
             "retry-after: 1\r\n".to_owned(),
@@ -475,7 +491,7 @@ fn serve(
          x-ratelimit-reset: {RESETS_AT}\r\nx-ratelimit-resource: {resource}\r\n\
          content-length: {}\r\nconnection: close\r\n\r\n",
         ALLOWANCE - remaining,
-        answer.len()
+        answer.len() + usize::from(fault == Fault::Truncate)
     );
     stream.write_all(head.as_bytes()).unwrap();
     stream.write_all(&answer).unwrap();
@@ -685,7 +701,12 @@ async fn one_operation() {
             let error = source.get_task(&held).await.unwrap_err();
             assert!(error.to_string().contains("too many redirects"), "{error}");
         }
-        "no connection" => {
+        "request given up" => {
+            let asking = source.get_task(&held);
+            let given_up = tokio::time::timeout(Duration::from_secs(1), asking).await;
+            assert!(given_up.is_err(), "the stand-in answered");
+        }
+        "no connection" | "answer cut short" | "refused request" => {
             let error = source.get_task(&held).await.unwrap_err();
             assert!(matches!(error, SourceError::Unavailable { .. }), "{error}");
         }
@@ -1049,5 +1070,39 @@ fn the_budget_reports_every_extra_request_and_nothing_for_a_recording_it_cannot_
         let (succeeded, report, said) = reported(unreadable.as_ref());
         assert!(!succeeded && report.is_none(), "{said}");
         assert!(said.contains(why), "{said}");
+    }
+}
+
+#[test]
+fn a_request_that_comes_to_no_whole_answer_is_recorded_with_what_was_heard_of_it() {
+    const SENT: &str = "POST /graphql reading one issue";
+    let github = StandIn::start();
+    for operation in [
+        Operation {
+            name: "answer cut short",
+            verb: "get_task",
+            fault: Fault::Truncate,
+            sends: &[(SENT, "/graphql 200 answered - 1 points lower-bound -")],
+        },
+        Operation {
+            name: "refused request",
+            verb: "get_task",
+            fault: Fault::Refuse,
+            sends: &[(SENT, "/graphql 502 refused - 1 points lower-bound -")],
+        },
+        Operation {
+            name: "request given up",
+            verb: "get_task",
+            fault: Fault::Hold,
+            sends: &[(SENT, "/graphql - unanswered - 1 points lower-bound -")],
+        },
+    ] {
+        let store = tempfile::tempdir().unwrap();
+        let received = github.run(
+            &operation,
+            &[("ONEVCS_USAGE_DIR", store.path().as_os_str())],
+        );
+        assert_eq!(lines(&received), [SENT], "{}", operation.name);
+        assert_recorded(&operation, &received, store.path());
     }
 }

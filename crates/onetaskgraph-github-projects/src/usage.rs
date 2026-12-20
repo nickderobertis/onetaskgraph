@@ -606,19 +606,22 @@ fn addressed(url: &Url) -> (String, Option<String>) {
     (route, repository)
 }
 
+/// Each kind of token by its prefix, as the record's schema names them.
+// llmlint: ignore[invalid_states_unrepresentable] The record's contract makes a token's type free-form text, so that a kind GitHub adds later needs no new schema version; these words are that contract's, read nowhere but in the record.
+const TOKEN_KINDS: [(&str, &str); 5] = [
+    ("ghp_", "classic-pat"),
+    ("github_pat_", "fine-grained-pat"),
+    ("gho_", "oauth"),
+    ("ghu_", "user-to-server"),
+    ("ghs_", "installation"),
+];
+
 /// `token` told apart from others without revealing it.
 fn credential(token: &str) -> Option<Credential> {
-    // llmlint: ignore[invalid_states_unrepresentable] The record's contract makes a token's type free-form text, so that a kind GitHub adds later needs no new schema version; these words are that contract's, read nowhere but in the record.
-    let token_type = [
-        ("ghp_", "classic-pat"),
-        ("github_pat_", "fine-grained-pat"),
-        ("gho_", "oauth"),
-        ("ghu_", "user-to-server"),
-        ("ghs_", "installation"),
-    ]
-    .into_iter()
-    .find_map(|(prefix, kind)| token.starts_with(prefix).then_some(kind))
-    .unwrap_or("unknown");
+    let token_type = TOKEN_KINDS
+        .into_iter()
+        .find_map(|(prefix, kind)| token.starts_with(prefix).then_some(kind))
+        .unwrap_or("unknown");
     let digits: String = Sha256::digest(token)[..4]
         .iter()
         .map(|byte| format!("{byte:02x}"))
@@ -664,6 +667,52 @@ mod tests {
             };
             assert_eq!(asked, name);
         }
+    }
+
+    /// The schema the linked `onevcs-usage` publishes, from the package cargo built.
+    fn published_schema() -> Value {
+        let output = std::process::Command::new(env!("CARGO"))
+            .args(["metadata", "--format-version", "1", "--locked", "--offline"])
+            .current_dir(env!("CARGO_MANIFEST_DIR"))
+            .output()
+            .expect("cargo runs");
+        assert!(output.status.success(), "{output:?}");
+        let metadata: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let manifest = metadata["packages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|package| package["name"] == "onevcs-usage")
+            .and_then(|package| package["manifest_path"].as_str())
+            .expect("the package is in the graph");
+        let schema = std::path::Path::new(manifest).with_file_name("schema/record.v1.json");
+        serde_json::from_slice(&std::fs::read(schema).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_token_is_told_apart_exactly_as_the_published_record_says() {
+        let schema = published_schema();
+        let kinds = schema["$defs"]["Credential"]["properties"]["type"]["description"]
+            .as_str()
+            .expect("the schema describes a token's kind");
+        // `kind` (`prefix`), each pair; the last word is what any other token is.
+        let quoted: Vec<&str> = kinds.split('`').skip(1).step_by(2).collect();
+        let (other, pairs) = quoted.split_last().unwrap();
+        let published: Vec<(&str, &str)> = pairs.chunks(2).map(|pair| (pair[1], pair[0])).collect();
+        assert_eq!(published, TOKEN_KINDS, "{kinds}");
+        // SHA-256 of "abc", as FIPS 180-2 publishes it, begins ba7816bf.
+        let told = credential("abc").unwrap();
+        assert_eq!(
+            (told.fingerprint.as_str(), told.token_type.as_str()),
+            ("ba7816bf", *other)
+        );
+        let fingerprint = schema["$defs"]["Fingerprint"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(
+            fingerprint.starts_with("The first 8 hex digits of the SHA-256 of a token"),
+            "{fingerprint}"
+        );
     }
 
     #[test]
