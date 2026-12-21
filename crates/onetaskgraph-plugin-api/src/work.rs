@@ -262,6 +262,17 @@ pub struct Document {
     pub classification: Classification,
 }
 
+impl Document {
+    /// What the title of an issue holding a document begins with, in a source that has no
+    /// document type and holds its documents as issues — a GitHub Projects board, and a
+    /// Linear source holding its plans as issues.
+    ///
+    /// It is spelled **once**, here, so both of those sources tell a document by the same
+    /// bytes and neither restates them: an issue whose title begins with this is a document,
+    /// its reported title has this taken off, and a write puts it back.
+    pub const DESIGN_TITLE_PREFIX: &'static str = "DESIGN: ";
+}
+
 /// Who may read an item: anybody, or only those who may read where it is kept.
 ///
 /// Two values, ordered so the stricter is the greater: [`strictest`](Self::strictest) of

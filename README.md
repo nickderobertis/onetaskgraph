@@ -172,6 +172,8 @@ onetaskgraph project copy <ID> --to <SOURCE> [--no-tasks | --member TASK-ID...]
                                                  [--metadata KEY=JSON]...
 onetaskgraph project copy <ID> --to <SOURCE> --member TASK-ID... --members-only
                                                  # into the project already there, untouched
+onetaskgraph project copy <ID> --to <SOURCE> --into <SOURCE>:<ID>
+                                                 # adopt an issue already there as the plan
 onetaskgraph project metadata set <ID> <KEY> <VALUE>
 onetaskgraph project status set <ID> draft|backlog|todo|queued|in-progress|in-review|done|cancelled|unknown
 onetaskgraph project create <SOURCE> --id NATIVE-ID --title TITLE [--status CATEGORY]
@@ -975,6 +977,7 @@ copied from, which is what makes the next copy of it an update.
 | `--update-fields status` | `project copy` only: on every item the copy updates — the project and each task — write the status alone, governed by `--status-policy`, each by the destination's own narrow status write. Title, body, description, labels, priority, edges, assets, template answers and every metadata key but those `--metadata` names stay exactly as the destination holds them, and no record of the copy is stamped there; an item already at that status and holding those keys is written nothing. Items the copy creates are written whole. |
 | `--metadata KEY=JSON` | `project copy` only, repeatable: set `KEY` to the JSON value on every destination item the copy writes, created or updated, the project included, whatever `--update-fields` says. A JSON `null` removes the key — one only the destination held included. One general override, put to the write policy with everything else the copy writes. A value that is not JSON, or a key in the reserved `onetaskgraph.` namespace, is refused before anything is read or written. With `--update-fields status`, `project copy BOARD:PLAN --to authoring --update-fields status --metadata board.only=null` brings an authoring plan to its board copy's statuses, imports the board-only tasks with their edges, and removes the key, in one call. |
 | `--members-only` | With `--member`, and refused without one: copy the named tasks into the project the destination already holds, and leave that project exactly as it is. It is found by the `onetaskgraph.copies` link the source project records, then by the origin it records, then by asking the destination for the project recording it as its origin — never read to be compared, never written, and not reported, so adding one task to a board's project costs that task alone and cannot overwrite the project's title, body, labels or fields. A project the destination does not hold yet is refused before anything is written, naming the `project copy` that creates it. Everything else is `--member`'s: the same edges, the same `delivered` and `via`, and nothing `orphaned`. |
+| `--into SOURCE:ID` | `project copy` of one project only: adopt the item the destination already holds under that id as the project's counterpart — a Linear issue, for a `linear` source with `plans: issue` (see "A Linear source holding plans as issues"). The item keeps its own title, text and labels; the plan's content is held once, in one collapsed block after that text, and a read of the project answers that content alone. Sub-issues a person made under it are never written or reported `orphaned`. The project's outcome says `"via": "into"`, and a later copy finds the item by the link this one records, with no `--into`. Refused before anything is read beside `--create`, `--match-by`, `--recreate` or `--target-task` (`into-with`), beside `--member` or for any other copy (`into-needs-one-project`), for an id of another source (`into-source`) and for a destination that cannot adopt (`into-unsupported`); and before anything is written for an item the destination's credential cannot read (`into-missing`) and for one already holding the copy of another project (`into-held`). |
 
 `--dry-run` is how you read that table's first row before trusting it: every source is
 read, nothing is written, and each item is reported with the action it would have got.
@@ -1355,15 +1358,16 @@ what the journeys validate this output against.
      `the_readme_names_every_word_of_the_copy_reports_via_and_link` in
      `crates/onetaskgraph-e2e/tests/e2e/surface.rs` reads this paragraph and fails unless the words
      it names are exactly the ones `onetaskgraph schema` emits for these two fields. -->
-`via` is one field with seven words, on every `created`, `updated` and `unchanged` item. On
+`via` is one field with eight words, on every `created`, `updated` and `unchanged` item. On
 `updated` and `unchanged` it names the rule above that found the counterpart: `target-task`,
-`link`, `origin`, `scan`, `match` for `--match-by`, or `intent` for the item an earlier attempt of
+`into` for the item `--into` adopted, `link`, `origin`, `scan`, `match` for `--match-by`, or
+`intent` for the item an earlier attempt of
 the same copy created, found by its create key ([below](#a-create-safe-to-retry)). On `created`
 it is always `created`, because none did. `link` says what became of the item's own link, on those same three actions of a
 copy that writes: `recorded`, `unchanged`, `unrecorded` where its source could not hold
 one, or `skipped` under `--no-link`, which writes nothing at all to the source. A dry run
 reports `via` and leaves `link` out, and an `orphaned` item, a `failed` one and a dry run's `oversize` one carry neither.
-In the generated SDKs the six rule words are the type `CopyVia` and `created` is
+In the generated SDKs the seven rule words are the type `CopyVia` and `created` is
 `NoCounterpart`, and the link words are `CopyLink`.
 <!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
 
@@ -2289,7 +2293,7 @@ form; and a block nested in one, holding an image, is stored as a `collapsible_s
 that block's section with its `image` node inside it, and reads back as the nested authored
 blocks.
 
-### Image assets
+### Image and file assets
 
 A task or a document carries pictures — a before-and-after screenshot in a design document,
 say — as **image assets** stored with the record. Its content references each one as a
@@ -2310,6 +2314,17 @@ convention's reach because it is not an image at all: one whose `!` is escaped
 or an indented code block, which is how a document shows the convention without using it. A
 record whose only image syntax is of those kinds holds no asset.
 
+**Any other file is an asset too.** A name with any other extension — `report.html`,
+`trace.csv`, `bundle.zip` — is a **file**, referenced as a plain Markdown link,
+`[the full report](./report.html)`, and is a reference only when the record holds, or is
+given, an asset of that name: every other such link is content like any other, so a record
+written before file assets existed reads and copies exactly as it did. A file is stored,
+listed, copied and rewritten as an image is — a `local-md` folder keeps it beside the record,
+and a Linear source uploads it as it uploads an image, rewrites the link to where Linear
+serves it, and reuses an unchanged upload by its digest. A source that stores images only — a
+GitHub board, and a plugin hosted over the stdio protocol — refuses a record carrying a file,
+naming the source, the record and the file, before anything is written.
+
 `task create`, `task render`, `document create` and `document render` store an asset from
 `--asset PATH`, repeatable, under the file's base name:
 
@@ -2318,8 +2333,8 @@ onetaskgraph document create notes --project launch --title "Settings redesign" 
   --body-file design.md --asset shots/before.png --asset shots/after.png
 ```
 
-Each is refused by name before anything is written: a file whose extension is not one of the
-six, two `--asset` with one base name, a reference in the content naming an asset the record
+Each is refused by name before anything is written: a path that is not a regular file, a name
+with no extension after its stem, two `--asset` with one base name, a reference in the content naming an asset the record
 would not hold, and an `--asset` the content does not reference. A `render` keeps every asset
 the record holds that the regenerated content still references, an `--asset` replaces a stored
 one of the same name, and an asset the new content no longer references is dropped; `document
@@ -2337,8 +2352,10 @@ first references them — `[]` for a record that holds none:
 
 `path` is where the bytes are on this machine — a `local-md` folder keeps a record's assets in
 a directory beside its file ([`docs/local-md.md`](./docs/local-md.md)) — and `null` for a
-hosted source. `content_type` is `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/svg+xml`,
-decided by the extension. An SVG's bytes are stored, uploaded and copied exactly as given,
+hosted source. `content_type` is `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/svg+xml`
+for an image and, for a file, `text/html`, `text/plain`, `text/markdown`, `text/csv`,
+`application/json`, `application/pdf`, `application/zip`, `application/xml` or, for every other
+extension, `application/octet-stream`, decided by the extension. An SVG's bytes are stored, uploaded and copied exactly as given,
 with nothing sanitized or rewritten, as every other type's are.
 
 `task assets <SOURCE:ID> --output-dir DIR` writes every asset the task holds to `DIR/<name>`,
@@ -2496,6 +2513,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         destination: SourceName::new("work")?,
         match_by: None,
         target_task: None,
+        into: None,
         recreate: false,
         create: false,
         dry_run: false,
@@ -2627,6 +2645,91 @@ sources:
         done:        { task: Done,            project: Completed }
         cancelled:   Canceled
 ```
+
+### A Linear source holding plans as issues
+
+A `linear` source's `plans` says what a plan is there: `project`, the default, a Linear project,
+exactly as above; or `issue`, a Linear issue, for a team whose plans are tracked as issues.
+
+```yaml
+sources:
+  team-plans:
+    plugin: linear
+    config:
+      team: ENG          # where a new plan issue is created; not needed to read or write one
+      plans: issue
+      status_mapping:
+        todo:        { task: Todo,        project: Planned }
+        in-progress: In Progress
+        done:        { task: Done,        project: Completed }
+```
+
+Under `plans: issue`:
+
+- **A project is an issue, and its tasks are that issue's sub-issues.** A document is a sub-issue
+  titled `DESIGN: ` followed by its title, told by that title exactly as a GitHub Projects source
+  tells one: like a board's, it records no `onetaskgraph.item_kind`, because that key names what a
+  dependency can point at and nothing may point at a document. A plan issue records `onetaskgraph.item_kind`
+  `project`; a task records nothing.
+- **Any issue named by id reads as a project**; `project list` answers only the issues this store
+  marked as plans. `task list --project` and `document list --project` read that issue's
+  sub-issues.
+- **A new plan issue is created in `team`**, and in `project` where it is set — the Linear
+  project an issue is filed in; `new_projects: reuse` is refused beside `plans: issue`. **A
+  sub-issue is always created in its plan issue's own team and Linear project**, wherever the
+  source's `team` points, and **each status is resolved in the item's own team**, so a source
+  reading or writing an existing plan needs no `team` or `project` at all. A plan issue's status
+  is a workflow state like any issue's, so it is written and read by the names `status_mapping`
+  gives a **task**; the `project` names are not used.
+- Dependencies, comments, approvals, metadata, copy links and origins work as they do for a plan
+  held as a Linear project. A plan's sub-issues are its tasks, so `task parent set` is refused.
+
+**Adopting an issue that is already there.** `project copy <ID> --to <SOURCE> --into
+<SOURCE>:<ISSUE>` makes an existing issue the plan's counterpart. The issue keeps its own title,
+text and labels, and the plan's content is written once, in one collapsed `onetaskgraph plan`
+block after that text; `project show` answers the block's content alone. Sub-issues a person made
+under it stay as they are and are never reported `orphaned`. The source keeps
+`onetaskgraph.adopted` on the issue, so every later copy, update and status write — which finds
+the issue by its link, with no `--into` — keeps the person's title and text too. An issue already
+holding another plan is refused before anything is written; see `--into` above.
+
+### Holding a Linear source's writes to its own teams and items
+
+Two optional settings of a `linear` source narrow what it writes; reads are unaffected, and with
+neither set every request is what it was.
+
+```yaml
+sources:
+  team-plans:
+    plugin: linear
+    config:
+      team: ENG
+      write_teams: [ENG, OPS]   # optional: the only teams this source writes to
+      write_items: own          # optional: any (the default) | own
+```
+
+- **`write_teams`** names the keys of the only teams a write may reach. Every write is checked,
+  before anything is sent, against the team its target is in **now**, read afresh for that write:
+  creating or changing an issue, a Linear project, a document, a comment, a relation or an
+  attachment, and creating a workflow state. An issue in another team — one a person has moved
+  there since this source wrote it included — a project shared with any team the list does not
+  name, a document of such a project, and a relation with either end outside are each refused,
+  naming the target, its team and `config.write_teams`, and saying nothing was sent. A project
+  status belongs to the whole workspace, so `sources fields --apply` creating one is refused while
+  the setting is given. An empty list is refused when the configuration is read.
+- **`write_items: own`** writes only to the items this source created and to issues adopted with
+  `project copy --into`, and a write to any other item is refused before anything is sent, naming
+  the item and `config.write_items`: its fields, status, metadata, content, comments,
+  attachments, parent, and a relation at either end. A hand-made sub-issue of an adopted plan is a
+  person's, and is refused too. A new issue created in a person's Linear project, or under a
+  person's plan issue, is a write to the new issue alone, and lands. What this source created is
+  told by the item's id, which no write changes and no person can edit: one its
+  `onetaskgraph.create_key` or `onetaskgraph.origin` derives — every copy's create, whatever the
+  setting — or, for any other create made under `own`, a fresh one this source tags as its own.
+  So writing to a person's item never makes it writable, and nothing is added to an item's
+  content or metadata for this. An item whose id shows none of this — one created by hand with
+  `task create` while the setting was `any`, say — is refused under `own`; to bring an existing
+  issue in as a plan, adopt it with `project copy --into`.
 
 ### A local cache of a remote source
 

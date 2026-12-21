@@ -135,7 +135,7 @@ def declaration(name):
 
 BOARD_OWNER = declaration('BOARD_OWNER')
 # The plugin's document prefix, read from its one declaration like the names above.
-DESIGN = re.search(r'pub const DESIGN_TITLE_PREFIX: &str = "([^"]+)"', (ROOT / 'crates/onetaskgraph-github-projects/src/lib.rs').read_text(encoding="utf-8"))[1]
+DESIGN = re.search(r"pub const DESIGN_TITLE_PREFIX: &'static str = \"([^\"]+)\"", (ROOT / 'crates/onetaskgraph-plugin-api/src/work.rs').read_text(encoding="utf-8"))[1]
 BOARD_NUMBER = int(re.search(r'pub const BOARD_NUMBER: u32 = (\d+);', SOURCE)[1])
 # The entry point's exit statuses, as its module documentation states them.
 FAILED, REFUSED, DECLINED = 1, 2, 3

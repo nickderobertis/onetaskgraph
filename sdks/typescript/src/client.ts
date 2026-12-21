@@ -137,9 +137,11 @@ export const updateFieldChoices = ["status"] as const;
 export type UpdateFields = (typeof updateFieldChoices)[number];
 // What a project copy takes beside `CopyOptions`: `updateFields` writes only the status of every
 // item it updates, and each `metadata` entry, `<KEY>=<JSON>`, sets that key on every item it
-// writes — created or updated, the project included — a JSON `null` removing it.
+// writes — created or updated, the project included — a JSON `null` removing it. `into` names
+// an existing destination item, `<source>:<id>`, the project adopts as its counterpart.
 export type ProjectCopyOptions = CopyOptions &
   StatusCopyOptions & {
+    into?: string;
     noTasks?: boolean;
     documents?: boolean;
     members?: string[];
@@ -1228,6 +1230,9 @@ export function projectCopyFlags(options: ProjectCopyOptions): string[] {
     throw new TypeError("projectCopy: membersOnly must be a boolean");
   }
   if (options.membersOnly === true) args.push("--members-only");
+  if (options.into !== undefined) {
+    args.push("--into", stringOption("projectCopy", "into", options.into));
+  }
   return args;
 }
 

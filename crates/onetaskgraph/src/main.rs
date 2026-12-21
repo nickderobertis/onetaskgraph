@@ -1176,6 +1176,7 @@ async fn run_inner(
             };
             let mut request =
                 copy_request(named(std::iter::once(args.id.as_str()))?, scope, &args.copy)?;
+            request.into = args.into.as_deref().map(qualified).transpose()?;
             request.comments = args.comments;
             request.status_policy = args.status_policy.into();
             copy_writing(out, loaded, &request, &writes).await
@@ -2576,6 +2577,7 @@ fn copy_request(
             )
         })?,
         target_task: None,
+        into: None,
         match_by: args.match_by.as_deref().map(MatchBy::parse),
         recreate: args.recreate,
         // Only `task copy` takes `--create`; it sets this on the request it builds.

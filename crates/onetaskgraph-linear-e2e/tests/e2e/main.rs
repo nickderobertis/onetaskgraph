@@ -28,6 +28,10 @@ mod duplicate_close;
 mod follow_up_cycle;
 mod health;
 mod human_items;
+// An existing issue adopted as a plan's counterpart with `project copy --into`.
+mod issue_adoption;
+// A plan held as a Linear issue, its tasks and its document as sub-issues.
+mod issue_plans;
 mod lagging_lookups;
 mod linear;
 mod linear_assets;
@@ -50,4 +54,8 @@ mod request_gate;
 mod scoped_new_projects;
 mod store_cost;
 mod stored_digest;
+// What a Linear source says about the teams its credential sees and owns its statuses.
+mod teams;
 mod telemetry;
+// Which Linear items a source may write: `write_teams` and `write_items`.
+mod write_scope;

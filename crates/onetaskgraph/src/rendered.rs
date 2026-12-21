@@ -297,11 +297,12 @@ async fn regenerated(
     Ok(())
 }
 
-/// The image assets `paths` name, each read whole and named by its file's base name.
+/// The assets `paths` name — images and other files — each read whole and named by its file's
+/// base name.
 ///
 /// Refused by name before anything is built or asked: a base name that is not an asset name —
-/// an extension outside .png, .jpg, .jpeg, .gif, .webp and .svg among them — two paths with
-/// one base name, and a file that cannot be read.
+/// one with no extension among them — two paths with one base name, and a path that is not a
+/// regular file this process can read.
 fn asset_files(paths: &[PathBuf]) -> Result<Vec<AssetPayload>, Failure> {
     let mut assets: Vec<AssetPayload> = Vec::with_capacity(paths.len());
     for path in paths {
@@ -314,8 +315,8 @@ fn asset_files(paths: &[PathBuf]) -> Result<Vec<AssetPayload>, Failure> {
                 "asset-name",
                 format!(
                     "--asset {}: {problem}\n\
-                     next: rename the file to a bare name ending in one of those extensions, \
-                     and reference it as `![alt](./<name>)`.",
+                     next: rename the file to a bare name with an extension, and reference an \
+                     image as `![alt](./<name>)` or another file as `[text](./<name>)`.",
                     path.display()
                 ),
             )
@@ -332,12 +333,22 @@ fn asset_files(paths: &[PathBuf]) -> Result<Vec<AssetPayload>, Failure> {
                 ),
             ));
         }
+        if !path.is_file() {
+            return Err(Failure::decided(
+                "asset-unreadable",
+                format!(
+                    "--asset {}: the file could not be read: not a regular file\n\
+                     next: name a file, not a directory.",
+                    path.display()
+                ),
+            ));
+        }
         let bytes = std::fs::read(path).map_err(|error| {
             Failure::decided(
                 "asset-unreadable",
                 format!(
                     "--asset {}: the file could not be read: {error}\n\
-                     next: name an image file this process can read.",
+                     next: name a file this process can read.",
                     path.display()
                 ),
             )

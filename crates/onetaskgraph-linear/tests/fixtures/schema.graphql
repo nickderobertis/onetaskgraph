@@ -164,6 +164,13 @@ type Query {
   teams(first: Int, filter: TeamFilter): TeamConnection!
   projectStatuses(first: Int, after: String): ProjectStatusConnection!
   users(first: Int, filter: UserFilter): UserConnection!
+  # One team, one issue relation and one project relation by id: what `write_teams` and
+  # `write_items` read a write's target with. Introspected from real Linear on 2026-12-21, which
+  # declared `team(id: String!): Team!`, `issueRelation(id: String!): IssueRelation!` and
+  # `projectRelation(id: String!): ProjectRelation!`.
+  team(id: String!): Team!
+  issueRelation(id: String!): IssueRelation!
+  projectRelation(id: String!): ProjectRelation!
 }
 type Mutation {
   fileUpload(contentType: String!, filename: String!, size: Int!): UploadPayload!
@@ -220,6 +227,9 @@ type Issue {
   inverseRelations(first: Int!, after: String): IssueRelationConnection!
   comments(before: String, last: Int, first: Int): CommentConnection!
   assignee: User
+  # The team the issue is in now, which `plans: issue` reads to resolve a plan's statuses in
+  # its own team: introspected from real Linear on 2026-12-20.
+  team: Team!
 }
 type Project {
   teams(first: Int, after: String): TeamConnection!
@@ -350,6 +360,13 @@ type Team {
   key: String!
   id: ID!
   states(first: Int): WorkflowStateConnection!
+  # The team's display name, whether it takes its workflow states from its parent, and that
+  # parent: introspected from real Linear on 2026-12-20, which answered
+  # `inheritWorkflowStatuses: true` with `parent: null` for each top-level team of the scratch
+  # workspace.
+  name: String!
+  inheritWorkflowStatuses: Boolean!
+  parent: Team
 }
 type TeamConnection {
   pageInfo: PageInfo!
@@ -438,8 +455,15 @@ input IssueFilter {
   description: NullableStringComparator
   priority: NullableNumberComparator
   comments: CommentCollectionFilter
+  # An issue's parent, which `plans: issue` narrows a plan's sub-issues by — `{id: {eq}}` or
+  # `{null: true}`: introspected from real Linear on 2026-12-20.
+  parent: NullableIssueFilter
   and: [IssueFilter!]
   or: [IssueFilter!]
+}
+input NullableIssueFilter {
+  id: IDComparator
+  null: Boolean
 }
 # `contains` is case-sensitive and `containsIgnoreCase` is not, and both read the whole stored
 # description, the trailing metadata slot included — observed 2026-10-02. A metadata match and
@@ -460,6 +484,9 @@ input CommentFilter {
   updatedAt: DateComparator
   or: [CommentFilter!]
   project: NullableProjectFilter
+  # The issue a comment is on, which a `plans: issue` source reads a document's comments by:
+  # introspected from real Linear on 2026-12-20.
+  issue: NullableIssueFilter
 }
 # Linear's own scalar, which takes an ISO 8601 instant or a duration; this source sends an
 # RFC 3339 instant.
@@ -590,6 +617,8 @@ input IssueCreateInput {
   priority: Int
   labelIds: [String!]!
   projectId: String
+  # The parent a sub-issue is created under — introspected from real Linear on 2026-12-20.
+  parentId: String
   assigneeId: String
 }
 # Every member optional, as published — corrected 2026-09-15 from the SDK schema named in the

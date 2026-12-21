@@ -92,6 +92,7 @@ async fn several_tasks_are_answered_in_the_order_named_and_nothing_meters_spends
             destination: SourceName::new("into").unwrap(),
             match_by: None,
             target_task: None,
+            into: None,
             recreate: false,
             create: false,
             dry_run: true,

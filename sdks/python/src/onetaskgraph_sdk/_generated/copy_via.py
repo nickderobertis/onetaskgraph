@@ -9,6 +9,7 @@ from enum import StrEnum
 
 class CopyVia(StrEnum):
     CopyViaTargetTask = "target-task"
+    CopyViaInto = "into"
     CopyViaLink = "link"
     CopyViaOrigin = "origin"
     CopyViaScan = "scan"

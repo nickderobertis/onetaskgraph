@@ -24,6 +24,11 @@ class LinearTeam(RootModel[str]):
     root: Annotated[str, Field(description="A Linear team's key or id.", min_length=1)]
 
 
+class StatusTeam(BaseModel):
+    key: Annotated[str, Field(description="The team's key, as Linear spells it (`ENG`).")]
+    name: Annotated[str, Field(description="The team's display name, as Linear spells it.")]
+
+
 class ItemKind(StrEnum):
     ItemKindTask = "task"
     ItemKindProject = "project"
@@ -122,6 +127,12 @@ class SectionFieldReport(BaseModel):
 class StatusNamesReport(BaseModel):
     source: Annotated[SourceName, Field(description="The configured source name.")]
     team: Annotated[LinearTeam, Field(description="The configured team, as `team` names it.")]
+    status_team: Annotated[
+        StatusTeam,
+        Field(
+            description="The team that owns the configured team's workflow states: the configured team itself,\nunless it is a sub-team inheriting them (`Team.inheritWorkflowStatuses`), when it is the\nteam they are taken from — the only team a missing workflow state can be added to, which\nthen appears for every team inheriting it."
+        ),
+    ]
     names: Annotated[
         list[MappedStatusName],
         Field(

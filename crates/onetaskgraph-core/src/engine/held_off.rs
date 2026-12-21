@@ -239,6 +239,13 @@ impl TaskSource for HeldOff {
         self.inner.creates_projects()
     }
 
+    fn stores_file_assets(&self) -> bool {
+        self.inner.stores_file_assets()
+    }
+    fn adopts_into(&self) -> bool {
+        self.inner.adopts_into()
+    }
+
     fn order_versions(&self, a: &str, b: &str) -> Option<Ordering> {
         self.inner.order_versions(a, b)
     }

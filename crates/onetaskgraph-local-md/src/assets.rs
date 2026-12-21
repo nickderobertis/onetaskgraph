@@ -1,17 +1,21 @@
-//! Where a record's image assets are kept: a directory of their own beside the record's file.
+//! Where a record's assets — images and other files — are kept: a directory of their own beside
+//! the record's file.
 //!
 //! A task at `tasks/alpha/fix-login.md` keeps its assets in `tasks/alpha/fix-login.assets/`,
 //! each under the name its content references it by — `![before](./before.png)` is
-//! `tasks/alpha/fix-login.assets/before.png`. The directory is named after the record's own
+//! `tasks/alpha/fix-login.assets/before.png`, and `[report](./report.html)` is
+//! `tasks/alpha/fix-login.assets/report.html`. The directory is named after the record's own
 //! file, and no two records share a file, so two records' assets never collide however their
-//! assets are named. Nothing in it is a record: this source reads only `.md` files, and an
-//! asset name ends in an image extension.
+//! assets are named. Nothing in it is a record: this source reads only `.md` files outside an
+//! asset directory, and never one inside it.
 //!
 //! The directory holds exactly the record's asset set. A write carrying assets replaces it —
 //! writing each asset through a staging file and a rename, then removing every asset the
-//! write does not name — and removing the record removes it. Only files whose names are asset
-//! names are ever written or removed here, so anything else a person put in the directory is
-//! left where it is.
+//! write does not name — and removing the record removes it. Only files this source wrote are
+//! ever removed here, so anything else a person put in the directory is left where it is: an
+//! image name is an asset wherever it is found, as it always was, and any other file is one
+//! only while the directory's [`MANIFEST`] lists it, which every write keeps to exactly the
+//! files it wrote.
 //!
 //! The directory and every asset in it are held to the rule the rest of this source keeps: a
 //! link may stand for either, and one that leads outside the configured root is refused as a
@@ -28,6 +32,10 @@ use crate::STAGING_SUFFIX;
 
 /// The extension a record's asset directory carries in place of the record's `.md`.
 pub(crate) const DIRECTORY_EXTENSION: &str = "assets";
+
+/// The file in a record's asset directory naming, one per line, every asset there that is not
+/// an image. Its name has no stem, so it is never itself an asset name.
+const MANIFEST: &str = ".files";
 
 /// Staging files written by this process so far, so two never share a name.
 static STAGED: AtomicU64 = AtomicU64::new(0);
@@ -208,14 +216,61 @@ pub(crate) fn replace(
         }
         staged(&path, bytes)?;
     }
-    for (name, path) in present {
-        if !files.iter().any(|(kept, _)| kept == &name) {
-            fs::remove_file(&path).map_err(|e| SourceError::Unavailable {
+    // Every file listed while any is still there, so an interrupted write never leaves one of
+    // this source's own files looking like a person's.
+    let mut listed: Vec<&AssetName> = files.iter().map(|(name, _)| name).collect();
+    listed.extend(present.iter().map(|(name, _)| name));
+    list(&directory, &listed)?;
+    for (name, path) in &present {
+        if !files.iter().any(|(kept, _)| kept == name) {
+            fs::remove_file(path).map_err(|e| SourceError::Unavailable {
                 message: format!("cannot remove {}: {e}", path.display()),
             })?;
         }
     }
+    list(
+        &directory,
+        &files.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+    )?;
     remove_if_empty(&directory)
+}
+
+/// Keep `directory`'s manifest to exactly the names of `names` that are not images, removing
+/// it when there are none.
+fn list(directory: &Path, names: &[&AssetName]) -> Result<(), SourceError> {
+    let mut files: Vec<&str> = names
+        .iter()
+        .filter(|name| !name.is_image())
+        .map(|name| name.as_str())
+        .collect();
+    files.sort_unstable();
+    files.dedup();
+    let manifest = directory.join(MANIFEST);
+    if files.is_empty() {
+        return match fs::remove_file(&manifest) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(SourceError::Unavailable {
+                message: format!("cannot remove {}: {e}", manifest.display()),
+            }),
+            _ => Ok(()),
+        };
+    }
+    let text: String = files.iter().map(|name| format!("{name}\n")).collect();
+    if fs::read(&manifest).is_ok_and(|held| held == text.as_bytes()) {
+        return Ok(());
+    }
+    staged(&manifest, text.as_bytes())
+}
+
+/// The non-image names `directory`'s manifest lists.
+fn manifest(directory: &Path) -> Result<Vec<String>, SourceError> {
+    let path = directory.join(MANIFEST);
+    match fs::read_to_string(&path) {
+        Ok(text) => Ok(text.lines().map(str::to_owned).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(SourceError::Unavailable {
+            message: format!("cannot read {}: {e}", path.display()),
+        }),
+    }
 }
 
 /// Remove every asset of the record whose file was `record`, and the directory once empty.
@@ -223,8 +278,8 @@ pub(crate) fn remove(root: &Path, record: &Path) -> Result<(), SourceError> {
     replace(root, record, &[])
 }
 
-/// The assets in `directory`, by name: every file there whose name is an asset name, each
-/// refused when it is a link leading outside `root`.
+/// The assets in `directory`, by name: every file there whose name is an image's, and every
+/// other the manifest lists, each refused when it is a link leading outside `root`.
 fn held(root: &Path, directory: &Path) -> Result<Vec<(AssetName, PathBuf)>, SourceError> {
     let entries = match fs::read_dir(directory) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -232,16 +287,20 @@ fn held(root: &Path, directory: &Path) -> Result<Vec<(AssetName, PathBuf)>, Sour
             message: format!("cannot read {}: {e}", directory.display()),
         })?,
     };
+    let listed = manifest(directory)?;
     let mut held = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|e| SourceError::Unavailable {
             message: format!("cannot read an entry of {}: {e}", directory.display()),
         })?;
         let path = entry.path();
+        // A staging file a failed write left is no asset, whatever its name now spells.
         let Some(name) = entry
             .file_name()
             .to_str()
+            .filter(|name| !name.ends_with(STAGING_SUFFIX))
             .and_then(|name| AssetName::new(name).ok())
+            .filter(|name| name.is_image() || listed.iter().any(|kept| kept == name.as_str()))
         else {
             continue;
         };

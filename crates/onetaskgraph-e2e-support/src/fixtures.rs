@@ -7048,6 +7048,10 @@ fn empty_dataset() -> Value {
     empty
 }
 
+/// The API key the loopback Linear rejects with `401`: a journey writes it into the secrets file
+/// to stand for a credential Linear does not accept.
+pub const LINEAR_REJECTED_KEY: &str = "rejected-key";
+
 fn linear_server(sandbox: &Sandbox, recorded: Option<Value>, failing: &[&str]) -> Value {
     linear_server_over(sandbox, dataset(), recorded, failing)
 }
@@ -8252,6 +8256,11 @@ fn linear_serve(
                 .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
             {
                 let held = state.lock().unwrap();
+                // Served as the type the upload was asked for, as Linear's storage serves it.
+                let served_as = held["_linear_uploads"][number]["contentType"]
+                    .as_str()
+                    .unwrap_or("image/png")
+                    .to_owned();
                 let content = held["_linear_uploads"][number]["content"]
                     .as_array()
                     .map(|bytes| {
@@ -8265,7 +8274,7 @@ fn linear_serve(
                     Some(content) => {
                         let _ = write!(
                             stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 200 OK\r\nContent-Type: {served_as}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             content.len()
                         );
                         let _ = stream.write_all(&content);
@@ -8319,6 +8328,22 @@ fn linear_serve(
                 request["query"].as_str().unwrap_or_default().to_owned(),
                 request.get("variables").cloned().unwrap_or(Value::Null),
             ));
+            // A credential Linear does not accept — [`LINEAR_REJECTED_KEY`] — is answered `401`,
+            // as Linear answers an API key it rejects, before anything is read.
+            if request_head.lines().any(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("authorization: ")
+                    .is_some_and(|key| key.trim() == LINEAR_REJECTED_KEY)
+            }) {
+                let text =
+                    r#"{"errors":[{"message":"Authentication required, not authenticated"}]}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+                continue;
+            }
             // An image upload asked for: a signed URL on this workspace's own address to `PUT`
             // the bytes to, and the `uploads.linear.app` address the image is served at, as
             // Linear answers `fileUpload`.
@@ -8352,6 +8377,7 @@ fn linear_serve(
                     + 1;
                 held["_linear_uploads"][number.to_string()] = json!({
                     "filename": request["variables"]["filename"].clone(),
+                    "contentType": request["variables"]["contentType"].clone(),
                     "size": request["variables"]["size"].clone(),
                     "bytes": null,
                 });
@@ -8453,6 +8479,8 @@ fn linear_serve(
             }
             let request = linear_identifiers_resolved(request, &state.lock().unwrap());
             let sent_query = request["query"].as_str().unwrap_or_default().to_owned();
+            // A plan's widening taken out, for `linear_plans::after` to answer with.
+            let (request, planning) = crate::linear_plans::before(request, &state.lock().unwrap());
             // An assignee taken out, for `linear_assignees::after` to answer with.
             let (request, assigning) =
                 crate::linear_assignees::before(request, &mut state.lock().unwrap());
@@ -8550,8 +8578,10 @@ fn linear_serve(
                     Err(message) => ("400 Bad Request", json!({"errors":[{"message":message}]})),
                 }
             };
-            let mut response =
+            let response =
                 crate::linear_assignees::after(assigning, response, &mut state.lock().unwrap());
+            let mut response =
+                crate::linear_plans::after(planning, response, &mut state.lock().unwrap());
             if let Some(data) = response.get_mut("data").filter(|data| !data.is_null()) {
                 let variables = request.get("variables").cloned().unwrap_or(Value::Null);
                 let mut bends = workspace.late_bends.lock().unwrap();
@@ -8786,6 +8816,20 @@ fn validate_linear_variables(operation: &str, variables: &Value) -> Result<(), &
                     && variables.after.as_deref() != Some("")
             })
         }
+        // An issue and a page of the comments on it, walked forwards from `after`.
+        graphql::ISSUE_AUTHORED_COMMENTS => {
+            exact_linear_variable_keys(variables, &["issueId", "first", "after"])
+                && variables["issueId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && variables["first"]
+                    .as_u64()
+                    .is_some_and(|first| (1..=250).contains(&first))
+                && (variables["after"].is_null()
+                    || variables["after"]
+                        .as_str()
+                        .is_some_and(|after| !after.is_empty()))
+        }
         // A project and a page of the comments on it, walked forwards from `after`.
         graphql::PROJECT_COMMENTS => {
             exact_linear_variable_keys(variables, &["projectId", "first", "after"])
@@ -8816,7 +8860,7 @@ fn validate_linear_variables(operation: &str, variables: &Value) -> Result<(), &
                 && valid_linear_write_input(
                     variables.get("input"),
                     &["body"],
-                    &["documentContentId", "quotedText", "projectId"],
+                    &["documentContentId", "quotedText", "projectId", "issueId"],
                 )
         }
         graphql::DOCUMENT_COMMENT_UPDATE => {
@@ -9140,7 +9184,7 @@ fn valid_linear_filter(value: &Value) -> bool {
             // each one the plugin's pinned schema carries and the real API was observed taking.
             "team" | "accessibleTeams" | "key" | "labels" | "some" | "name" | "every" | "state"
             | "status" | "type" | "project" | "id" | "title" | "description" | "priority"
-            | "comments" | "createdAt" | "updatedAt" => {
+            | "comments" | "createdAt" | "updatedAt" | "parent" => {
                 value.is_object() && valid_linear_filter(value)
             }
             "eqIgnoreCase" | "neqIgnoreCase" | "eq" | "contains" | "containsIgnoreCase" | "gte" => {
@@ -9318,6 +9362,11 @@ fn linear_response(
     {
         return answer;
     }
+    if let Some(answer) =
+        crate::linear_teams::answer(operation, &Value::Object(request.variables.clone()), data)
+    {
+        return answer;
+    }
     if operation == graphql::ADDRESSED {
         return Ok(linear_addressed(&Value::Object(request.variables), data));
     }
@@ -9369,6 +9418,7 @@ fn linear_response(
         graphql::COMMENT_DELETE,
         graphql::DOCUMENT_COMMENTS,
         graphql::PROJECT_COMMENTS,
+        graphql::ISSUE_AUTHORED_COMMENTS,
         LINEAR_PROJECT_OVERVIEW_COMMENTS,
         graphql::DOCUMENT_COMMENT,
         graphql::DOCUMENT_COMMENT_CREATE,
@@ -9491,6 +9541,11 @@ fn linear_response(
         // The team, its states and the workspace's project statuses, as this workspace holds
         // them now — so a name `sources fields --apply` created is in the next answer.
         let team = vars["key"].as_str().unwrap_or_default();
+        if !crate::linear_teams::team_visible(data, team) {
+            return Ok(json!({"organization":{"id":"ORG-1"},"teams":{"nodes":[]},
+                "projectStatuses":{"nodes":data["_linear_project_statuses"],
+                    "pageInfo":{"hasNextPage":false}}}));
+        }
         let configured = data["_linear_teams"].as_array().and_then(|teams| {
             teams.iter().find(|held| {
                 held["key"]
@@ -9780,8 +9835,9 @@ fn linear_response(
                 &vars,
             )}));
         }
-        // An id naming nothing is an errored answer, as Linear gives it, never a null.
-        let Some(item) = item else {
+        // An id naming nothing is an errored answer, as Linear gives it, never a null — and so
+        // is one of a team the credential cannot see.
+        let Some(item) = item.filter(|item| crate::linear_teams::issue_visible(data, item)) else {
             return Err(graphql::ISSUE_NOT_FOUND_MESSAGE);
         };
         return Ok(json!({ "issue": linear_task(item, data) }));
@@ -10621,6 +10677,12 @@ fn linear_comment_response(
             document["comments"] = linear_comments_on(data, "document", id, vars)?;
             Ok(json!({ "document": document }))
         })(),
+        graphql::ISSUE_AUTHORED_COMMENTS => (|| {
+            let id = vars["issueId"]
+                .as_str()
+                .ok_or("issue id must be a string")?;
+            Ok(json!({"comments":linear_comments_on(data, "issue", id, vars)?}))
+        })(),
         graphql::PROJECT_COMMENTS => (|| {
             let id = vars["projectId"]
                 .as_str()
@@ -10656,6 +10718,25 @@ fn linear_comment_response(
             // Every new thread on a document, whatever it quotes.
             if !input["documentContentId"].is_null() {
                 return Err(LINEAR_DOCUMENT_THREAD_REFUSED);
+            }
+            // A comment on an issue, as a `plans: issue` source writes a document's.
+            if let Some(issue) = input["issueId"].as_str() {
+                let held = data["tasks"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["id"] == issue));
+                if !held {
+                    return Err("issueId names no issue of the workspace");
+                }
+                let (tick, stamp) = linear_tick(data);
+                let row = json!({"id":format!("C-W{tick}"),"issue":issue,"body":input["body"],
+                    "createdAt":stamp,"updatedAt":stamp,
+                    "user":{"id":LINEAR_VIEWER,"displayName":LINEAR_VIEWER}});
+                let node = linear_document_comment_node(&row);
+                data["_linear_comments"]
+                    .as_array_mut()
+                    .ok_or("fixture comments are not an array")?
+                    .push(row);
+                return Ok(json!({"commentCreate":{"success":true,"comment":node}}));
             }
             let project = input["projectId"]
                 .as_str()
@@ -11469,7 +11550,7 @@ pub(crate) fn linear_task(v: &Value, data: &Value) -> Value {
         .unwrap_or_else(|| json!(linear_identifier(v["id"].as_str().expect("an issue id"))));
     json!({"id":v["id"],"priority":linear_priority(&v["priority"]),"identifier":identifier,"title":v["title"],"description":linear_description(v,"task_dependencies",data),"state":linear_state(v),"labels":{"nodes":v["labels"].as_array().unwrap().iter().map(linear_label).collect::<Vec<_>>()},"project":v.get("project").map(|id|json!({"id":id})),"descriptionState":linear_editor_state(v),"url":linear_web_address(v,"issue"),"createdAt":null,"updatedAt":linear_updated(v),"archivedAt":v.get("_trashed").cloned().unwrap_or(Value::Null)})
 }
-fn linear_project(v: &Value, data: &Value) -> Value {
+pub(crate) fn linear_project(v: &Value, data: &Value) -> Value {
     json!({"id":v["id"],"name":v["title"],"content":linear_description(v,"project_dependencies",data),"contentState":linear_editor_state(v),"status":linear_project_status(&v["status"]),"labels":{"nodes":v["labels"].as_array().unwrap().iter().map(linear_label).collect::<Vec<_>>()},"url":linear_web_address(v,"project"),"createdAt":null,"updatedAt":linear_updated(v),"archivedAt":null})
 }
 
@@ -11491,7 +11572,7 @@ const LINEAR_EPOCH: &str = "2026-08-24T00:00:00Z";
 /// One Linear document. It has no `labels` field and no `state`, because Linear's own
 /// published `Document` has neither — which is what the `linear` row of the table above
 /// declares and what the shared document journeys drive.
-fn linear_document(v: &Value) -> Value {
+pub(crate) fn linear_document(v: &Value) -> Value {
     json!({"id":v["id"],"title":v["title"],"content":linear_long_form(v,Vec::new()),"contentState":linear_editor_state(v),"project":v.get("project").filter(|project|project.is_string()).map(|id|json!({"id":id})),"url":linear_web_address(v,"document"),"createdAt":null,"updatedAt":linear_updated(v),"archivedAt":null})
 }
 
@@ -11751,6 +11832,17 @@ fn linear_holds(row: &Value, filter: &Value, kind: LinearRow, data: &Value) -> b
                                     data,
                                 )
                             }),
+                        _ => false,
+                    })
+                })
+            }
+            // A sub-issue's parent, as `linear_plans` and `linear_relations` hold it.
+            "parent" => {
+                let held = row["_parent"].as_str();
+                wanted.as_object().is_some_and(|parts| {
+                    parts.iter().all(|(part, cmp)| match part.as_str() {
+                        "null" => cmp.as_bool() == Some(held.is_none()),
+                        "id" => linear_compares(held, cmp),
                         _ => false,
                     })
                 })

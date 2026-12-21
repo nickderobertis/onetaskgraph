@@ -154,6 +154,29 @@ pub trait TaskSource: Send + Sync {
         self.capabilities().projects.is_native()
     }
 
+    /// Whether this source stores an asset that is not an image — a file such as
+    /// `report.html`, referenced as `[text](./report.html)` — beside the images it stores.
+    ///
+    /// Asked only of a source declaring [`Capabilities::assets`] native, before anything is
+    /// written: the engine refuses a write carrying such a file to a source answering `false`,
+    /// naming the file. Defaulted to `false`, so a source written when every asset was an
+    /// image refuses a file by name rather than receive one it never handled; a source that
+    /// stores any file answers `true`.
+    fn stores_file_assets(&self) -> bool {
+        false
+    }
+
+    /// Whether a project copy may adopt an item this source already holds as the project's
+    /// counterpart — `project copy --into` — sending that project's write with
+    /// [`MetadataKey::ADOPTED_KEY`](crate::MetadataKey::ADOPTED_KEY) set to `true`.
+    ///
+    /// A source answering `true` keeps the adopted item's own title and text, holds the
+    /// project's content beside them, and reads the project back as that content alone.
+    /// Defaulted to `false`, and the engine then refuses `--into` before anything is read.
+    fn adopts_into(&self) -> bool {
+        false
+    }
+
     /// How `a`, a [`Task::version`] this source gave one of its tasks, stands to `b`, another
     /// it gave the same task: `Greater` when `a` is the later, `Less` when it is the earlier,
     /// `Equal` when nothing the token covers changed between them, and `None` when the two

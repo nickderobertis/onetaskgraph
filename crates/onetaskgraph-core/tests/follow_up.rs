@@ -471,6 +471,7 @@ fn copy_request(items: CopyItems, scope: CopyScope) -> CopyRequest {
         scope,
         destination: name("into"),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,

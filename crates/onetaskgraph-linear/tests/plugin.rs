@@ -191,6 +191,8 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
                 "priority",
                 "labelIds",
                 "projectId",
+                // The plan issue a `plans: issue` source creates a sub-issue under.
+                "parentId",
                 // The one person a source with `assignees: true` assigns a new issue to.
                 "assigneeId",
             ][..],
@@ -396,6 +398,14 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
         // What a source with `assignees: true` resolves a person's display name with, and that
         // document aliased once a 250 names — up to the 33 connections one request carries.
         (graphql::USERS, None),
+        // What a source with `write_teams` or `write_items` reads a write's target with.
+        (graphql::SCOPE_ISSUE, None),
+        (graphql::SCOPE_PROJECT, None),
+        (graphql::SCOPE_DOCUMENT, None),
+        (graphql::SCOPE_COMMENT, None),
+        (graphql::SCOPE_ISSUE_RELATION, None),
+        (graphql::SCOPE_PROJECT_RELATION, None),
+        (graphql::SCOPE_TEAM, None),
         (
             Box::leak(graphql::aliased(graphql::USERS, 2).into_boxed_str()),
             None,
@@ -751,7 +761,8 @@ fn superset_server() -> (String, mpsc::Receiver<String>) {
         "documents": page(serde_json::json!([])),
         "issueLabels": page(serde_json::json!([{"id":"L","name":"bug","color":null}])),
         "projectLabels": {"nodes":[{"id":"PL","name":"roadmap","color":null}]},
-        "teams": {"nodes":[{"id":"TEAM","states":{"nodes":[
+        "teams": {"nodes":[{"id":"TEAM","key":"ENG","name":"Engineering",
+            "inheritWorkflowStatuses":true,"parent":null,"states":{"nodes":[
             {"id":"STATE","name":"In Progress","type":"started"},
             {"id":"STATE-TODO","name":"Todo","type":"unstarted"}],"pageInfo":{"hasNextPage":false}}}]},
         "projectStatuses": {"nodes":[{"id":"STATUS","name":"Todo","type":"planned","position":1.0}],
@@ -1687,10 +1698,17 @@ async fn writes_create_update_and_route_task_and_project_edges_over_real_http() 
         })
         .await
         .unwrap_err();
-    assert!(
-        format!("{unresolved_team}")
-            .contains("cannot resolve the configured team \"ENG\": found 0 matches")
-    );
+    // A team the credential cannot see is refused naming the setting and the value, and saying
+    // it may not exist or may not be visible to this credential.
+    for part in [
+        "cannot read the team \"ENG\" that config.team names",
+        "may not exist, or may not be visible to this credential",
+    ] {
+        assert!(
+            format!("{unresolved_team}").contains(part),
+            "{unresolved_team}"
+        );
+    }
     drop(unresolved_wire);
     // The resolution asks for two teams rather than Linear's default page of fifty, which
     // scored it over Linear's complexity limit: two, so a key matching more than one team is

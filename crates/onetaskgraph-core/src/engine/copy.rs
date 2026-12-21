@@ -250,6 +250,18 @@ pub struct CopyRequest {
     /// The existing destination task to verify and update before following stored links.
     // llmlint: ignore[invalid_states_unrepresentable] The public CopyRequest contract requires an optional target_task beside the existing flag-for-flag fields; replacing them with a selection enum would depart from that agreed interface. Engine::copy rejects conflicting modes, queries, multiple ids and non-task scopes before reading, and the CLI and Rust copy_link journeys prove those refusals.
     pub target_task: Option<GlobalId>,
+    /// The existing destination item a project copy adopts as the project's counterpart —
+    /// `project copy --into`.
+    ///
+    /// Taken by a copy of one project, onto a destination whose source
+    /// [adopts](onetaskgraph_plugin_api::TaskSource::adopts_into) one, and refused otherwise
+    /// before anything is read. The item is read first: one the destination cannot read, or
+    /// one already the counterpart of another item, is refused before anything is written.
+    /// The project's write then carries [`MetadataKey::ADOPTED_KEY`] — the one write that says so — and the
+    /// source keeps the item's own title and text and holds the project beside them. A later
+    /// copy finds it by the link this one records, with no `--into`.
+    // llmlint: ignore[invalid_states_unrepresentable] As `target_task`: one more optional field beside the flag-for-flag ones every Rust caller of this request sets by name. `Engine::copy` refuses it beside another project, a task or document copy, `--create`, `--match-by`, `--recreate`, `--target-task` and a destination that does not adopt, before anything is read.
+    pub into: Option<GlobalId>,
     /// Whether an origin naming nothing at the destination falls through to the search
     /// rule instead of refusing.
     pub recreate: bool,
@@ -764,6 +776,9 @@ pub struct CommentCounts {
 pub enum CopyVia {
     /// The destination task explicitly named by the caller and verified by origin.
     TargetTask,
+    /// The existing destination item the caller named with `--into`, which this copy adopted
+    /// as the project's counterpart.
+    Into,
     /// The item's `onetaskgraph.copies` entry for the destination named an item whose own
     /// origin names this one back. Found by one read by id, and no scan.
     Link,
@@ -1072,6 +1087,8 @@ enum Target {
 enum Found {
     /// The caller named this task, whose origin was verified.
     TargetTask,
+    /// The caller named this item for the project to adopt, with `--into`.
+    Into,
     /// The item's own link named it, and it names the item back.
     Link,
     /// Rule 1: the item being copied already named it, so this copy is a copy-back.
@@ -1104,6 +1121,7 @@ impl Found {
     fn via(&self) -> CopyVia {
         match self {
             Self::TargetTask => CopyVia::TargetTask,
+            Self::Into => CopyVia::Into,
             Self::Link => CopyVia::Link,
             Self::Origin => CopyVia::Origin,
             Self::Scan | Self::LinkedFrom | Self::Member { .. } => CopyVia::Scan,
@@ -2797,6 +2815,29 @@ impl Engine {
                 });
             }
         }
+        if let Some(target) = &request.into {
+            for (given, flag) in [
+                (request.create, "--create"),
+                (request.match_by.is_some(), "--match-by"),
+                (request.recreate, "--recreate"),
+                (request.target_task.is_some(), "--target-task"),
+            ] {
+                if given {
+                    return Err(EngineError::IntoWith { flag });
+                }
+            }
+            if !matches!(request.scope, CopyScope::Projects { .. })
+                || request.items.as_slice().len() != 1
+            {
+                return Err(EngineError::IntoNeedsOneProject);
+            }
+            if target.source != request.destination {
+                return Err(EngineError::IntoSource {
+                    target: target.clone(),
+                    destination: request.destination.clone(),
+                });
+            }
+        }
         if request.items.query().is_some() && request.scope != CopyScope::Tasks {
             return Err(EngineError::QueryNotTasks);
         }
@@ -2834,6 +2875,13 @@ impl Engine {
         // write: a destination that says it has no documents has nowhere to put one.
         if request.scope == CopyScope::Documents {
             documentary(destination)?;
+        }
+        // And from the declaration too: a destination that adopts nothing is never asked to.
+        if request.into.is_some() && !destination.source().adopts_into() {
+            return Err(EngineError::IntoUnsupported {
+                name: destination.name().to_string(),
+                kind: destination.kind().to_owned(),
+            });
         }
         // And for the same reason, a `--comments` copy into a destination whose tasks hold no
         // comments — the copy's own, or any a route can send a task to.
@@ -8244,9 +8292,7 @@ impl Engine {
         // Read, and refused, before the destination is read and before anything is written:
         // an asset its source does not hold, and a destination that stores none.
         let assets = carried_assets(source, &id, &item).await?;
-        if let Some(first) = assets.first() {
-            assets::stores(destination, &id.to_string(), &first.name)?;
-        }
+        assets::stores(destination, &id.to_string(), &assets)?;
         // `read_for_copy` reads every page of a task's comments whenever the copy carries them,
         // so a carried task without them is a read that went wrong, never a task with none.
         let carried = match (request.comments && item.level() == Level::Task, comments) {
@@ -8621,6 +8667,15 @@ impl Engine {
                 });
             }
             return Ok((Target::Create, None));
+        }
+        if let Some(target) = request
+            .into
+            .as_ref()
+            .filter(|_| item.level() == Level::Project)
+        {
+            return self
+                .adopted_target(destination, request, id, item, target)
+                .await;
         }
         if let Some(target) = &request.target_task {
             if &target.source != destination.name() {
@@ -10707,6 +10762,40 @@ impl Engine {
 
     /// [`Engine::prior`], with every page of a task's comments there when `comments` asks and
     /// the destination has comments: the first page in the same detail read as the task.
+    /// The item `--into` names, as the project `id`'s counterpart: read first, and refused
+    /// when the destination cannot read it or it is already another item's counterpart.
+    async fn adopted_target(
+        &self,
+        destination: &ResolvedSource,
+        request: &CopyRequest,
+        id: &GlobalId,
+        item: &Item,
+        target: &GlobalId,
+    ) -> Result<(Target, Option<Prior>), EngineError> {
+        let held = self
+            .prior_reading(destination, item.level(), &target.native, request.comments)
+            .await?
+            .ok_or_else(|| EngineError::IntoMissing {
+                target: target.clone(),
+            })?;
+        if let Some(origin) = origin_of(described(&held.item).1)
+            && &origin != id
+        {
+            return Err(EngineError::IntoHeld {
+                target: target.to_string(),
+                item: id.to_string(),
+                origin: origin.to_string(),
+            });
+        }
+        Ok((
+            Target::Update {
+                id: target.native.clone(),
+                found: Found::Into,
+            },
+            Some(held),
+        ))
+    }
+
     async fn prior_reading(
         &self,
         destination: &ResolvedSource,
@@ -12007,6 +12096,10 @@ async fn carried_assets(
             asset: name.to_string(),
         };
         if !listed.iter().any(|asset| asset.name == name) {
+            // A link to a file name the record holds no asset of is a person's own link.
+            if !name.is_image() {
+                continue;
+            }
             return Err(not_held());
         }
         let bytes = match owner {
@@ -12810,15 +12903,34 @@ fn outgoing(
             if matches!(item.target.found(), Some(Found::Member { .. })) {
                 metadata.remove(MetadataKey::MEMBER_OF_KEY);
             }
+            // The one write that says the item it lands on was adopted with `--into`: the
+            // source keeps that, so no later write needs telling.
+            if matches!(item.target.found(), Some(Found::Into)) {
+                metadata.insert(MetadataKey::ADOPTED_KEY.to_owned(), Value::Bool(true));
+            }
             created_with(&mut metadata, item, held);
             item.writes.apply(&mut metadata);
             item.rewrite.metadata_values(&mut metadata);
+            // An adopted item keeps its own title and labels through every copy, as the source
+            // that holds it writes it: what the copy compares and records is what it then holds.
+            let adopted = match held.map(|held| &held.item) {
+                Some(Item::Project(held))
+                    if metadata.get(MetadataKey::ADOPTED_KEY) == Some(&Value::Bool(true)) =>
+                {
+                    Some((held.title.clone(), held.labels.clone()))
+                }
+                _ => None,
+            };
+            let (title, labels) =
+                adopted.unwrap_or_else(|| (project.title.clone(), project.labels.clone()));
             Item::Project(Box::new(Project {
                 id,
                 url: None,
                 location: None,
                 created_at: None,
                 updated_at: None,
+                title,
+                labels,
                 metadata,
                 status: match (item.status_policy, held.map(|held| &held.item)) {
                     (StatusPolicy::PreserveDestination, Some(Item::Project(held))) => {
@@ -13156,8 +13268,10 @@ const SETTLED_BY_THE_COPY: [&str; 7] = [
 
 /// The reserved keys a copy keeps as the destination item holds them, never as its source does —
 /// together with [`record::KEYS`].
-const DESTINATIONS_OWN: [&str; 11] = [
+const DESTINATIONS_OWN: [&str; 12] = [
     crate::attestation::GRAPH_IDENTITY_KEY,
+    // Whether the item was adopted with `--into` is the destination's to say; see `outgoing`.
+    MetadataKey::ADOPTED_KEY,
     MetadataKey::CREATE_KEY,
     MetadataKey::COPIES_KEY,
     MetadataKey::COPY_LOCATIONS_KEY,

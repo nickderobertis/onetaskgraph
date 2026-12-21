@@ -681,9 +681,7 @@ impl Engine {
             .collect();
         self.refuse_private_references(near, "the new task", &references)
             .await?;
-        if let Some(first) = carried.first() {
-            assets::stores(source, &record, &first.name)?;
-        }
+        assets::stores(source, &record, &carried)?;
         let Parts {
             content,
             metadata,
@@ -906,9 +904,7 @@ impl Engine {
         )?;
         let source = self.creatable(&request.source, MetadataRecord::Document)?;
         documentary(source)?;
-        if let Some(first) = carried.first() {
-            assets::stores(source, &record, &first.name)?;
-        }
+        assets::stores(source, &record, &carried)?;
         let held = match &request.id {
             Some(id) => source
                 .source()
@@ -1798,9 +1794,7 @@ impl Engine {
             });
         }
         let carried = assets::settled(&record, content, &regeneration.given_assets, &kept)?;
-        if let Some(first) = carried.first() {
-            assets::stores(source, &record, &first.name)?;
-        }
+        assets::stores(source, &record, &carried)?;
         Ok(carried)
     }
 

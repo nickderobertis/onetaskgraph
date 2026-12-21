@@ -452,10 +452,10 @@ steps:
   over a project recording no entry — a plain body replacing a rendering — keeps no block,
   because nothing it records says which answers are its.
 
-## Image assets
+## Image and file assets
 
-A task's or a document's image assets — the pictures its content references as
-`![alt](./<name>)` — are kept in **a directory of their own beside the record's file**, named
+A task's or a document's assets — the pictures its content references as `![alt](./<name>)`
+and the other files it links as `[text](./<name>)` — are kept in **a directory of their own beside the record's file**, named
 after that file with `.assets` in place of `.md`, each under the name the content references it
 by:
 
@@ -477,17 +477,19 @@ tasks/alpha/fix-login.assets/before.png
 - **A write carrying assets replaces the set whole.** `task create`, `document create`, `task
   render`, `document render` and a copy into this folder write the record's file, then write
   each asset through a staging file and a rename and remove every asset the write does not
-  name. Only files whose names are asset names are ever written or removed there, so anything
-  else a person put in the directory stays where it is.
+  name. Only files this source wrote are ever removed there: an image's name is an asset
+  wherever it is found, and any other file is one only while the directory's `.files` list —
+  which every write keeps to exactly the files it wrote — names it, so anything else a person
+  put in the directory stays where it is.
 - **Removing or replacing the record removes or replaces its assets with it.** A record a copy
   that could not finish takes back loses its directory with its file, and `document create
   --id` over a document leaves it holding exactly that call's assets. A write that carries no
   assets — a status, a priority, a metadata key, a content set, an update — never touches the
   directory. A removal whose assets will not go removes the file, fails naming the asset that
   stayed, and removing the record again clears what it left.
-- **Nothing in it is a record.** This source reads only `.md` files, and an asset's name ends
-  in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg`, so walking `tasks/`, `projects/` and
-  `documents/` passes over every asset directory.
+- **Nothing in it is a record.** This source reads only `.md` files, and walking `tasks/`,
+  `projects/` and `documents/` passes over every asset directory beside a record's file, so an
+  asset named `notes.md` is never read as one.
 - **Nothing is read or written through a link out of the folder.** The asset directory, and
   any asset in it, may be a link, as a record may; one that leads outside the configured root
   is refused as a configuration error — a read, a write and a removal of the record alike —

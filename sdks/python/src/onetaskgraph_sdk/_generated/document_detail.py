@@ -220,7 +220,7 @@ class AssetName(RootModel[str]):
     root: Annotated[
         str,
         Field(
-            description="One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder."
+            description="One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder."
         ),
     ]
 
@@ -231,6 +231,15 @@ class AssetContentType(StrEnum):
     AssetContentTypeImage_Gif = "image/gif"
     AssetContentTypeImage_Webp = "image/webp"
     AssetContentTypeImage_Svg_Xml = "image/svg+xml"
+    AssetContentTypeText_Html = "text/html"
+    AssetContentTypeText_Plain = "text/plain"
+    AssetContentTypeText_Markdown = "text/markdown"
+    AssetContentTypeText_Csv = "text/csv"
+    AssetContentTypeApplication_Json = "application/json"
+    AssetContentTypeApplication_Pdf = "application/pdf"
+    AssetContentTypeApplication_Zip = "application/zip"
+    AssetContentTypeApplication_Xml = "application/xml"
+    AssetContentTypeApplication_OctetStream = "application/octet-stream"
 
 
 class LocatorKind(StrEnum):

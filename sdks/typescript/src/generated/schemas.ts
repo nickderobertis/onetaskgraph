@@ -264,11 +264,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
     ],
     "$defs": {
       "AssetName": {
-        "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+        "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
         "type": "string"
       },
       "AssetContentType": {
-        "description": "The content type an asset is stored and served as, decided by its name's extension alone.",
+        "description": "The content type an asset is stored and served as, decided by its name's extension alone:\none of the six image types, or the type of a file that is not an image.",
         "oneOf": [
           {
             "description": "`.png`.",
@@ -294,6 +294,51 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "`.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,\nsniffed or rewritten, as for every other type.",
             "type": "string",
             "const": "image/svg+xml"
+          },
+          {
+            "description": "`.html` and `.htm`, a file that is not an image, as every type below is.",
+            "type": "string",
+            "const": "text/html"
+          },
+          {
+            "description": "`.txt` and `.log`.",
+            "type": "string",
+            "const": "text/plain"
+          },
+          {
+            "description": "`.md`.",
+            "type": "string",
+            "const": "text/markdown"
+          },
+          {
+            "description": "`.csv`.",
+            "type": "string",
+            "const": "text/csv"
+          },
+          {
+            "description": "`.json`.",
+            "type": "string",
+            "const": "application/json"
+          },
+          {
+            "description": "`.pdf`.",
+            "type": "string",
+            "const": "application/pdf"
+          },
+          {
+            "description": "`.zip`.",
+            "type": "string",
+            "const": "application/zip"
+          },
+          {
+            "description": "`.xml`.",
+            "type": "string",
+            "const": "application/xml"
+          },
+          {
+            "description": "A file of any other extension.",
+            "type": "string",
+            "const": "application/octet-stream"
           }
         ]
       }
@@ -302,7 +347,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
   "AssetContentType": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "AssetContentType",
-    "description": "The content type an asset is stored and served as, decided by its name's extension alone.",
+    "description": "The content type an asset is stored and served as, decided by its name's extension alone:\none of the six image types, or the type of a file that is not an image.",
     "oneOf": [
       {
         "description": "`.png`.",
@@ -328,13 +373,58 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "`.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,\nsniffed or rewritten, as for every other type.",
         "type": "string",
         "const": "image/svg+xml"
+      },
+      {
+        "description": "`.html` and `.htm`, a file that is not an image, as every type below is.",
+        "type": "string",
+        "const": "text/html"
+      },
+      {
+        "description": "`.txt` and `.log`.",
+        "type": "string",
+        "const": "text/plain"
+      },
+      {
+        "description": "`.md`.",
+        "type": "string",
+        "const": "text/markdown"
+      },
+      {
+        "description": "`.csv`.",
+        "type": "string",
+        "const": "text/csv"
+      },
+      {
+        "description": "`.json`.",
+        "type": "string",
+        "const": "application/json"
+      },
+      {
+        "description": "`.pdf`.",
+        "type": "string",
+        "const": "application/pdf"
+      },
+      {
+        "description": "`.zip`.",
+        "type": "string",
+        "const": "application/zip"
+      },
+      {
+        "description": "`.xml`.",
+        "type": "string",
+        "const": "application/xml"
+      },
+      {
+        "description": "A file of any other extension.",
+        "type": "string",
+        "const": "application/octet-stream"
       }
     ]
   },
   "AssetName": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "AssetName",
-    "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+    "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
     "type": "string"
   },
   "AssetPayload": {
@@ -368,11 +458,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
     ],
     "$defs": {
       "AssetName": {
-        "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+        "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
         "type": "string"
       },
       "AssetContentType": {
-        "description": "The content type an asset is stored and served as, decided by its name's extension alone.",
+        "description": "The content type an asset is stored and served as, decided by its name's extension alone:\none of the six image types, or the type of a file that is not an image.",
         "oneOf": [
           {
             "description": "`.png`.",
@@ -398,6 +488,51 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "`.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,\nsniffed or rewritten, as for every other type.",
             "type": "string",
             "const": "image/svg+xml"
+          },
+          {
+            "description": "`.html` and `.htm`, a file that is not an image, as every type below is.",
+            "type": "string",
+            "const": "text/html"
+          },
+          {
+            "description": "`.txt` and `.log`.",
+            "type": "string",
+            "const": "text/plain"
+          },
+          {
+            "description": "`.md`.",
+            "type": "string",
+            "const": "text/markdown"
+          },
+          {
+            "description": "`.csv`.",
+            "type": "string",
+            "const": "text/csv"
+          },
+          {
+            "description": "`.json`.",
+            "type": "string",
+            "const": "application/json"
+          },
+          {
+            "description": "`.pdf`.",
+            "type": "string",
+            "const": "application/pdf"
+          },
+          {
+            "description": "`.zip`.",
+            "type": "string",
+            "const": "application/zip"
+          },
+          {
+            "description": "`.xml`.",
+            "type": "string",
+            "const": "application/xml"
+          },
+          {
+            "description": "A file of any other extension.",
+            "type": "string",
+            "const": "application/octet-stream"
           }
         ]
       }
@@ -503,11 +638,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         ]
       },
       "AssetName": {
-        "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+        "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
         "type": "string"
       },
       "AssetContentType": {
-        "description": "The content type an asset is stored and served as, decided by its name's extension alone.",
+        "description": "The content type an asset is stored and served as, decided by its name's extension alone:\none of the six image types, or the type of a file that is not an image.",
         "oneOf": [
           {
             "description": "`.png`.",
@@ -533,6 +668,51 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "`.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,\nsniffed or rewritten, as for every other type.",
             "type": "string",
             "const": "image/svg+xml"
+          },
+          {
+            "description": "`.html` and `.htm`, a file that is not an image, as every type below is.",
+            "type": "string",
+            "const": "text/html"
+          },
+          {
+            "description": "`.txt` and `.log`.",
+            "type": "string",
+            "const": "text/plain"
+          },
+          {
+            "description": "`.md`.",
+            "type": "string",
+            "const": "text/markdown"
+          },
+          {
+            "description": "`.csv`.",
+            "type": "string",
+            "const": "text/csv"
+          },
+          {
+            "description": "`.json`.",
+            "type": "string",
+            "const": "application/json"
+          },
+          {
+            "description": "`.pdf`.",
+            "type": "string",
+            "const": "application/pdf"
+          },
+          {
+            "description": "`.zip`.",
+            "type": "string",
+            "const": "application/zip"
+          },
+          {
+            "description": "`.xml`.",
+            "type": "string",
+            "const": "application/xml"
+          },
+          {
+            "description": "A file of any other extension.",
+            "type": "string",
+            "const": "application/octet-stream"
           }
         ]
       },
@@ -4180,6 +4360,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "target-task"
           },
           {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
+          },
+          {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
             "type": "string",
             "const": "link"
@@ -4744,6 +4929,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "The destination task explicitly named by the caller and verified by origin.",
             "type": "string",
             "const": "target-task"
+          },
+          {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
           },
           {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
@@ -5728,6 +5918,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "target-task"
           },
           {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
+          },
+          {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
             "type": "string",
             "const": "link"
@@ -6431,6 +6626,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "The destination task explicitly named by the caller and verified by origin.",
         "type": "string",
         "const": "target-task"
+      },
+      {
+        "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+        "type": "string",
+        "const": "into"
       },
       {
         "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
@@ -8591,11 +8791,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         ]
       },
       "AssetName": {
-        "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+        "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
         "type": "string"
       },
       "AssetContentType": {
-        "description": "The content type an asset is stored and served as, decided by its name's extension alone.",
+        "description": "The content type an asset is stored and served as, decided by its name's extension alone:\none of the six image types, or the type of a file that is not an image.",
         "oneOf": [
           {
             "description": "`.png`.",
@@ -8621,6 +8821,51 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "`.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,\nsniffed or rewritten, as for every other type.",
             "type": "string",
             "const": "image/svg+xml"
+          },
+          {
+            "description": "`.html` and `.htm`, a file that is not an image, as every type below is.",
+            "type": "string",
+            "const": "text/html"
+          },
+          {
+            "description": "`.txt` and `.log`.",
+            "type": "string",
+            "const": "text/plain"
+          },
+          {
+            "description": "`.md`.",
+            "type": "string",
+            "const": "text/markdown"
+          },
+          {
+            "description": "`.csv`.",
+            "type": "string",
+            "const": "text/csv"
+          },
+          {
+            "description": "`.json`.",
+            "type": "string",
+            "const": "application/json"
+          },
+          {
+            "description": "`.pdf`.",
+            "type": "string",
+            "const": "application/pdf"
+          },
+          {
+            "description": "`.zip`.",
+            "type": "string",
+            "const": "application/zip"
+          },
+          {
+            "description": "`.xml`.",
+            "type": "string",
+            "const": "application/xml"
+          },
+          {
+            "description": "A file of any other extension.",
+            "type": "string",
+            "const": "application/octet-stream"
           }
         ]
       },
@@ -12443,6 +12688,26 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "$ref": "#/$defs/LinearMetadataField"
         },
         "default": []
+      },
+      "plans": {
+        "description": "How this source holds a plan: `project`, the default — a plan is a Linear project, its\ntasks the project's issues and a document a Linear document — or `issue` — a plan is a\nLinear issue, its tasks that issue's sub-issues, and a document a sub-issue titled\n`DESIGN: <title>`.\n\nUnder `issue`, a new plan issue is created in `team` and, where set, `project`; a\nsub-issue is always created in its plan issue's own team and Linear project, whatever\nthis configuration says; and every status is a workflow state of the issue's own team,\nthrough the names `status_mapping` gives a task — so a reader or a writer of an existing\nplan needs no team or project setting. Any issue named by id reads as a plan; a listing\nof projects answers only the issues this store marked as plans. `project copy --into`\nadopts an existing issue as a plan's counterpart: it keeps its title and its own text,\nand the plan's content is one collapsed block after that text.",
+        "$ref": "#/$defs/LinearPlans",
+        "default": "project"
+      },
+      "write_teams": {
+        "description": "The keys of the only teams this source writes to. Absent, the default, writes wherever\nthe credential can.\n\nEvery write is checked against the team its target is in now, read afresh for that write:\ncreating or changing an issue, project, document, comment, relation or attachment, and\ncreating a workflow state. A target in a team not named — an issue a person has since moved\nto another team included — and a project shared with any team not named are refused before\nanything is sent, naming the target, its team and this setting. A relation is checked at\nboth ends. A project status belongs to the whole workspace, so creating one is refused\nwhile this is set. Reads are unaffected. An empty list is refused when the configuration\nis read.",
+        "type": [
+          "array",
+          "null"
+        ],
+        "items": {
+          "$ref": "#/$defs/LinearTeam"
+        }
+      },
+      "write_items": {
+        "description": "Which items this source writes: `any`, the default — every item the credential can — or\n`own` — only items this source created, and issues adopted with `project copy --into`.\n\nUnder `own` a write to any other item — its fields, status, comments, attachments, parent,\nor a relation at either end — is refused before anything is sent, naming the item and this\nsetting. Creating a new issue in an existing project, or under an existing plan issue, is\nallowed. What this source created is told by the item's id, which no write changes: one\nits create key or origin derives, or, under `own`, one this source chose — so writing to\na person's item never makes it this source's. An item Linear chose the id of, created by\nhand while this was `any` among them, is refused under `own`; `project copy --into` adopts\nan issue as a plan.",
+        "$ref": "#/$defs/LinearWriteItems",
+        "default": "any"
       }
     },
     "additionalProperties": false,
@@ -12633,6 +12898,36 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "required": [
           "field",
           "key"
+        ]
+      },
+      "LinearPlans": {
+        "description": "How a `linear` source holds a plan; see [`LinearConfig`](super::LinearConfig)'s `plans`.",
+        "oneOf": [
+          {
+            "description": "A plan is a Linear project, its tasks the project's issues and a document a Linear\ndocument: what this source has always done.",
+            "type": "string",
+            "const": "project"
+          },
+          {
+            "description": "A plan is a Linear issue, its tasks that issue's sub-issues and a document a sub-issue\ntitled `DESIGN: <title>`.",
+            "type": "string",
+            "const": "issue"
+          }
+        ]
+      },
+      "LinearWriteItems": {
+        "description": "Which items a `linear` source may write; see [`LinearConfig`](super::LinearConfig)'s\n`write_items`.",
+        "oneOf": [
+          {
+            "description": "Any item the credential can write: what this source has always done.",
+            "type": "string",
+            "const": "any"
+          },
+          {
+            "description": "Only the items this source created, and the issues adopted with `project copy --into`.",
+            "type": "string",
+            "const": "own"
+          }
         ]
       }
     }
@@ -13096,6 +13391,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "target-task"
           },
           {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
+          },
+          {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
             "type": "string",
             "const": "link"
@@ -13316,6 +13616,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "The destination task explicitly named by the caller and verified by origin.",
             "type": "string",
             "const": "target-task"
+          },
+          {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
           },
           {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
@@ -28241,7 +28546,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
     },
     "$defs": {
       "AssetName": {
-        "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+        "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
         "type": "string"
       }
     }
@@ -30138,11 +30443,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         ]
       },
       "AssetName": {
-        "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+        "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
         "type": "string"
       },
       "AssetContentType": {
-        "description": "The content type an asset is stored and served as, decided by its name's extension alone.",
+        "description": "The content type an asset is stored and served as, decided by its name's extension alone:\none of the six image types, or the type of a file that is not an image.",
         "oneOf": [
           {
             "description": "`.png`.",
@@ -30168,6 +30473,51 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "`.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,\nsniffed or rewritten, as for every other type.",
             "type": "string",
             "const": "image/svg+xml"
+          },
+          {
+            "description": "`.html` and `.htm`, a file that is not an image, as every type below is.",
+            "type": "string",
+            "const": "text/html"
+          },
+          {
+            "description": "`.txt` and `.log`.",
+            "type": "string",
+            "const": "text/plain"
+          },
+          {
+            "description": "`.md`.",
+            "type": "string",
+            "const": "text/markdown"
+          },
+          {
+            "description": "`.csv`.",
+            "type": "string",
+            "const": "text/csv"
+          },
+          {
+            "description": "`.json`.",
+            "type": "string",
+            "const": "application/json"
+          },
+          {
+            "description": "`.pdf`.",
+            "type": "string",
+            "const": "application/pdf"
+          },
+          {
+            "description": "`.zip`.",
+            "type": "string",
+            "const": "application/zip"
+          },
+          {
+            "description": "`.xml`.",
+            "type": "string",
+            "const": "application/xml"
+          },
+          {
+            "description": "A file of any other extension.",
+            "type": "string",
+            "const": "application/octet-stream"
           }
         ]
       },
@@ -31389,11 +31739,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         ]
       },
       "AssetName": {
-        "description": "One asset's name: a bare file name ending in an accepted image extension.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,\n`.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
+        "description": "One asset's name: a bare file name with an extension after a non-empty stem.\n\nValidated wherever one is built, deserialized included: non-empty, no `/`, no `\\`, no\n`..`, no whitespace, control character or parenthesis — none of which a bare Markdown link\ntarget can hold — and an extension after a non-empty stem. A name ending, case-insensitively,\nin `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any\nother is a file. The name is kept exactly as written, case\nincluded: it is the text a reference names and the file name a source stores the bytes\nunder.",
         "type": "string"
       },
       "AssetContentType": {
-        "description": "The content type an asset is stored and served as, decided by its name's extension alone.",
+        "description": "The content type an asset is stored and served as, decided by its name's extension alone:\none of the six image types, or the type of a file that is not an image.",
         "oneOf": [
           {
             "description": "`.png`.",
@@ -31419,6 +31769,51 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "`.svg`. Its bytes are stored and sent exactly as given, with nothing sanitized,\nsniffed or rewritten, as for every other type.",
             "type": "string",
             "const": "image/svg+xml"
+          },
+          {
+            "description": "`.html` and `.htm`, a file that is not an image, as every type below is.",
+            "type": "string",
+            "const": "text/html"
+          },
+          {
+            "description": "`.txt` and `.log`.",
+            "type": "string",
+            "const": "text/plain"
+          },
+          {
+            "description": "`.md`.",
+            "type": "string",
+            "const": "text/markdown"
+          },
+          {
+            "description": "`.csv`.",
+            "type": "string",
+            "const": "text/csv"
+          },
+          {
+            "description": "`.json`.",
+            "type": "string",
+            "const": "application/json"
+          },
+          {
+            "description": "`.pdf`.",
+            "type": "string",
+            "const": "application/pdf"
+          },
+          {
+            "description": "`.zip`.",
+            "type": "string",
+            "const": "application/zip"
+          },
+          {
+            "description": "`.xml`.",
+            "type": "string",
+            "const": "application/xml"
+          },
+          {
+            "description": "A file of any other extension.",
+            "type": "string",
+            "const": "application/octet-stream"
           }
         ]
       },
@@ -36582,6 +36977,10 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "The configured team, as `team` names it.",
         "$ref": "#/$defs/LinearTeam"
       },
+      "status_team": {
+        "description": "The team that owns the configured team's workflow states: the configured team itself,\nunless it is a sub-team inheriting them (`Team.inheritWorkflowStatuses`), when it is the\nteam they are taken from — the only team a missing workflow state can be added to, which\nthen appears for every team inheriting it.",
+        "$ref": "#/$defs/StatusTeam"
+      },
       "names": {
         "description": "Every name `status_mapping` gives a task, then every name it gives a project, each in\ncategory order. A bare name is reported once for each kind. Empty when it names none.",
         "type": "array",
@@ -36612,6 +37011,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
     "required": [
       "source",
       "team",
+      "status_team",
       "names"
     ],
     "$defs": {
@@ -36624,6 +37024,24 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "A Linear team's key or id.",
         "type": "string",
         "minLength": 1
+      },
+      "StatusTeam": {
+        "description": "A Linear team as `sources fields` reports the one owning a source's statuses: its key and its\nname, as Linear spells them.",
+        "type": "object",
+        "properties": {
+          "key": {
+            "description": "The team's key, as Linear spells it (`ENG`).",
+            "type": "string"
+          },
+          "name": {
+            "description": "The team's display name, as Linear spells it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "key",
+          "name"
+        ]
       },
       "MappedStatusName": {
         "description": "[`MappedStatusName`] as it is written: `present`, and the name's `type` where it is.\n\nThe wire shape of the report, spelled once for its serialization and its schema, so the\npublic type can hold only the combinations [`Found`] allows.",

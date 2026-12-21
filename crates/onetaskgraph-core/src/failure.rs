@@ -314,6 +314,9 @@ fn cause(error: &EngineError) -> (String, Option<SourceName>, Option<&SourceErro
         EngineError::AssetsUnsupported { name, .. } => {
             ("assets-unsupported".to_owned(), configured(name), None)
         }
+        EngineError::FileAssetsUnsupported { name, .. } => {
+            ("file-assets-unsupported".to_owned(), configured(name), None)
+        }
         EngineError::MissingAnswers { .. } => ("template-missing-required".to_owned(), None, None),
         EngineError::Template { error } => (error.kind().to_owned(), None, None),
         EngineError::NoStoredAnswers { .. } => ("no-stored-answers".to_owned(), None, None),
@@ -332,6 +335,12 @@ fn cause(error: &EngineError) -> (String, Option<SourceName>, Option<&SourceErro
         EngineError::TargetTaskMissing { .. } => ("target-task-missing".to_owned(), None, None),
         EngineError::TargetTaskOrigin { .. } => ("target-task-origin".to_owned(), None, None),
         EngineError::CreateWith { .. } => ("create-with".to_owned(), None, None),
+        EngineError::IntoWith { .. } => ("into-with".to_owned(), None, None),
+        EngineError::IntoNeedsOneProject => ("into-needs-one-project".to_owned(), None, None),
+        EngineError::IntoSource { .. } => ("into-source".to_owned(), None, None),
+        EngineError::IntoUnsupported { .. } => ("into-unsupported".to_owned(), None, None),
+        EngineError::IntoMissing { .. } => ("into-missing".to_owned(), None, None),
+        EngineError::IntoHeld { .. } => ("into-held".to_owned(), None, None),
         EngineError::CreateCarried { .. } => ("create-carried".to_owned(), None, None),
         EngineError::NotAMember { .. } => ("not-a-member".to_owned(), None, None),
         EngineError::NoProjectCounterpart { .. } => {

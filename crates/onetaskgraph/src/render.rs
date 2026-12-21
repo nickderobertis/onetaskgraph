@@ -130,6 +130,16 @@ pub fn status_names(report: &onetaskgraph_linear::StatusNamesReport) -> String {
     if report.names.is_empty() {
         rendered = format!("{}: status_mapping names no status\n", report.source);
     }
+    // A sub-team inheriting its workflow states: the one team a missing one can be added to.
+    if !report.status_team.key.eq_ignore_ascii_case(report.team()) {
+        rendered.push_str(&format!(
+            "{}: team {} takes its workflow states from team {} ({}); a missing one can be added only there\n",
+            report.source,
+            report.team(),
+            report.status_team.key,
+            report.status_team.name
+        ));
+    }
     for mapped in &report.names {
         let kind = word(serde_json::to_value(mapped.kind()).unwrap_or_default());
         let category = word(serde_json::to_value(mapped.category()).unwrap_or_default());

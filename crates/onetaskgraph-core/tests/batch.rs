@@ -237,6 +237,7 @@ fn copy(items: &[&str], versions: HashMap<GlobalId, String>) -> CopyRequest {
         scope: CopyScope::Tasks,
         destination: name("snap"),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,

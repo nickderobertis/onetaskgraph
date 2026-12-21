@@ -19,6 +19,7 @@ const PUBLISHED_ENTRIES: &[(u32, u64)] = &[
     (4, 0xd0c5_7338_4fb1_bf48),
     (5, 0xf9ba_ff13_dd87_b3cb),
     (6, 0x7710_f00d_b7cc_8daf),
+    (7, 0x57e3_dc67_9970_eeb7),
 ];
 
 /// Every project, document, edge and byte entry schema number with the digest of the shapes it
@@ -30,6 +31,7 @@ const PUBLISHED_KIND_ENTRIES: &[(u32, u64)] = &[
     (4, 0x77ac_ae1a_58aa_189e),
     (5, 0x3f1b_2fc2_8782_9ffd),
     (6, 0x75dc_c2b3_0f20_4347),
+    (7, 0xecca_84a6_41af_d6e1),
 ];
 
 #[test]

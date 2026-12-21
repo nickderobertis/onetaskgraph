@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Fail when anything spells the GitHub Projects design-title prefix differently from
-# `DESIGN_TITLE_PREFIX`, the plugin constant that defines it.
+# Fail when anything spells the design-title prefix differently from
+# `Document::DESIGN_TITLE_PREFIX`, the plugin-api constant that defines it for every source
+# that holds its documents as issues.
 #
 # Prose has to show a reader the exact bytes they will type, so the documents below restate
 # the prefix. What a restatement without a gate costs is silence: move the constant and they
@@ -11,7 +12,7 @@ set -euo pipefail
 readonly ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT"
 
-AUTHORITY="$ROOT/crates/onetaskgraph-github-projects/src/lib.rs" \
+AUTHORITY="$ROOT/crates/onetaskgraph-plugin-api/src/work.rs" \
 python3 <<'PY'
 import os
 import pathlib
@@ -44,15 +45,16 @@ def read(path, what):
         )
 
 
-authority_source = read(authority_path, "the plugin's own spelling")
+authority_source = read(authority_path, "the api crate's own spelling")
 found = re.search(
-    r'DESIGN_TITLE_PREFIX:\s*&str\s*=\s*"([^"]+)"',
+    r'''DESIGN_TITLE_PREFIX:\s*&(?:'static\s+)?str\s*=\s*"([^"]+)"''',
     authority_source,
 )
 if found is None:
     fail(
         f"{authority_path} defines no `DESIGN_TITLE_PREFIX` literal",
-        'spell it as `pub const DESIGN_TITLE_PREFIX: &str = "...";` there, or update this '
+        'spell it as `pub const DESIGN_TITLE_PREFIX: &\'static str = "...";` in `impl Document` '
+        'there, or update this '
         "check to read it wherever it moved.",
     )
 authority = found.group(1)
@@ -72,7 +74,7 @@ for relative in DOCUMENTS:
             restatements += 1
             if span != authority:
                 problems.append(
-                    f"{relative}:{number} spells {span!r}, and the plugin's "
+                    f"{relative}:{number} spells {span!r}, and the api crate's "
                     f"`DESIGN_TITLE_PREFIX` is {authority!r}"
                 )
 
@@ -97,13 +99,13 @@ for source in sources:
             restatements += 1
             if literal != authority:
                 problems.append(
-                    f"{source.as_posix()}:{number} spells {literal!r}, and the plugin's "
+                    f"{source.as_posix()}:{number} spells {literal!r}, and the api crate's "
                     f"`DESIGN_TITLE_PREFIX` is {authority!r}"
                 )
             else:
                 problems.append(
                     f"{source.as_posix()}:{number} restates the prefix as a Rust literal; "
-                    "read `onetaskgraph_github_projects::DESIGN_TITLE_PREFIX` instead"
+                    "read `onetaskgraph_plugin_api::Document::DESIGN_TITLE_PREFIX` instead"
                 )
 
 if restatements == 0:

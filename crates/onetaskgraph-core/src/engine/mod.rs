@@ -1180,7 +1180,8 @@ pub enum EngineError {
     /// A create or a render was given an asset its content does not reference.
     #[error(
         "the {record} was given the asset {asset}, which its content does not reference\n\
-         next: reference it in the content as `![<alt>](./{asset})`, or drop that --asset."
+         next: reference it in the content as `![<alt>](./{asset})` when it is an image, or \
+         `[<text>](./{asset})` when it is any other file, or drop that --asset."
     )]
     AssetNotReferenced {
         /// The record being written.
@@ -1232,6 +1233,25 @@ pub enum EngineError {
         /// The record that carries the asset.
         record: String,
         /// The asset.
+        asset: String,
+    },
+
+    /// A record carrying a file asset that is not an image was to be written to a source whose
+    /// plugin stores image assets alone.
+    #[error(
+        "source {name} cannot store the file {asset} of {record}: its plugin is {kind}, which \
+         stores image assets only, and {asset} is not an image; nothing was written\n\
+         next: write the record to a source whose plugin stores files — such as local-md or \
+         linear — or remove the link to ./{asset} from its content."
+    )]
+    FileAssetsUnsupported {
+        /// The configured name of the destination.
+        name: String,
+        /// The plugin behind it.
+        kind: String,
+        /// The record that carries the file.
+        record: String,
+        /// The file.
         asset: String,
     },
 
@@ -1693,6 +1713,71 @@ pub enum EngineError {
     CreateWith {
         /// The flag given beside `--create`.
         flag: CopyLookup,
+    },
+
+    /// `--into` was given beside a flag that says another way to find the counterpart.
+    #[error(
+        "--into cannot be given with {flag}: --into names the item the project lands on\n\
+         next: drop {flag}, or drop --into to find the counterpart the usual way."
+    )]
+    IntoWith {
+        /// The flag given beside `--into`.
+        flag: &'static str,
+    },
+    /// `--into` names the counterpart of one project, so it is taken by a copy of one project.
+    #[error(
+        "--into names the counterpart of exactly one project, and this copy is not a copy of \
+         one project\n\
+         next: run `onetaskgraph project copy <PROJECT-ID> --to <SOURCE> --into <ID>`."
+    )]
+    IntoNeedsOneProject,
+    /// `--into` named an item of another source than the copy's destination.
+    #[error(
+        "--into {target} is not in the destination {destination}\n\
+         next: name an item of {destination}, or copy --to {}.", target.source
+    )]
+    IntoSource {
+        /// The item named.
+        target: GlobalId,
+        /// The copy's destination.
+        destination: SourceName,
+    },
+    /// `--into` was given for a destination whose source adopts nothing, refused before
+    /// anything is read.
+    #[error(
+        "--into cannot adopt an item of {name}: its plugin is {kind}, which does not adopt an \
+         existing item as a project's counterpart\n\
+         next: copy without --into, or into a `linear` source configured with `plans: issue`."
+    )]
+    IntoUnsupported {
+        /// The configured name of the destination.
+        name: String,
+        /// The plugin behind it.
+        kind: String,
+    },
+    /// The destination answered no item under the id `--into` named.
+    #[error(
+        "--into {target}: {} holds no such item its credential can read — it may not exist, or \
+         the credential may not see it; nothing was written\n\
+         next: name an item the source's credential can see.", target.source
+    )]
+    IntoMissing {
+        /// The item named.
+        target: GlobalId,
+    },
+    /// The item `--into` named is already the counterpart of another item.
+    #[error(
+        "--into {target} already holds the copy of {origin}, so it cannot also hold {item}; \
+         nothing was written\n\
+         next: name another item, or copy {item} without --into to create its own."
+    )]
+    IntoHeld {
+        /// The item named.
+        target: String,
+        /// The project being copied.
+        item: String,
+        /// What the named item is already the copy of.
+        origin: String,
     },
 
     /// A `--comments` copy into a source whose plugin has no comments, refused before

@@ -335,7 +335,17 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 82);
+    assert_eq!(bundle["version"], 83);
+    // Version 83: an asset's content type admits a file that is not an image, a `linear`
+    // source's `plans`, and a copy's `via` admits `into`.
+    let html_admitted = bundle["roots"]["Asset"]["$defs"]["AssetContentType"]["oneOf"]
+        .as_array()
+        .expect("content types")
+        .iter()
+        .any(|word| word["const"] == "text/html");
+    assert!(html_admitted, "{:#}", bundle["roots"]["Asset"]);
+    let linear = &bundle["plugin_config"]["linear"];
+    assert!(linear["properties"]["plans"].is_object(), "{linear:#}");
     // Version 80: an attestation's `digest_version`, the digest its `content_digest` is.
     let attestation = &bundle["roots"]["Attestation"];
     assert!(
@@ -1769,7 +1779,7 @@ fn the_readme_names_every_word_of_the_copy_reports_via_and_link() {
                 .to_owned()
         })
         .collect();
-    assert_eq!(via.len(), 7, "{via:?}");
+    assert_eq!(via.len(), 8, "{via:?}");
     assert_eq!(link.len(), 4, "{link:?}");
 
     let readme = std::fs::read_to_string(
@@ -1777,7 +1787,7 @@ fn the_readme_names_every_word_of_the_copy_reports_via_and_link() {
     )
     .expect("README.md is readable");
     let start = readme
-        .find("`via` is one field with seven words")
+        .find("`via` is one field with eight words")
         .expect("the README's paragraph on `via` and `link`");
     let paragraph = &readme[start..start + readme[start..].find("\n<!--").unwrap()];
     let named: std::collections::BTreeSet<&str> = paragraph.split('`').skip(1).step_by(2).collect();
@@ -1794,6 +1804,7 @@ fn the_readme_names_every_word_of_the_copy_reports_via_and_link() {
         "via",
         "link",
         "--match-by",
+        "--into",
         "--no-link",
         "CopyVia",
         "NoCounterpart",

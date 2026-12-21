@@ -381,9 +381,11 @@ impl CachedSource {
         );
         named.is_empty()
             || entry.assets.as_ref().is_some_and(|assets| {
-                named
-                    .iter()
-                    .all(|name| kept_bytes(&self.cache, Some(assets.clone()), name).is_some())
+                named.iter().all(|name| {
+                    kept_bytes(&self.cache, Some(assets.clone()), name).is_some()
+                        // A link to a file the record holds no asset of names nothing to keep.
+                        || (!name.is_image() && !assets.iter().any(|asset| asset.name == *name))
+                })
             })
     }
 
@@ -1002,6 +1004,13 @@ impl TaskSource for CachedSource {
 
     fn creates_projects(&self) -> bool {
         self.inner.creates_projects()
+    }
+
+    fn stores_file_assets(&self) -> bool {
+        self.inner.stores_file_assets()
+    }
+    fn adopts_into(&self) -> bool {
+        self.inner.adopts_into()
     }
 
     fn order_versions(&self, a: &str, b: &str) -> Option<Ordering> {

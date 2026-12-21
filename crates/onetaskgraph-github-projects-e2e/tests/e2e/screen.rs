@@ -204,6 +204,7 @@ fn copy_request(tasks: &[&str]) -> CopyRequest {
         destination: name("site"),
         match_by: None,
         target_task: None,
+        into: None,
         recreate: false,
         create: false,
         dry_run: false,

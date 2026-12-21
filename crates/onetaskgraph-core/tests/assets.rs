@@ -73,6 +73,7 @@ fn copy_of(items: &[GlobalId], scope: CopyScope) -> CopyRequest {
         scope,
         destination: SourceName::new("into").expect("a name"),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,

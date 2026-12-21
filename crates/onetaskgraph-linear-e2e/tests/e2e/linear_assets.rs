@@ -932,6 +932,80 @@ fn an_svg_asset_is_uploaded_as_svg_xml_and_the_record_references_its_url() {
 }
 
 #[test]
+fn an_html_file_is_uploaded_as_html_its_link_rewritten_and_an_unchanged_upload_reused() {
+    let journey = Journey::new();
+    let inputs = journey.sandbox.subdirectory("html-inputs");
+    let html = b"<!doctype html><title>Report</title><p>Every figure.</p>\n".to_vec();
+    let html_path = inputs.join("report.html");
+    std::fs::write(&html_path, &html).unwrap();
+    let body_path = inputs.join("body.md");
+    std::fs::write(&body_path, "Read [the full report](./report.html).\n").unwrap();
+    for kind in ["task", "document"] {
+        let output = journey
+            .sandbox
+            .command()
+            .args([
+                kind,
+                "create",
+                "notes",
+                "--project",
+                "launch",
+                "--title",
+                &format!("Reported {kind}"),
+                "--body-file",
+                body_path.to_str().unwrap(),
+                "--asset",
+                html_path.to_str().unwrap(),
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}", stderr(&output));
+        let id = stdout(&output).trim().to_owned();
+        let prior = journey.workspace.counts();
+        let report = journey.copy(kind, &id, true);
+        let dest = report["items"][0]["destination"]
+            .as_str()
+            .unwrap()
+            .split_once(':')
+            .unwrap()
+            .1;
+        let raw = journey
+            .workspace
+            .held
+            .long_form(if kind == "task" { "tasks" } else { "documents" }, dest)
+            .unwrap();
+        let state = journey.workspace.state.lock().unwrap();
+        let (number, upload) = state
+            .uploads
+            .iter()
+            .skip(prior.0)
+            .find(|(_, upload)| upload.name == "report.html")
+            .unwrap_or_else(|| panic!("{kind}: the file's fileUpload was requested"));
+        assert_eq!(upload.content_type, "text/html", "{kind}");
+        assert_eq!(
+            upload.bytes, html,
+            "{kind}: the file's bytes are put unchanged"
+        );
+        // The record links the URL the upload returned, in place of `./report.html`, as a
+        // link rather than an image.
+        assert!(
+            raw.contains(&format!(
+                "Read [the full report]({}/0/asset/{number}).",
+                journey.workspace.endpoint
+            )),
+            "{kind}: {raw}"
+        );
+        assert!(!raw.contains("](./"), "{kind}: {raw}");
+        assert!(raw.contains(&asset_sha256(&html)), "{kind}: {raw}");
+        drop(state);
+        // A repeat copy of unchanged bytes uploads nothing: the recorded digest is reused.
+        let before = journey.workspace.counts();
+        journey.copy(kind, &id, true);
+        assert_eq!(journey.workspace.counts(), before, "{kind}");
+    }
+}
+
+#[test]
 fn asset_stage_failures_and_bounded_virtual_rate_limit_recovery() {
     for kind in ["task", "document"] {
         for stage in ["mutation", "PUT"] {
@@ -2824,9 +2898,9 @@ fn a_task_created_with_an_asset_retires_the_far_ends_reverse_edges_in_a_caching_
         .unwrap()
         .flatten()
         .map(|entry| entry.path())
-        .find(|path| path.join("reverse-edges-v6").is_dir())
+        .find(|path| path.join("reverse-edges-v7").is_dir())
         .unwrap_or_else(|| cache.clone())
-        .join("reverse-edges-v6");
+        .join("reverse-edges-v7");
     let kept = directory.join(format!("{}.json", asset_sha256(native.as_bytes())));
     assert!(kept.exists(), "{}", kept.display());
 
@@ -4304,6 +4378,7 @@ fn a_request_gate_is_asked_before_each_asset_upload_and_its_refusal_uploads_noth
             scope: onetaskgraph_core::CopyScope::Tasks,
             destination: onetaskgraph_plugin_api::SourceName::new("dest").unwrap(),
             target_task: None,
+            into: None,
             match_by: None,
             recreate: false,
             create: false,
@@ -4424,6 +4499,7 @@ fn an_upload_refused_429_is_ended_only_once_its_answer_is_read_and_before_its_re
         scope: onetaskgraph_core::CopyScope::Tasks,
         destination: onetaskgraph_plugin_api::SourceName::new("dest").unwrap(),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,

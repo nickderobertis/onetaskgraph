@@ -648,6 +648,7 @@ fn copy(items: &[&str], scope: CopyScope, into: &str) -> CopyRequest {
         scope,
         destination: SourceName::new(into).expect("a name"),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,
