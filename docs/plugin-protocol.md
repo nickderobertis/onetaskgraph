@@ -1159,6 +1159,12 @@ whole without the key, as its `write_project` or `write_document`. `TaskSource::
 `version` for a source hosted over this protocol. A plugin written against this document
 implements nothing more.
 
+Nor is whether a project copy may adopt an item the source already holds (`project copy
+--into`): for a hosted source the engine answers `TaskSource::adopts_into` by the trait's default,
+`false`, and refuses `--into` naming the source before anything is read, so a hosted plugin is
+never sent a project write carrying `onetaskgraph.adopted`. A plugin written against this
+document implements nothing more.
+
 `TaskSource::records_created_together` is not a message either: the engine answers it for a
 hosted source by the trait's default, false, and never asks it `write_tasks`, so no task it
 creates carries anything a single create would not.
@@ -1251,9 +1257,10 @@ the record and the asset, a reference the source record does not hold, and — n
 the record and the asset — a destination that declared `assets` `"unsupported"`. A plugin must
 still refuse, with `{"kind": "refused"}` naming the asset, an entry whose `bytes` are absent
 with nothing recorded to reuse, and one whose `bytes` do not hash to its `sha256`. A plugin hosted
-over this protocol is sent images alone: the engine refuses a write carrying a file to it, naming
-the source, the record and the file, before anything is written, because a plugin written when
-every asset was an image never handled one.
+over this protocol is sent images alone: the engine answers `TaskSource::stores_file_assets` for
+it by the trait's default, `false`, and so refuses a write carrying a file to it, naming the
+source, the record and the file, before anything is written, because a plugin written when every
+asset was an image never handled one.
 
 A create from a template, and a regenerate, carrying assets are template operations, and are
 not carried (§4).

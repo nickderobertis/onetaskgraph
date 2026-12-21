@@ -246,6 +246,14 @@ NOT_METHODS = {
         "not a message: §4.9 says the engine answers it for a hosted source as the trait's "
         "default does, finding nothing, so a retried copy creates as it always did"
     ),
+    "adopts_into": (
+        "not a message: §4.9 says the engine answers it for a hosted source as the trait's "
+        "default does, `false`, so `--into` is refused before anything is read"
+    ),
+    "stores_file_assets": (
+        "not a message: §4.9a says the engine answers it for a hosted source as the trait's "
+        "default does, `false`, so a write carrying a file is refused before it is sent"
+    ),
     "create_key_lags": (
         "not a message: §4.9 says the engine answers it for a hosted source as the trait's "
         "default does, `false`, so a retry waits for nothing"

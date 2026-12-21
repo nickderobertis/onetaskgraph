@@ -2667,9 +2667,9 @@ sources:
 Under `plans: issue`:
 
 - **A project is an issue, and its tasks are that issue's sub-issues.** A document is a sub-issue
-  titled `DESIGN: <title>`, told by that title exactly as a GitHub Projects source tells one: like
-  a board's, it records no `onetaskgraph.item_kind`, because that key names what a dependency can
-  point at and nothing may point at a document. A plan issue records `onetaskgraph.item_kind`
+  titled `DESIGN: ` followed by its title, told by that title exactly as a GitHub Projects source
+  tells one: like a board's, it records no `onetaskgraph.item_kind`, because that key names what a
+  dependency can point at and nothing may point at a document. A plan issue records `onetaskgraph.item_kind`
   `project`; a task records nothing.
 - **Any issue named by id reads as a project**; `project list` answers only the issues this store
   marked as plans. `task list --project` and `document list --project` read that issue's

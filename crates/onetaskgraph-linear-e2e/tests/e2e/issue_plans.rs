@@ -12,6 +12,7 @@
 use std::path::PathBuf;
 use std::process::Output;
 
+use onetaskgraph_plugin_api::Document;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -286,7 +287,10 @@ fn a_plan_copied_in_lands_as_an_issue_with_its_tasks_and_document_as_sub_issues_
             "{task}"
         );
     }
-    assert_eq!(plan.row(native(&design_at))["title"], "DESIGN: Design");
+    assert_eq!(
+        plan.row(native(&design_at))["title"],
+        format!("{}Design", Document::DESIGN_TITLE_PREFIX)
+    );
 
     // Read back through the binary, each command its own process.
     let shown = answered(&plan.sandbox, &["project", "show", &project]);

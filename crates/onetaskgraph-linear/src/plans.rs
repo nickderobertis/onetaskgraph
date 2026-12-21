@@ -39,7 +39,7 @@ use serde_json::{Value, json};
 use super::{ISSUE, ISSUES, LinearSource, MAX_PAGE_SIZE, connection, map_task, slot_phrase};
 
 /// What a document's issue title begins with, as `github-projects` spells it.
-pub const DESIGN_TITLE_PREFIX: &str = "DESIGN: ";
+pub const DESIGN_TITLE_PREFIX: &str = Document::DESIGN_TITLE_PREFIX;
 
 /// The reserved key an adopted issue carries in its slot, `true`: the issue keeps its own title
 /// and text, and holds the plan's content in one collapsed block after them.

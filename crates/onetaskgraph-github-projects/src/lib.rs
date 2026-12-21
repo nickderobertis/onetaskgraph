@@ -1247,13 +1247,14 @@ fn images_only(assets: &onetaskgraph_plugin_api::AssetWrite) -> Result<(), Sourc
 /// is the title, and this is the whole of it: an issue whose title begins with these bytes
 /// is a document and every other issue is the task or project the sub-issue rule makes it.
 ///
-/// It is spelled **once**, here, and read rather than restated everywhere else — including
-/// by the shared journeys, which take it from this constant so a board fixture cannot
-/// drift from what this source reads. `docs/metadata.md` records the two consequences that
+/// It is spelled **once**, as [`Document::DESIGN_TITLE_PREFIX`](onetaskgraph_plugin_api::Document::DESIGN_TITLE_PREFIX),
+/// which a Linear source holding its plans as issues reads too, and read rather than
+/// restated everywhere else — including by the shared journeys, which take it from this
+/// constant so a board fixture cannot drift from what this source reads. `docs/metadata.md` records the two consequences that
 /// are not obvious from the bytes: the reported title has this prefix taken off, exactly
 /// as the body's metadata slot is taken off `content`, and this prefix is read *before*
 /// the sub-issue rule, so a design issue with no sub-issues is never an empty project.
-pub const DESIGN_TITLE_PREFIX: &str = "DESIGN: ";
+pub const DESIGN_TITLE_PREFIX: &str = onetaskgraph_plugin_api::Document::DESIGN_TITLE_PREFIX;
 
 /// The most characters GitHub stores in one issue's body: a longer one is refused as
 /// `body is too long (maximum is 65536 characters)`.
