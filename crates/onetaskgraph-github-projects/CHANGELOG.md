@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.21.0...onetaskgraph-github-projects-v0.21.1) - 2026-12-21
+
+### Fixed
+
+- *(github-projects)* make the live lane's board copy fill again so the release publishes ([#4253](https://github.com/nickderobertis/onetaskgraph/pull/4253))
+
 ## [0.21.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.20.4...onetaskgraph-github-projects-v0.21.0) - 2026-12-21
 
 ### Added
