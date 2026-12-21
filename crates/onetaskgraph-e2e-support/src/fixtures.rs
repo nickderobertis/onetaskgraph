@@ -11550,7 +11550,7 @@ pub(crate) fn linear_task(v: &Value, data: &Value) -> Value {
         .unwrap_or_else(|| json!(linear_identifier(v["id"].as_str().expect("an issue id"))));
     json!({"id":v["id"],"priority":linear_priority(&v["priority"]),"identifier":identifier,"title":v["title"],"description":linear_description(v,"task_dependencies",data),"state":linear_state(v),"labels":{"nodes":v["labels"].as_array().unwrap().iter().map(linear_label).collect::<Vec<_>>()},"project":v.get("project").map(|id|json!({"id":id})),"descriptionState":linear_editor_state(v),"url":linear_web_address(v,"issue"),"createdAt":null,"updatedAt":linear_updated(v),"archivedAt":v.get("_trashed").cloned().unwrap_or(Value::Null)})
 }
-fn linear_project(v: &Value, data: &Value) -> Value {
+pub(crate) fn linear_project(v: &Value, data: &Value) -> Value {
     json!({"id":v["id"],"name":v["title"],"content":linear_description(v,"project_dependencies",data),"contentState":linear_editor_state(v),"status":linear_project_status(&v["status"]),"labels":{"nodes":v["labels"].as_array().unwrap().iter().map(linear_label).collect::<Vec<_>>()},"url":linear_web_address(v,"project"),"createdAt":null,"updatedAt":linear_updated(v),"archivedAt":null})
 }
 
@@ -11572,7 +11572,7 @@ const LINEAR_EPOCH: &str = "2026-08-24T00:00:00Z";
 /// One Linear document. It has no `labels` field and no `state`, because Linear's own
 /// published `Document` has neither — which is what the `linear` row of the table above
 /// declares and what the shared document journeys drive.
-fn linear_document(v: &Value) -> Value {
+pub(crate) fn linear_document(v: &Value) -> Value {
     json!({"id":v["id"],"title":v["title"],"content":linear_long_form(v,Vec::new()),"contentState":linear_editor_state(v),"project":v.get("project").filter(|project|project.is_string()).map(|id|json!({"id":id})),"url":linear_web_address(v,"document"),"createdAt":null,"updatedAt":linear_updated(v),"archivedAt":null})
 }
 

@@ -398,6 +398,14 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
         // What a source with `assignees: true` resolves a person's display name with, and that
         // document aliased once a 250 names — up to the 33 connections one request carries.
         (graphql::USERS, None),
+        // What a source with `write_teams` or `write_items` reads a write's target with.
+        (graphql::SCOPE_ISSUE, None),
+        (graphql::SCOPE_PROJECT, None),
+        (graphql::SCOPE_DOCUMENT, None),
+        (graphql::SCOPE_COMMENT, None),
+        (graphql::SCOPE_ISSUE_RELATION, None),
+        (graphql::SCOPE_PROJECT_RELATION, None),
+        (graphql::SCOPE_TEAM, None),
         (
             Box::leak(graphql::aliased(graphql::USERS, 2).into_boxed_str()),
             None,

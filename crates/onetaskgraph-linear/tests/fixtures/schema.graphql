@@ -164,6 +164,13 @@ type Query {
   teams(first: Int, filter: TeamFilter): TeamConnection!
   projectStatuses(first: Int, after: String): ProjectStatusConnection!
   users(first: Int, filter: UserFilter): UserConnection!
+  # One team, one issue relation and one project relation by id: what `write_teams` and
+  # `write_items` read a write's target with. Introspected from real Linear on 2026-12-21, which
+  # declared `team(id: String!): Team!`, `issueRelation(id: String!): IssueRelation!` and
+  # `projectRelation(id: String!): ProjectRelation!`.
+  team(id: String!): Team!
+  issueRelation(id: String!): IssueRelation!
+  projectRelation(id: String!): ProjectRelation!
 }
 type Mutation {
   fileUpload(contentType: String!, filename: String!, size: Int!): UploadPayload!

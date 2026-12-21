@@ -7232,6 +7232,32 @@ metadata_fields?: LinearMetadataField[]
  * and the plan's content is one collapsed block after that text.
  */
 plans?: ("project" | "issue")
+/**
+ * The keys of the only teams this source writes to. Absent, the default, writes wherever
+ * the credential can.
+ *
+ * Every write is checked against the team its target is in now, read afresh for that write:
+ * creating or changing an issue, project, document, comment, relation or attachment, and
+ * creating a workflow state. A target in a team not named — an issue a person has since moved
+ * to another team included — and a project shared with any team not named are refused before
+ * anything is sent, naming the target, its team and this setting. A relation is checked at
+ * both ends. A project status belongs to the whole workspace, so creating one is refused
+ * while this is set. Reads are unaffected. An empty list is refused when the configuration
+ * is read.
+ */
+write_teams?: (LinearTeam[] | null)
+/**
+ * Which items this source writes: `any`, the default — every item the credential can — or
+ * `own` — only items this source created, and issues adopted with `project copy --into`.
+ *
+ * Under `own` every item this source creates carries a reserved key in its metadata slot,
+ * which no read shows and no caller can set, and an item without it — its fields, status,
+ * comments, attachments, parent, or a relation at either end — is refused before anything is
+ * sent, naming the item and this setting. Creating a new issue in an existing project, or
+ * under an existing plan issue, is allowed. An item written only while this was `any`
+ * carries no key.
+ */
+write_items?: ("any" | "own")
 }
 /**
  * Which workflow state of the configured team a task's status category is, and which of

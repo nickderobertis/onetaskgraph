@@ -91,6 +91,11 @@ class LinearPlans(StrEnum):
     LinearPlansIssue = "issue"
 
 
+class LinearWriteItems(StrEnum):
+    LinearWriteItemsAny = "any"
+    LinearWriteItemsOwn = "own"
+
+
 class StatusNames1(BaseModel):
     model_config = ConfigDict(
         extra="forbid",
@@ -191,3 +196,15 @@ class LinearConfig(BaseModel):
             description="How this source holds a plan: `project`, the default — a plan is a Linear project, its\ntasks the project's issues and a document a Linear document — or `issue` — a plan is a\nLinear issue, its tasks that issue's sub-issues, and a document a sub-issue titled\n`DESIGN: <title>`.\n\nUnder `issue`, a new plan issue is created in `team` and, where set, `project`; a\nsub-issue is always created in its plan issue's own team and Linear project, whatever\nthis configuration says; and every status is a workflow state of the issue's own team,\nthrough the names `status_mapping` gives a task — so a reader or a writer of an existing\nplan needs no team or project setting. Any issue named by id reads as a plan; a listing\nof projects answers only the issues this store marked as plans. `project copy --into`\nadopts an existing issue as a plan's counterpart: it keeps its title and its own text,\nand the plan's content is one collapsed block after that text."
         ),
     ] = LinearPlans.LinearPlansProject
+    write_teams: Annotated[
+        list[LinearTeam] | None,
+        Field(
+            description="The keys of the only teams this source writes to. Absent, the default, writes wherever\nthe credential can.\n\nEvery write is checked against the team its target is in now, read afresh for that write:\ncreating or changing an issue, project, document, comment, relation or attachment, and\ncreating a workflow state. A target in a team not named — an issue a person has since moved\nto another team included — and a project shared with any team not named are refused before\nanything is sent, naming the target, its team and this setting. A relation is checked at\nboth ends. A project status belongs to the whole workspace, so creating one is refused\nwhile this is set. Reads are unaffected. An empty list is refused when the configuration\nis read."
+        ),
+    ] = None
+    write_items: Annotated[
+        LinearWriteItems,
+        Field(
+            description="Which items this source writes: `any`, the default — every item the credential can — or\n`own` — only items this source created, and issues adopted with `project copy --into`.\n\nUnder `own` every item this source creates carries a reserved key in its metadata slot,\nwhich no read shows and no caller can set, and an item without it — its fields, status,\ncomments, attachments, parent, or a relation at either end — is refused before anything is\nsent, naming the item and this setting. Creating a new issue in an existing project, or\nunder an existing plan issue, is allowed. An item written only while this was `any`\ncarries no key."
+        ),
+    ] = LinearWriteItems.LinearWriteItemsAny

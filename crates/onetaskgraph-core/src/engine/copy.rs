@@ -12911,12 +12911,26 @@ fn outgoing(
             created_with(&mut metadata, item, held);
             item.writes.apply(&mut metadata);
             item.rewrite.metadata_values(&mut metadata);
+            // An adopted item keeps its own title and labels through every copy, as the source
+            // that holds it writes it: what the copy compares and records is what it then holds.
+            let adopted = match held.map(|held| &held.item) {
+                Some(Item::Project(held))
+                    if metadata.get(MetadataKey::ADOPTED_KEY) == Some(&Value::Bool(true)) =>
+                {
+                    Some((held.title.clone(), held.labels.clone()))
+                }
+                _ => None,
+            };
+            let (title, labels) =
+                adopted.unwrap_or_else(|| (project.title.clone(), project.labels.clone()));
             Item::Project(Box::new(Project {
                 id,
                 url: None,
                 location: None,
                 created_at: None,
                 updated_at: None,
+                title,
+                labels,
                 metadata,
                 status: match (item.status_policy, held.map(|held| &held.item)) {
                     (StatusPolicy::PreserveDestination, Some(Item::Project(held))) => {
@@ -13254,8 +13268,10 @@ const SETTLED_BY_THE_COPY: [&str; 7] = [
 
 /// The reserved keys a copy keeps as the destination item holds them, never as its source does —
 /// together with [`record::KEYS`].
-const DESTINATIONS_OWN: [&str; 11] = [
+const DESTINATIONS_OWN: [&str; 12] = [
     crate::attestation::GRAPH_IDENTITY_KEY,
+    // Whether the item was adopted with `--into` is the destination's to say; see `outgoing`.
+    MetadataKey::ADOPTED_KEY,
     MetadataKey::CREATE_KEY,
     MetadataKey::COPIES_KEY,
     MetadataKey::COPY_LOCATIONS_KEY,

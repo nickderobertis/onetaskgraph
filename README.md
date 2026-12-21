@@ -2692,6 +2692,40 @@ under it stay as they are and are never reported `orphaned`. The source keeps
 the issue by its link, with no `--into` — keeps the person's title and text too. An issue already
 holding another plan is refused before anything is written; see `--into` above.
 
+### Holding a Linear source's writes to its own teams and items
+
+Two optional settings of a `linear` source narrow what it writes; reads are unaffected, and with
+neither set every request is what it was.
+
+```yaml
+sources:
+  team-plans:
+    plugin: linear
+    config:
+      team: ENG
+      write_teams: [ENG, OPS]   # optional: the only teams this source writes to
+      write_items: own          # optional: any (the default) | own
+```
+
+- **`write_teams`** names the keys of the only teams a write may reach. Every write is checked,
+  before anything is sent, against the team its target is in **now**, read afresh for that write:
+  creating or changing an issue, a Linear project, a document, a comment, a relation or an
+  attachment, and creating a workflow state. An issue in another team — one a person has moved
+  there since this source wrote it included — a project shared with any team the list does not
+  name, a document of such a project, and a relation with either end outside are each refused,
+  naming the target, its team and `config.write_teams`, and saying nothing was sent. A project
+  status belongs to the whole workspace, so `sources fields --apply` creating one is refused while
+  the setting is given. An empty list is refused when the configuration is read.
+- **`write_items: own`** writes only to the items this source created and to issues adopted with
+  `project copy --into`. Under it every item this source creates carries the reserved
+  `onetaskgraph.owned` in its metadata slot — no read shows it, and `metadata set` refuses it —
+  and a write to any other item is refused before anything is sent, naming the item and
+  `config.write_items`: its fields, status, metadata, content, comments, attachments, parent, and
+  a relation at either end. A hand-made sub-issue of an adopted plan is a person's, and is refused
+  too. A new issue created in a person's Linear project, or under a person's plan issue, is a
+  write to the new issue alone, and lands. An item written only while the setting was `any`
+  carries no key, so it is not this source's under `own`.
+
 ### A local cache of a remote source
 
 A source reading a remote — a GitHub Projects board, a Linear team — can keep a **local cache**

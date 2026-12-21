@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
 use crate::common::{Sandbox, stderr, stdout};
-use crate::fixtures::{LinearWorkspace, document, linear_workspace_with};
+use crate::fixtures::{LinearMarkdown, LinearWorkspace, document, linear_workspace_with};
 use crate::linear_vocabulary::{PROJECT_STATUSES, TEAM_STATES};
 
 /// The evidence the design document carries: an HTML page, not an image.
@@ -250,6 +250,10 @@ pub(crate) fn native(qualified: &str) -> &str {
 #[test]
 fn a_plan_copied_in_lands_as_an_issue_with_its_tasks_and_document_as_sub_issues_and_reads_back() {
     let plan = Plan::new(empty());
+    // Every link destination stored in angle brackets, as the scratch team stores the document's
+    // link to its report: what Linear stored, not what was sent, is what a repeat compares with.
+    plan.workspace
+        .rewrite_markdown_on_write(LinearMarkdown::Angled);
     let first = plan.task("Draft the schema", "Write the schema down.\n", &[]);
     let second = plan.task(
         "Build the importer",

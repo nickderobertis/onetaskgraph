@@ -30,8 +30,9 @@
 //! one collapsed block after that text, which is all a read of the project's content answers.
 
 use onetaskgraph_plugin_api::{
-    Document, DocumentQuery, ItemKind, ItemWrite, LabelFilter, MetadataKey, NativeId, Page,
-    PageRequest, Project, ProjectFilter, ProjectQuery, SourceError, Task, TaskQuery,
+    Document, DocumentQuery, ItemKind, ItemWrite, LabelFilter, MetadataKey, MetadataRecord,
+    NativeId, Page, PageRequest, Project, ProjectFilter, ProjectQuery, SourceError, Task,
+    TaskQuery,
 };
 use serde_json::{Value, json};
 
@@ -114,12 +115,17 @@ pub(crate) enum IssueKind {
 /// The kind `task` — an issue as a task read reads it — is: a title beginning the design prefix
 /// first, then the project marker, and everything else a task.
 pub(crate) fn kind_of(task: &Task) -> IssueKind {
-    if task.title.starts_with(DESIGN_TITLE_PREFIX) {
+    kind_by(&task.title, &task.metadata)
+}
+
+/// [`kind_of`] an issue titled `title` whose slot holds `metadata`.
+pub(crate) fn kind_by(
+    title: &str,
+    metadata: &std::collections::BTreeMap<String, Value>,
+) -> IssueKind {
+    if title.starts_with(DESIGN_TITLE_PREFIX) {
         IssueKind::Document
-    } else if task
-        .metadata
-        .get(ItemKind::METADATA_KEY)
-        .and_then(Value::as_str)
+    } else if metadata.get(ItemKind::METADATA_KEY).and_then(Value::as_str)
         == Some(ItemKind::Project.marker())
     {
         IssueKind::Project
@@ -137,12 +143,14 @@ pub(crate) fn as_task(mut task: Task) -> Task {
 }
 
 /// The issue `task` read as a plan project: its title, its status and its labels, and as its
-/// content the whole of its own text — or, for an adopted issue, the collapsed block alone.
+/// content the whole of its own text — or, for an adopted issue, the collapsed block alone,
+/// with [`ADOPTED_KEY`] kept in its metadata.
 pub(crate) fn as_project(task: Task) -> Project {
     let adopted = task.metadata.get(ADOPTED_KEY) == Some(&Value::Bool(true));
     let mut metadata = task.metadata;
     metadata.remove(ItemKind::METADATA_KEY);
-    metadata.remove(ADOPTED_KEY);
+    // The adoption key stays: it is the destination's own record that the issue was adopted,
+    // which a copy reads to keep the issue's title and labels as they are.
     let content = if adopted {
         task.content
             .as_deref()
@@ -319,6 +327,8 @@ impl LinearSource {
         write: &ItemWrite<Task>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
+        self.hold_issue_upload(write.target.as_ref(), write.item.project.as_ref())
+            .await?;
         let mut write = write.clone();
         let uploads = self.upload_assets(assets).await?;
         let content = onetaskgraph_plugin_api::serve_asset_references(
@@ -332,6 +342,16 @@ impl LinearSource {
             id,
             content: write.item.content,
         })
+    }
+
+    /// The record a write of `record` is held under: under `plans: issue` every one is an issue,
+    /// written and answered as a task.
+    pub(crate) fn written_as(&self, record: MetadataRecord) -> MetadataRecord {
+        if self.issue_plans() {
+            MetadataRecord::Task
+        } else {
+            record
+        }
     }
 
     /// Whether this source holds a plan as an issue.
@@ -764,15 +784,19 @@ impl LinearSource {
             // A person's issue keeps its own labels.
             task.labels = held.labels.clone();
         }
-        at(
-            placement,
-            self.write_task_plain(&ItemWrite {
-                target: Some(target.clone()),
-                item: task,
-                depends_on: write.depends_on.clone(),
-            }),
-        )
-        .await
+        let rewrite = ItemWrite {
+            target: Some(target.clone()),
+            item: task,
+            depends_on: write.depends_on.clone(),
+        };
+        let written = at(placement, self.write_task_plain(&rewrite));
+        // The adopting write is the one write `write_items: own` lets reach a person's issue:
+        // after it the issue carries the adoption key, which every later write reads.
+        if asked {
+            super::write_scope::adopting(target.0.clone(), written).await
+        } else {
+            written.await
+        }
     }
 
     /// The write a task of a plan is: a sub-issue of its plan issue, in that issue's team.
@@ -800,13 +824,19 @@ impl LinearSource {
         ))
     }
 
-    /// Refuse a write naming the reserved adoption key by hand.
+    /// Refuse a write naming by hand a reserved key this source keeps itself: the adoption key
+    /// `project copy --into` writes, and the ownership key `write_items: own` writes.
     pub(crate) fn adoption_key_refused(&self, key: &MetadataKey) -> Option<SourceError> {
-        (key.as_str() == ADOPTED_KEY).then(|| SourceError::Refused {
+        let kept_by = match key.as_str() {
+            ADOPTED_KEY => "`project copy --into`",
+            super::write_scope::OWNED_KEY => "a source configured with `write_items: own`",
+            _ => return None,
+        };
+        Some(SourceError::Refused {
             message: format!(
-                "the metadata key {ADOPTED_KEY} is this product's own, kept by `project copy \
-                 --into`; nothing was written; next: choose a key outside the onetaskgraph. \
-                 namespace"
+                "the metadata key {key} is this product's own, kept by {kept_by}; nothing was \
+                 written; next: choose a key outside the onetaskgraph. namespace",
+                key = key.as_str()
             ),
         })
     }

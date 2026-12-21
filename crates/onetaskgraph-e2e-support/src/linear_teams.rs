@@ -158,7 +158,124 @@ pub(super) fn answer(
             json!({"project": {"id": row["id"], "teams": {"nodes": teams}}}),
         ));
     }
-    None
+    scope(operation, vars, data)
+}
+
+/// The team node `{id, key}` of the team keyed `key`.
+fn team_node(data: &Value, key: &str) -> Value {
+    teams(data)
+        .into_iter()
+        .find(|team| {
+            team["key"]
+                .as_str()
+                .is_some_and(|held| held.eq_ignore_ascii_case(key))
+        })
+        .map_or_else(
+            || json!({"id": format!("TEAM-{key}"), "key": key}),
+            |team| json!({"id": team["id"], "key": team["key"]}),
+        )
+}
+
+/// The row of `collection` whose id is `id`.
+fn row_of<'a>(data: &'a Value, collection: &str, id: &str) -> Option<&'a Value> {
+    data[collection]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+}
+
+/// The answer to one of the reads `write_teams` and `write_items` hold a write's target to,
+/// `None` for any other document: each answers what it names as the credential can see it now,
+/// and one it cannot as Linear answers an id naming nothing.
+fn scope(operation: &str, vars: &Value, data: &Value) -> Option<Result<Value, &'static str>> {
+    let id = vars["id"].as_str().unwrap_or_default();
+    let project_node = |row: &Value| {
+        let teams: Vec<Value> = project_teams(row)
+            .iter()
+            .map(|key| team_node(data, key))
+            .collect();
+        json!({"id": row["id"], "teams": {"nodes": teams}})
+    };
+    Some(match operation {
+        graphql::SCOPE_ISSUE => {
+            match row_of(data, "tasks", id).filter(|row| issue_visible(data, row)) {
+                Some(row) => {
+                    let issue = crate::fixtures::linear_task(row, data);
+                    Ok(json!({"issue": {
+                        "id": issue["id"], "identifier": issue["identifier"],
+                        "team": team_node(data, &issue_team(row)),
+                        "description": issue["description"],
+                    }}))
+                }
+                None => Err(graphql::ISSUE_NOT_FOUND_MESSAGE),
+            }
+        }
+        graphql::SCOPE_PROJECT => {
+            match row_of(data, "projects", id).filter(|row| project_visible(data, row)) {
+                Some(row) => {
+                    let mut node = project_node(row);
+                    node["content"] = crate::fixtures::linear_project(row, data)["content"].clone();
+                    Ok(json!({"project": node}))
+                }
+                None => Err(graphql::PROJECT_NOT_FOUND_MESSAGE),
+            }
+        }
+        graphql::SCOPE_DOCUMENT => match row_of(data, "documents", id) {
+            Some(row) => {
+                let project = row["project"]
+                    .as_str()
+                    .and_then(|project| row_of(data, "projects", project))
+                    .map_or(Value::Null, project_node);
+                let team = row["team"]
+                    .as_str()
+                    .map_or(Value::Null, |key| team_node(data, key));
+                Ok(json!({"document": {
+                    "id": row["id"], "team": team, "project": project,
+                    "content": crate::fixtures::linear_document(row)["content"],
+                }}))
+            }
+            None => Err(graphql::DOCUMENT_NOT_FOUND_MESSAGE),
+        },
+        graphql::SCOPE_COMMENT => match row_of(data, "_linear_comments", id) {
+            Some(row) => Ok(json!({"comment": {
+                "id": row["id"],
+                "issue": row["issue"].as_str().map_or(Value::Null, |issue| json!({"id": issue})),
+                "projectId": row["project"],
+            }})),
+            None => Err(graphql::COMMENT_NOT_FOUND_MESSAGE),
+        },
+        graphql::SCOPE_ISSUE_RELATION | graphql::SCOPE_PROJECT_RELATION => {
+            let issues = operation == graphql::SCOPE_ISSUE_RELATION;
+            let (kind, index) = id.rsplit_once(':').unwrap_or_default();
+            let collection = match (issues, kind) {
+                (true, "duplicate") => "duplicates",
+                (true, _) => "task_dependencies",
+                (false, _) => "project_dependencies",
+            };
+            let edge = index
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| data[collection].as_array()?.get(index));
+            match edge {
+                Some(edge) if issues => Ok(json!({"issueRelation": {
+                    "id": id, "issue": {"id": edge["from"]}, "relatedIssue": {"id": edge["to"]},
+                }})),
+                Some(edge) => Ok(json!({"projectRelation": {
+                    "id": id, "project": {"id": edge["from"]},
+                    "relatedProject": {"id": edge["to"]},
+                }})),
+                None => Err("Entity not found: relation"),
+            }
+        }
+        graphql::SCOPE_TEAM => {
+            match teams(data).into_iter().find(|team| {
+                team["id"] == id && team_visible(data, team["key"].as_str().unwrap_or_default())
+            }) {
+                Some(team) => Ok(json!({"team": {"id": team["id"], "key": team["key"]}})),
+                None => Err("Entity not found: Team"),
+            }
+        }
+        _ => return None,
+    })
 }
 
 // llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] Controls of the loopback Linear's private state, which only its request loop answers from: like `limit_children` they can only be methods of its handle, and the Linear suite's team journeys drive them.
