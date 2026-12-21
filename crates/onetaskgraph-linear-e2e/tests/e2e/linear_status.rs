@@ -941,7 +941,8 @@ fn sources_fields_reports_both_kinds_and_apply_creates_every_missing_name_once()
     let report = answered(&sandbox, &["--json", "sources", "fields", "linear"]);
     assert_eq!(
         report,
-        json!({"source": "linear", "team": "FIX", "names": rows(false, false)})
+        json!({"source": "linear", "team": "FIX",
+               "status_team": {"key": "FIX", "name": "Fixture"}, "names": rows(false, false)})
     );
     let text = stdout(&exits(&sandbox, &["sources", "fields", "linear"], 0));
     assert!(
@@ -961,7 +962,8 @@ fn sources_fields_reports_both_kinds_and_apply_creates_every_missing_name_once()
     );
     assert_eq!(
         applied,
-        json!({"source": "linear", "team": "FIX", "names": rows(true, true)})
+        json!({"source": "linear", "team": "FIX",
+               "status_team": {"key": "FIX", "name": "Fixture"}, "names": rows(true, true)})
     );
     let created_states = workspace.states()[states_before.len()..].to_vec();
     let created_statuses = workspace.project_statuses()[statuses_before.len()..].to_vec();
@@ -1032,7 +1034,8 @@ fn sources_fields_reports_both_kinds_and_apply_creates_every_missing_name_once()
     );
     assert_eq!(
         again,
-        json!({"source": "linear", "team": "FIX", "names": rows(true, false)})
+        json!({"source": "linear", "team": "FIX",
+               "status_team": {"key": "FIX", "name": "Fixture"}, "names": rows(true, false)})
     );
     assert_eq!(mutations_since(&workspace, from), Vec::<String>::new());
 

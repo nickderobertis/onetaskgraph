@@ -7048,6 +7048,10 @@ fn empty_dataset() -> Value {
     empty
 }
 
+/// The API key the loopback Linear rejects with `401`: a journey writes it into the secrets file
+/// to stand for a credential Linear does not accept.
+pub const LINEAR_REJECTED_KEY: &str = "rejected-key";
+
 fn linear_server(sandbox: &Sandbox, recorded: Option<Value>, failing: &[&str]) -> Value {
     linear_server_over(sandbox, dataset(), recorded, failing)
 }
@@ -8319,6 +8323,22 @@ fn linear_serve(
                 request["query"].as_str().unwrap_or_default().to_owned(),
                 request.get("variables").cloned().unwrap_or(Value::Null),
             ));
+            // A credential Linear does not accept — [`LINEAR_REJECTED_KEY`] — is answered `401`,
+            // as Linear answers an API key it rejects, before anything is read.
+            if request_head.lines().any(|line| {
+                line.to_ascii_lowercase()
+                    .strip_prefix("authorization: ")
+                    .is_some_and(|key| key.trim() == LINEAR_REJECTED_KEY)
+            }) {
+                let text =
+                    r#"{"errors":[{"message":"Authentication required, not authenticated"}]}"#;
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+                    text.len()
+                );
+                continue;
+            }
             // An image upload asked for: a signed URL on this workspace's own address to `PUT`
             // the bytes to, and the `uploads.linear.app` address the image is served at, as
             // Linear answers `fileUpload`.
@@ -9318,6 +9338,11 @@ fn linear_response(
     {
         return answer;
     }
+    if let Some(answer) =
+        crate::linear_teams::answer(operation, &Value::Object(request.variables.clone()), data)
+    {
+        return answer;
+    }
     if operation == graphql::ADDRESSED {
         return Ok(linear_addressed(&Value::Object(request.variables), data));
     }
@@ -9491,6 +9516,11 @@ fn linear_response(
         // The team, its states and the workspace's project statuses, as this workspace holds
         // them now — so a name `sources fields --apply` created is in the next answer.
         let team = vars["key"].as_str().unwrap_or_default();
+        if !crate::linear_teams::team_visible(data, team) {
+            return Ok(json!({"organization":{"id":"ORG-1"},"teams":{"nodes":[]},
+                "projectStatuses":{"nodes":data["_linear_project_statuses"],
+                    "pageInfo":{"hasNextPage":false}}}));
+        }
         let configured = data["_linear_teams"].as_array().and_then(|teams| {
             teams.iter().find(|held| {
                 held["key"]
@@ -9780,8 +9810,9 @@ fn linear_response(
                 &vars,
             )}));
         }
-        // An id naming nothing is an errored answer, as Linear gives it, never a null.
-        let Some(item) = item else {
+        // An id naming nothing is an errored answer, as Linear gives it, never a null — and so
+        // is one of a team the credential cannot see.
+        let Some(item) = item.filter(|item| crate::linear_teams::issue_visible(data, item)) else {
             return Err(graphql::ISSUE_NOT_FOUND_MESSAGE);
         };
         return Ok(json!({ "issue": linear_task(item, data) }));

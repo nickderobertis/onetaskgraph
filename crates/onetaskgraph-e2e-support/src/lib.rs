@@ -40,6 +40,7 @@ pub mod linear_editor;
 pub mod linear_markdown;
 pub mod linear_normalizations;
 pub mod linear_relations;
+pub mod linear_teams;
 pub mod linear_vocabulary;
 pub mod loopback;
 pub mod onevcs;

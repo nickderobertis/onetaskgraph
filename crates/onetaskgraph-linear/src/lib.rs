@@ -602,6 +602,8 @@ mod quota;
 mod relations;
 mod shared;
 mod slot;
+mod teams;
+pub use teams::StatusTeam;
 
 /// The plugin kind a `linear` source's `plugin:` field names.
 pub const KIND: &str = "linear";
@@ -814,6 +816,17 @@ pub mod graphql {
     /// issue with while this instance holds no resolution yet, so a fresh source's settlement
     /// costs its read and its mutation and no lookup between them.
     pub const ISSUE_RESOLVED: &str = "query($id:String!,$key:String!){ issue(id:$id){ id identifier title description descriptionState url createdAt updatedAt archivedAt state{name type} priority labels{nodes{id name color}} project{id} } organization{id} teams(first:2,filter:{key:{eqIgnoreCase:$key}}){nodes{id states(first:250){nodes{id name type} pageInfo{hasNextPage}}}} projectStatuses(first:250){nodes{id name type position} pageInfo{hasNextPage}} }";
+    /// The configured team's key and name, and the team its workflow states are taken from: its
+    /// parent's, up to three levels, while each inherits them (`Team.inheritWorkflowStatuses`).
+    /// Sent by `sources fields` alone, so no other verb's requests move; see [`crate::teams`].
+    pub const TEAM_STATUS_OWNER: &str = "query($key:String!){ teams(first:2,filter:{key:{eqIgnoreCase:$key}}){nodes{id key name inheritWorkflowStatuses parent{id key name inheritWorkflowStatuses parent{id key name inheritWorkflowStatuses parent{id key name}}}}} }";
+    /// Every team the credential can see, by key and name: sent only on the path of a refusal of
+    /// a team, project or issue it cannot read, so the refusal names what it can.
+    pub const VISIBLE_TEAMS: &str = "query{ teams(first:250){nodes{key name}} }";
+    /// Whether the credential can read one Linear project, and the teams it is shared with: what
+    /// `sources fields` checks a configured `project` with.
+    pub const PROJECT_VISIBLE: &str =
+        "query($id:String!){ project(id:$id){ id teams{nodes{key}} } }";
     /// Create a workflow state on the configured team, for `sources fields --apply`.
     pub const WORKFLOW_STATE_CREATE: &str = "mutation($input:WorkflowStateCreateInput!){ workflowStateCreate(input:$input){success workflowState{id name type}} }";
     /// Create a workspace project status, for `sources fields --apply`.
@@ -1816,6 +1829,11 @@ pub struct StatusNamesReport {
     pub source: SourceName,
     /// The configured team, as `team` names it.
     team: Team,
+    /// The team that owns the configured team's workflow states: the configured team itself,
+    /// unless it is a sub-team inheriting them (`Team.inheritWorkflowStatuses`), when it is the
+    /// team they are taken from — the only team a missing workflow state can be added to, which
+    /// then appears for every team inheriting it.
+    pub status_team: StatusTeam,
     /// Every name `status_mapping` gives a task, then every name it gives a project, each in
     /// category order. A bare name is reported once for each kind. Empty when it names none.
     pub names: Vec<MappedStatusName>,
@@ -3434,7 +3452,7 @@ impl LinearSource {
         let data = self
             .send(graphql::RESOLUTION, json!({"key": team.0}))
             .await?;
-        let read = std::sync::Arc::new(Vocabulary::read(&data, &self.name, &team.0)?);
+        let read = std::sync::Arc::new(self.read_vocabulary(&data, &team.0).await?);
         *self
             .vocabulary
             .lock()
@@ -3443,6 +3461,19 @@ impl LinearSource {
             shared::vocabularies().insert(key, read.clone());
         }
         Ok((read, true))
+    }
+
+    /// [`Vocabulary::read`] of `data`, refusing a configured team the credential cannot see by
+    /// [`Self::unseen`], which names every team it can.
+    async fn read_vocabulary(&self, data: &Value, team: &str) -> Result<Vocabulary, SourceError> {
+        if data
+            .pointer("/teams/nodes")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            return Err(self.unseen(teams::Unseen::Team, "config.team", team).await);
+        }
+        Vocabulary::read(data, &self.name, team)
     }
 
     fn held_vocabulary(&self) -> Option<std::sync::Arc<Vocabulary>> {
@@ -7021,7 +7052,7 @@ impl LinearSource {
         else {
             return Ok(None);
         };
-        let read = std::sync::Arc::new(Vocabulary::read(&data, &self.name, &team.0)?);
+        let read = std::sync::Arc::new(self.read_vocabulary(&data, &team.0).await?);
         if let Some(key) = self.shared_key() {
             shared::vocabularies().insert(key, read.clone());
         }
@@ -7250,7 +7281,43 @@ impl LinearSource {
                 self.name
             ),
         })?;
+        let owned = self.team_statuses(&team.0).await?;
+        if let Some(project) = self.home.as_ref() {
+            self.project_visible(&project.0).await?;
+        }
         let (mut vocabulary, _) = self.vocabulary(false).await?;
+        if apply && owned.inherited() {
+            // Linear refuses every workflow state created on a sub-team that inherits them, so
+            // none is sent: the refusal names what is missing and the team it can be added to.
+            let mut missing = Vec::new();
+            for (_, name) in self.statuses.names(ItemKind::Task) {
+                if vocabulary
+                    .find(ItemKind::Task, name.as_str(), &self.name)?
+                    .is_none()
+                    && !missing.contains(&name.as_str())
+                {
+                    missing.push(name.as_str());
+                }
+            }
+            if !missing.is_empty() {
+                return Err(SourceError::Refused {
+                    message: format!(
+                        "source {} cannot create the workflow states {missing:?} on team {}: it \
+                         takes its statuses from team {} ({}), and Linear refuses a workflow \
+                         state created on a sub-team that inherits them; nothing was written; \
+                         next: add them to team {} in Linear, where every team inheriting its \
+                         statuses then has them, or run `onetaskgraph sources fields --apply` \
+                         on a source whose team is {}",
+                        self.name,
+                        owned.team.key,
+                        owned.owner.key,
+                        owned.owner.name,
+                        owned.owner.key,
+                        owned.owner.key,
+                    ),
+                });
+            }
+        }
         let mut names = Vec::new();
         let mut refused = None;
         for kind in [ItemKind::Task, ItemKind::Project] {
@@ -7291,6 +7358,7 @@ impl LinearSource {
         Ok(StatusNamesReport {
             source: self.name.clone(),
             team,
+            status_team: owned.owner,
             names,
             refused,
             metadata_fields: self

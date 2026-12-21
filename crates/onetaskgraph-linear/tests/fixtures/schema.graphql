@@ -350,6 +350,13 @@ type Team {
   key: String!
   id: ID!
   states(first: Int): WorkflowStateConnection!
+  # The team's display name, whether it takes its workflow states from its parent, and that
+  # parent: introspected from real Linear on 2026-12-20, which answered
+  # `inheritWorkflowStatuses: true` with `parent: null` for each top-level team of the scratch
+  # workspace.
+  name: String!
+  inheritWorkflowStatuses: Boolean!
+  parent: Team
 }
 type TeamConnection {
   pageInfo: PageInfo!

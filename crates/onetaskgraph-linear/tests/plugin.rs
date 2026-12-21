@@ -751,7 +751,8 @@ fn superset_server() -> (String, mpsc::Receiver<String>) {
         "documents": page(serde_json::json!([])),
         "issueLabels": page(serde_json::json!([{"id":"L","name":"bug","color":null}])),
         "projectLabels": {"nodes":[{"id":"PL","name":"roadmap","color":null}]},
-        "teams": {"nodes":[{"id":"TEAM","states":{"nodes":[
+        "teams": {"nodes":[{"id":"TEAM","key":"ENG","name":"Engineering",
+            "inheritWorkflowStatuses":true,"parent":null,"states":{"nodes":[
             {"id":"STATE","name":"In Progress","type":"started"},
             {"id":"STATE-TODO","name":"Todo","type":"unstarted"}],"pageInfo":{"hasNextPage":false}}}]},
         "projectStatuses": {"nodes":[{"id":"STATUS","name":"Todo","type":"planned","position":1.0}],
@@ -1687,10 +1688,17 @@ async fn writes_create_update_and_route_task_and_project_edges_over_real_http() 
         })
         .await
         .unwrap_err();
-    assert!(
-        format!("{unresolved_team}")
-            .contains("cannot resolve the configured team \"ENG\": found 0 matches")
-    );
+    // A team the credential cannot see is refused naming the setting and the value, and saying
+    // it may not exist or may not be visible to this credential.
+    for part in [
+        "cannot read the team \"ENG\" that config.team names",
+        "may not exist, or may not be visible to this credential",
+    ] {
+        assert!(
+            format!("{unresolved_team}").contains(part),
+            "{unresolved_team}"
+        );
+    }
     drop(unresolved_wire);
     // The resolution asks for two teams rather than Linear's default page of fifty, which
     // scored it over Linear's complexity limit: two, so a key matching more than one team is
