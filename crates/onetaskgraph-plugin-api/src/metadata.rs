@@ -99,6 +99,16 @@ impl MetadataKey {
     /// never by a caller.
     pub const MEMBER_OF_KEY: &'static str = "onetaskgraph.member_of";
 
+    /// The reserved key, `true`, a project's write carries when it adopts an item the
+    /// destination already held — `project copy --into`.
+    ///
+    /// Sent on that one write, and kept by the source on the item it adopted: every later
+    /// write to that item knows it was adopted from what the source stored, so it keeps the
+    /// item's own title and text. A read leaves it out. Store-owned, like every key in the
+    /// namespace: nothing a caller types can name it, and only a source that
+    /// [adopts](crate::TaskSource::adopts_into) is ever sent it.
+    pub const ADOPTED_KEY: &'static str = "onetaskgraph.adopted";
+
     /// The reserved key a hosted source records what it uploaded for a record's image assets
     /// under: an [`AssetUploads`](crate::AssetUploads) — an object keyed by asset name, each
     /// value `{"sha256": <lowercase hex>, "url": <string>}`.

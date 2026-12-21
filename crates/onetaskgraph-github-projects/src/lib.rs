@@ -1228,7 +1228,15 @@ fn images_only(assets: &onetaskgraph_plugin_api::AssetWrite) -> Result<(), Sourc
         .iter()
         .find(|payload| !payload.name.is_image())
     {
-        Some(file) => Err(onetaskgraph_plugin_api::images_only(KIND, &file.name)),
+        Some(file) => Err(SourceError::Refused {
+            message: format!(
+                "the {KIND} plugin stores image assets only, and {} is not an image ({}); \
+                 nothing was written; next: copy it to a source that stores files, such as a \
+                 folder of Markdown or a Linear source, or attach an image instead",
+                file.name,
+                file.name.content_type().as_str()
+            ),
+        }),
         None => Ok(()),
     }
 }

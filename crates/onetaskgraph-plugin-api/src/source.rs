@@ -166,6 +166,17 @@ pub trait TaskSource: Send + Sync {
         false
     }
 
+    /// Whether a project copy may adopt an item this source already holds as the project's
+    /// counterpart — `project copy --into` — sending that project's write with
+    /// [`MetadataKey::ADOPTED_KEY`](crate::MetadataKey::ADOPTED_KEY) set to `true`.
+    ///
+    /// A source answering `true` keeps the adopted item's own title and text, holds the
+    /// project's content beside them, and reads the project back as that content alone.
+    /// Defaulted to `false`, and the engine then refuses `--into` before anything is read.
+    fn adopts_into(&self) -> bool {
+        false
+    }
+
     /// How `a`, a [`Task::version`] this source gave one of its tasks, stands to `b`, another
     /// it gave the same task: `Greater` when `a` is the later, `Less` when it is the earlier,
     /// `Equal` when nothing the token covers changed between them, and `None` when the two

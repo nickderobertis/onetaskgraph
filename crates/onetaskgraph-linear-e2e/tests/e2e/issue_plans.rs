@@ -243,7 +243,7 @@ pub(crate) fn landed(report: &Value) -> std::collections::BTreeMap<String, Strin
     landed
 }
 
-fn native(qualified: &str) -> &str {
+pub(crate) fn native(qualified: &str) -> &str {
     qualified.split_once(':').map_or(qualified, |(_, id)| id)
 }
 
@@ -466,4 +466,78 @@ fn a_sub_issue_lands_in_its_plan_issues_team_and_linear_project_whatever_the_sou
         let shown = answered(&plan.sandbox, &["project", "show", &project]);
         assert_eq!(shown["items"][0]["item"]["title"], "Launch", "{extra}");
     }
+}
+
+#[test]
+fn a_plans_document_is_approved_on_its_own_sub_issue_and_the_approval_undone() {
+    let plan = Plan::new(empty());
+    let design = plan.design();
+    let design_at = landed(&plan.copy(&[]))[&design].clone();
+    let body = plan.row(native(&design_at))["_linear_description"].clone();
+    let approval = |verb: &str| {
+        vec![
+            "--json".to_owned(),
+            "document".to_owned(),
+            "approval".to_owned(),
+            verb.to_owned(),
+            "--kind".to_owned(),
+            "design-approval".to_owned(),
+        ]
+    };
+    let mut snapshot = approval("snapshot");
+    snapshot.extend([design_at.clone(), "--bar".to_owned(), "bar-1".to_owned()]);
+    let snapshot: Vec<&str> = snapshot.iter().map(String::as_str).collect();
+    let key: Value = serde_json::from_str(&succeeded(&plan.sandbox, &snapshot)).expect("a key");
+    let request = plan.input(
+        "approval.json",
+        json!({"board_copy": key["board_copy"], "key": key["key"], "actor": "ada"})
+            .to_string()
+            .as_bytes(),
+    );
+    let mut record = approval("record");
+    record.extend([
+        "--bar".to_owned(),
+        "bar-1".to_owned(),
+        "--input".to_owned(),
+        request.clone(),
+    ]);
+    let record: Vec<&str> = record.iter().map(String::as_str).collect();
+    let recorded: Value = serde_json::from_str(&succeeded(&plan.sandbox, &record)).expect("a key");
+    assert_eq!(recorded["key"], key["key"], "{recorded:#}");
+
+    // One comment, on the document's own sub-issue; the document is not written.
+    let comments = plan.workspace.comments_on(native(&design_at));
+    assert_eq!(comments.len(), 1, "{comments:#?}");
+    assert_eq!(
+        plan.row(native(&design_at))["_linear_description"],
+        body,
+        "the document's body stands"
+    );
+    // A check exits 0 only for a valid attestation, and prints its answer either way.
+    let check = |expected: &str| {
+        let output = run(
+            &plan.sandbox,
+            &[
+                "--json",
+                "document",
+                "attestation",
+                "check",
+                &design_at,
+                "--kind",
+                "design-approval",
+                "--bar",
+                "bar-1",
+            ],
+        );
+        assert_eq!(output.status.success(), expected == "valid", "{expected}");
+        let checked: Value = serde_json::from_slice(&output.stdout).expect("an answer");
+        assert_eq!(checked["state"], expected, "{checked:#}");
+    };
+    check("valid");
+    let mut undo = approval("undo");
+    undo.extend(["--input".to_owned(), request]);
+    let undo: Vec<&str> = undo.iter().map(String::as_str).collect();
+    succeeded(&plan.sandbox, &undo);
+    assert_eq!(plan.workspace.comments_on(native(&design_at)).len(), 0);
+    check("absent");
 }

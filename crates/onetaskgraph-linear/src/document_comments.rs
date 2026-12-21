@@ -299,6 +299,75 @@ impl LinearSource {
         Ok(Some(comment.clone()))
     }
 
+    /// One page of the comments on the sub-issue a document is under `plans: issue`, each marked
+    /// whether this source's key wrote it; `None` when Linear holds no such issue.
+    pub(crate) async fn comments_of_plan_document(
+        &self,
+        document: &NativeId,
+        page: &PageRequest,
+    ) -> Result<Option<Page<DocumentComment>>, SourceError> {
+        if self.commented_issue(document).await?.is_none() {
+            return Ok(None);
+        }
+        let viewer = self.viewer_id().await?;
+        let after = page.cursor.as_ref().map(|cursor| cursor.0.as_str());
+        let data = self
+            .send(
+                graphql::ISSUE_AUTHORED_COMMENTS,
+                json!({"issueId":document.0,"first":page.limit.min(MAX_PAGE_SIZE),"after":after}),
+            )
+            .await?;
+        comment_page_after(&data, after, &viewer).map(Some)
+    }
+
+    /// Add a comment to the sub-issue a document is under `plans: issue`.
+    pub(crate) async fn add_comment_of_plan_document(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<DocumentComment>, SourceError> {
+        if self.commented_issue(document).await?.is_none() {
+            return Ok(None);
+        }
+        let viewer = self.viewer_id().await?;
+        let data = self
+            .send(
+                graphql::DOCUMENT_COMMENT_CREATE,
+                json!({"input":{"issueId":document.0,"body":body.as_str()}}),
+            )
+            .await?;
+        written_document_comment(&data, MutationRoot::CommentCreate, &viewer).map(Some)
+    }
+
+    /// Replace the body of a comment on the sub-issue a document is under `plans: issue`.
+    pub(crate) async fn edit_comment_of_plan_document(
+        &self,
+        document: &NativeId,
+        comment: &NativeId,
+        body: &CommentBody,
+    ) -> Result<Option<DocumentComment>, SourceError> {
+        if !self.comment_is_on(document, comment).await? {
+            return Ok(None);
+        }
+        let viewer = self.viewer_id().await?;
+        let data = self
+            .send(
+                graphql::DOCUMENT_COMMENT_UPDATE,
+                json!({"id":comment.0,"input":{"body":body.as_str()}}),
+            )
+            .await?;
+        let written = written_document_comment(&data, MutationRoot::CommentUpdate, &viewer)?;
+        if written.comment.id != *comment {
+            return Err(SourceError::Malformed {
+                message: format!(
+                    "Linear answered an edit of comment {} with comment {}",
+                    comment.0, written.comment.id.0
+                ),
+            });
+        }
+        Ok(Some(written))
+    }
+
     /// Where `comment` is, when it is one of `document`'s.
     ///
     /// Asked before an edit or a removal, because `commentUpdate` and `commentDelete` address a

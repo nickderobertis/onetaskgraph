@@ -44,7 +44,7 @@ mod write;
 pub use address::{Address, AddressedRecord};
 pub use asset::{
     Asset, AssetContentType, AssetName, AssetPayload, AssetUpload, AssetUploads, AssetWrite,
-    AssetsWritten, asset_references, asset_sha256, assetless, body_digest, images_only, is_sha256,
+    AssetsWritten, asset_references, asset_sha256, assetless, body_digest, is_sha256,
     rewrite_asset_references, serve_asset_references,
 };
 pub use batch::{BatchAnswer, BatchComment, BatchUpdate, decided_on, version_at};

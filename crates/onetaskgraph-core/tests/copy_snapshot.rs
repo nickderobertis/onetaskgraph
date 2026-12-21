@@ -290,6 +290,7 @@ fn copy() -> CopyRequest {
         scope: CopyScope::Tasks,
         destination: name("into"),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,

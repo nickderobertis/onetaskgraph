@@ -3005,6 +3005,16 @@ pub struct ProjectCopyArgs {
     #[arg(long = "members-only", requires = "member")]
     pub members_only: bool,
 
+    /// Adopt this existing destination item, `<source>:<native-id>`, as the project's
+    /// counterpart, for a destination whose source adopts one — a `linear` source with
+    /// `plans: issue`. The item keeps its own title and text, and the project's content is
+    /// held beside them; a later copy finds it by the link this one records, with no --into.
+    /// Refused, before anything is written, for a source that cannot adopt, an item it cannot
+    /// read, and an item already holding the copy of another project.
+    #[arg(long, value_name = "QUALIFIED-ID", conflicts_with = "member")]
+    // llmlint: ignore[invalid_states_unrepresentable] As `TaskCopyArgs::target_task`: parsed through `qualified` in main so a malformed id receives the product's exit-1 failure and next action. Engine::copy validates the destination, the item and its origin before writing.
+    pub into: Option<String>,
+
     /// Keep the destination's copies of each copied task's comments in step with the
     /// source's, as `task copy --comments` does.
     #[arg(long, conflicts_with = "no_tasks")]

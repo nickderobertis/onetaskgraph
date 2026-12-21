@@ -4360,6 +4360,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "target-task"
           },
           {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
+          },
+          {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
             "type": "string",
             "const": "link"
@@ -4924,6 +4929,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "The destination task explicitly named by the caller and verified by origin.",
             "type": "string",
             "const": "target-task"
+          },
+          {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
           },
           {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
@@ -5908,6 +5918,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "target-task"
           },
           {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
+          },
+          {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
             "type": "string",
             "const": "link"
@@ -6611,6 +6626,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "The destination task explicitly named by the caller and verified by origin.",
         "type": "string",
         "const": "target-task"
+      },
+      {
+        "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+        "type": "string",
+        "const": "into"
       },
       {
         "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
@@ -13341,6 +13361,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "target-task"
           },
           {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
+          },
+          {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",
             "type": "string",
             "const": "link"
@@ -13561,6 +13586,11 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "description": "The destination task explicitly named by the caller and verified by origin.",
             "type": "string",
             "const": "target-task"
+          },
+          {
+            "description": "The existing destination item the caller named with `--into`, which this copy adopted\nas the project's counterpart.",
+            "type": "string",
+            "const": "into"
           },
           {
             "description": "The item's `onetaskgraph.copies` entry for the destination named an item whose own\norigin names this one back. Found by one read by id, and no scan.",

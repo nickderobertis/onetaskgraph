@@ -163,6 +163,7 @@ impl Engine {
             destination: request.destination.clone(),
             match_by: None,
             target_task: None,
+            into: None,
             recreate: false,
             create: false,
             dry_run: true,

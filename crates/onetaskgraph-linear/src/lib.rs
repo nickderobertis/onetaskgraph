@@ -1031,6 +1031,10 @@ pub mod graphql {
     /// `Project.comments`, which leaves out a comment created on the project; see the note on
     /// `Project` in `tests/fixtures/schema.graphql`.
     pub const PROJECT_COMMENTS: &str = "query($projectId:ID!,$first:Int,$after:String){ comments(filter:{project:{id:{eq:$projectId}}},first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} }";
+    /// One page of the comments on an issue, each author by id: under `plans: issue` a document
+    /// is a sub-issue, and its comments are that issue's own. The root query, as
+    /// [`PROJECT_COMMENTS`] is, filtered by `CommentFilter.issue`.
+    pub const ISSUE_AUTHORED_COMMENTS: &str = "query($issueId:ID!,$first:Int,$after:String){ comments(filter:{issue:{id:{eq:$issueId}}},first:$first,after:$after){nodes{id body url createdAt updatedAt user{id displayName}} pageInfo{hasNextPage endCursor}} }";
     /// Place one comment against one document — which document content record or project it is
     /// on, if either, beside the document's own — and read it.
     pub const DOCUMENT_COMMENT: &str = "query($document:String!,$id:String){ document(id:$document){ id title url archivedAt project{id} documentContentId } comment(id:$id){ id body url createdAt updatedAt archivedAt documentContentId projectId user{id displayName} } }";
@@ -5000,6 +5004,11 @@ impl TaskSource for LinearSource {
     fn stores_file_assets(&self) -> bool {
         true
     }
+    /// A plan held as an issue can be any issue, so `--into` adopts one; a plan held as a
+    /// Linear project cannot.
+    fn adopts_into(&self) -> bool {
+        self.issue_plans()
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             projects: Support::Native,
@@ -5924,6 +5933,9 @@ impl TaskSource for LinearSource {
                 message: "a page limit of 0 is not a page; ask for at least 1 comment".to_owned(),
             });
         }
+        if self.issue_plans() {
+            return self.comments_of_plan_document(document, page).await;
+        }
         self.comments_of_document(document, page).await
     }
     async fn add_document_comment(
@@ -5931,6 +5943,9 @@ impl TaskSource for LinearSource {
         document: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
+        if self.issue_plans() {
+            return self.add_comment_of_plan_document(document, body).await;
+        }
         self.add_comment_of_document(document, body).await
     }
     async fn edit_document_comment(
@@ -5939,6 +5954,11 @@ impl TaskSource for LinearSource {
         comment: &NativeId,
         body: &CommentBody,
     ) -> Result<Option<DocumentComment>, SourceError> {
+        if self.issue_plans() {
+            return self
+                .edit_comment_of_plan_document(document, comment, body)
+                .await;
+        }
         self.edit_comment_of_document(document, comment, body).await
     }
     async fn delete_document_comment(
@@ -5946,6 +5966,9 @@ impl TaskSource for LinearSource {
         document: &NativeId,
         comment: &NativeId,
     ) -> Result<Option<NativeId>, SourceError> {
+        if self.issue_plans() {
+            return self.delete_comment(document, comment).await;
+        }
         self.delete_comment_of_document(document, comment).await
     }
     /// Whether this instance's `status_mapping` names `category` for `kind`; Linear has no

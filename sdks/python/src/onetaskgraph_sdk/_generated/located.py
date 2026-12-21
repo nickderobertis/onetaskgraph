@@ -36,6 +36,7 @@ class SourceName(RootModel[str]):
 
 class CopyVia(StrEnum):
     CopyViaTargetTask = "target-task"
+    CopyViaInto = "into"
     CopyViaLink = "link"
     CopyViaOrigin = "origin"
     CopyViaScan = "scan"

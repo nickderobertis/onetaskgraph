@@ -27,8 +27,10 @@ mod copy_skip;
 mod duplicate_close;
 mod follow_up_cycle;
 mod health;
-// A plan held as a Linear issue, its tasks and its document as sub-issues.
 mod human_items;
+// An existing issue adopted as a plan's counterpart with `project copy --into`.
+mod issue_adoption;
+// A plan held as a Linear issue, its tasks and its document as sub-issues.
 mod issue_plans;
 mod lagging_lookups;
 mod linear;

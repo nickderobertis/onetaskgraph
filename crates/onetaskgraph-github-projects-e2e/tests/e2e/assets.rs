@@ -2317,6 +2317,7 @@ fn copy_of(
         scope,
         destination: onetaskgraph_plugin_api::SourceName::new(destination).unwrap(),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,

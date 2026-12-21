@@ -2396,7 +2396,7 @@ destination: string
 /**
  * Which rule found it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 /**
  * What the copy did to the copied item's link; absent for a dry run.
  */
@@ -2420,7 +2420,7 @@ destination: string
 /**
  * Which rule found it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 /**
  * What the copy did to the copied item's link; absent for a dry run.
  */
@@ -2684,7 +2684,7 @@ destination: string
 /**
  * Which rule found it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 /**
  * What the copy did to the copied item's link; absent for a dry run.
  */
@@ -2708,7 +2708,7 @@ destination: string
 /**
  * Which rule found it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 /**
  * What the copy did to the copied item's link; absent for a dry run.
  */
@@ -3237,7 +3237,7 @@ destination: string
 /**
  * Which rule found it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 /**
  * What the copy did to the copied item's link; absent for a dry run.
  */
@@ -3261,7 +3261,7 @@ destination: string
 /**
  * Which rule found it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 /**
  * What the copy did to the copied item's link; absent for a dry run.
  */
@@ -3784,7 +3784,7 @@ export namespace GeneratedCopyVia {
  * recording it as its origin, and the caller's `--match-by`. When none answers, the item is created and says
  * so as [`NoCounterpart`] instead.
  */
-export type CopyVia = ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+export type CopyVia = ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 
 }
 export type CopyVia = GeneratedCopyVia.CopyVia;
@@ -7498,7 +7498,7 @@ id: string
 /**
  * Which rule found it, as a copy's report spells it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 [k: string]: any
 }
 /**
@@ -7625,7 +7625,7 @@ id: string
 /**
  * Which rule found it, as a copy's report spells it.
  */
-via: ("target-task" | "link" | "origin" | "scan" | "match" | "intent")
+via: ("target-task" | "into" | "link" | "origin" | "scan" | "match" | "intent")
 [k: string]: any
 }
 /**

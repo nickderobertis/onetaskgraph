@@ -41,6 +41,7 @@ fn copy_to(destination: &str, items: &[&str]) -> CopyRequest {
         scope: CopyScope::Tasks,
         destination: SourceName::new(destination).expect("a name"),
         target_task: None,
+        into: None,
         match_by: None,
         recreate: false,
         create: false,

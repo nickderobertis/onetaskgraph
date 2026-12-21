@@ -42,13 +42,15 @@ pub const DESIGN_TITLE_PREFIX: &str = "DESIGN: ";
 
 /// The reserved key an adopted issue carries in its slot, `true`: the issue keeps its own title
 /// and text, and holds the plan's content in one collapsed block after them.
-pub const ADOPTED_KEY: &str = "onetaskgraph.adopted";
+pub const ADOPTED_KEY: &str = MetadataKey::ADOPTED_KEY;
 
-/// The summary line of the collapsed block an adopted issue holds its plan's content in.
-const ADOPTED_BLOCK: &str = "+++ onetaskgraph plan";
+/// What opens the collapsed block an adopted issue holds its plan's content in, as this source
+/// reads and writes a collapsed section: a `<details>` element, which it sends as Linear's own
+/// `+++ onetaskgraph plan` section and reads back as this.
+const ADOPTED_BLOCK: &str = "<details>\n<summary>onetaskgraph plan</summary>";
 
-/// What closes a collapsed section in Linear's Markdown.
-const BLOCK_CLOSE: &str = "+++";
+/// What closes that block.
+const BLOCK_CLOSE: &str = "</details>";
 
 /// How a `linear` source holds a plan; see [`LinearConfig`](super::LinearConfig)'s `plans`.
 #[derive(
@@ -829,7 +831,7 @@ mod tests {
             adopted_text(Some("A person's own words."), Some("The plan.\n\n## Goal")).unwrap();
         assert_eq!(
             text,
-            "A person's own words.\n\n+++ onetaskgraph plan\n\nThe plan.\n\n## Goal\n\n+++"
+            "A person's own words.\n\n<details>\n<summary>onetaskgraph plan</summary>\n\nThe plan.\n\n## Goal\n\n</details>"
         );
         assert_eq!(
             split_adopted(&text),

@@ -765,20 +765,6 @@ pub fn assetless(kind: &str) -> SourceError {
     }
 }
 
-/// The refusal a source that stores image assets alone answers an asset that is not an image
-/// with, naming it, before anything is written.
-#[must_use]
-pub fn images_only(kind: &str, name: &AssetName) -> SourceError {
-    SourceError::Refused {
-        message: format!(
-            "the {kind} plugin stores image assets only, and {name} is not an image ({}); \
-             nothing was written; next: copy it to a source that stores files, such as a folder \
-             of Markdown or a Linear source, or attach an image instead",
-            name.content_type().as_str()
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

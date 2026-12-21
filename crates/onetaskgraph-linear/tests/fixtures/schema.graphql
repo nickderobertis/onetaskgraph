@@ -477,6 +477,9 @@ input CommentFilter {
   updatedAt: DateComparator
   or: [CommentFilter!]
   project: NullableProjectFilter
+  # The issue a comment is on, which a `plans: issue` source reads a document's comments by:
+  # introspected from real Linear on 2026-12-20.
+  issue: NullableIssueFilter
 }
 # Linear's own scalar, which takes an ISO 8601 instant or a duration; this source sends an
 # RFC 3339 instant.

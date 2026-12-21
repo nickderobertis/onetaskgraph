@@ -8816,6 +8816,20 @@ fn validate_linear_variables(operation: &str, variables: &Value) -> Result<(), &
                     && variables.after.as_deref() != Some("")
             })
         }
+        // An issue and a page of the comments on it, walked forwards from `after`.
+        graphql::ISSUE_AUTHORED_COMMENTS => {
+            exact_linear_variable_keys(variables, &["issueId", "first", "after"])
+                && variables["issueId"]
+                    .as_str()
+                    .is_some_and(|id| !id.is_empty())
+                && variables["first"]
+                    .as_u64()
+                    .is_some_and(|first| (1..=250).contains(&first))
+                && (variables["after"].is_null()
+                    || variables["after"]
+                        .as_str()
+                        .is_some_and(|after| !after.is_empty()))
+        }
         // A project and a page of the comments on it, walked forwards from `after`.
         graphql::PROJECT_COMMENTS => {
             exact_linear_variable_keys(variables, &["projectId", "first", "after"])
@@ -8846,7 +8860,7 @@ fn validate_linear_variables(operation: &str, variables: &Value) -> Result<(), &
                 && valid_linear_write_input(
                     variables.get("input"),
                     &["body"],
-                    &["documentContentId", "quotedText", "projectId"],
+                    &["documentContentId", "quotedText", "projectId", "issueId"],
                 )
         }
         graphql::DOCUMENT_COMMENT_UPDATE => {
@@ -9404,6 +9418,7 @@ fn linear_response(
         graphql::COMMENT_DELETE,
         graphql::DOCUMENT_COMMENTS,
         graphql::PROJECT_COMMENTS,
+        graphql::ISSUE_AUTHORED_COMMENTS,
         LINEAR_PROJECT_OVERVIEW_COMMENTS,
         graphql::DOCUMENT_COMMENT,
         graphql::DOCUMENT_COMMENT_CREATE,
@@ -10662,6 +10677,12 @@ fn linear_comment_response(
             document["comments"] = linear_comments_on(data, "document", id, vars)?;
             Ok(json!({ "document": document }))
         })(),
+        graphql::ISSUE_AUTHORED_COMMENTS => (|| {
+            let id = vars["issueId"]
+                .as_str()
+                .ok_or("issue id must be a string")?;
+            Ok(json!({"comments":linear_comments_on(data, "issue", id, vars)?}))
+        })(),
         graphql::PROJECT_COMMENTS => (|| {
             let id = vars["projectId"]
                 .as_str()
@@ -10697,6 +10718,25 @@ fn linear_comment_response(
             // Every new thread on a document, whatever it quotes.
             if !input["documentContentId"].is_null() {
                 return Err(LINEAR_DOCUMENT_THREAD_REFUSED);
+            }
+            // A comment on an issue, as a `plans: issue` source writes a document's.
+            if let Some(issue) = input["issueId"].as_str() {
+                let held = data["tasks"]
+                    .as_array()
+                    .is_some_and(|rows| rows.iter().any(|row| row["id"] == issue));
+                if !held {
+                    return Err("issueId names no issue of the workspace");
+                }
+                let (tick, stamp) = linear_tick(data);
+                let row = json!({"id":format!("C-W{tick}"),"issue":issue,"body":input["body"],
+                    "createdAt":stamp,"updatedAt":stamp,
+                    "user":{"id":LINEAR_VIEWER,"displayName":LINEAR_VIEWER}});
+                let node = linear_document_comment_node(&row);
+                data["_linear_comments"]
+                    .as_array_mut()
+                    .ok_or("fixture comments are not an array")?
+                    .push(row);
+                return Ok(json!({"commentCreate":{"success":true,"comment":node}}));
             }
             let project = input["projectId"]
                 .as_str()
