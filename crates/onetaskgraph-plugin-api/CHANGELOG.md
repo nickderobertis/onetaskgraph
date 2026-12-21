@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.20.4...onetaskgraph-plugin-api-v0.21.0) - 2026-12-21
+
+### Added
+
+- *(linear)* [**breaking**] keep a plan as one issue with its tasks and documents as sub-issues, and attach files ([#4251](https://github.com/nickderobertis/onetaskgraph/pull/4251))
+
 ## [0.20.4](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.20.3...onetaskgraph-plugin-api-v0.20.4) - 2026-12-19
 
 ### Fixed
