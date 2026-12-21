@@ -4230,7 +4230,7 @@ const EIGHTY_THIRD_BUNDLE_BESIDE: [(&str, u64); 8] = [
     ("binary/StatusOptionsReport", 0x31ab0209e340bd4d),
     ("plugin_config/github-projects", 0x00aad07c1a36af56),
     ("plugin_config/in-memory", 0xf88f0101348cee3a),
-    ("plugin_config/linear", 0xa681dc9912127b09),
+    ("plugin_config/linear", 0x0b271464c2751190),
     ("plugin_config/local-md", 0x834d8270c37e0c92),
     ("plugin_config/subprocess", 0x9be55eaf44b8f5aa),
 ];
@@ -10885,7 +10885,7 @@ const EIGHTY_THIRD_BUNDLE_SHAPE: [(&str, u64); 180] = [
     ("ItemKind", 0x75db1aa08ed04b2f),
     ("ItemType", 0xd0a0c04e62bf50d3),
     ("Label", 0x07555503d77a90c7),
-    ("LinearConfig", 0xa681dc9912127b09),
+    ("LinearConfig", 0x0b271464c2751190),
     ("LinkBatch", 0x933fb9720d646e2b),
     ("LinkOutcome", 0x76ff5273439a22db),
     ("LinksWritten", 0x19f286ec8acf4cfa),

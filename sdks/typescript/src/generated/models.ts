@@ -7216,6 +7216,22 @@ assignees?: boolean
  * every write regenerates it. `docs/metadata.md` states its shape.
  */
 metadata_fields?: LinearMetadataField[]
+/**
+ * How this source holds a plan: `project`, the default — a plan is a Linear project, its
+ * tasks the project's issues and a document a Linear document — or `issue` — a plan is a
+ * Linear issue, its tasks that issue's sub-issues, and a document a sub-issue titled
+ * `DESIGN: <title>`.
+ *
+ * Under `issue`, a new plan issue is created in `team` and, where set, `project`; a
+ * sub-issue is always created in its plan issue's own team and Linear project, whatever
+ * this configuration says; and every status is a workflow state of the issue's own team,
+ * through the names `status_mapping` gives a task — so a reader or a writer of an existing
+ * plan needs no team or project setting. Any issue named by id reads as a plan; a listing
+ * of projects answers only the issues this store marked as plans. `project copy --into`
+ * adopts an existing issue as a plan's counterpart: it keeps its title and its own text,
+ * and the plan's content is one collapsed block after that text.
+ */
+plans?: ("project" | "issue")
 }
 /**
  * Which workflow state of the configured team a task's status category is, and which of

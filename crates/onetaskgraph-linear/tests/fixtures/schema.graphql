@@ -220,6 +220,9 @@ type Issue {
   inverseRelations(first: Int!, after: String): IssueRelationConnection!
   comments(before: String, last: Int, first: Int): CommentConnection!
   assignee: User
+  # The team the issue is in now, which `plans: issue` reads to resolve a plan's statuses in
+  # its own team: introspected from real Linear on 2026-12-20.
+  team: Team!
 }
 type Project {
   teams(first: Int, after: String): TeamConnection!
@@ -445,8 +448,15 @@ input IssueFilter {
   description: NullableStringComparator
   priority: NullableNumberComparator
   comments: CommentCollectionFilter
+  # An issue's parent, which `plans: issue` narrows a plan's sub-issues by — `{id: {eq}}` or
+  # `{null: true}`: introspected from real Linear on 2026-12-20.
+  parent: NullableIssueFilter
   and: [IssueFilter!]
   or: [IssueFilter!]
+}
+input NullableIssueFilter {
+  id: IDComparator
+  null: Boolean
 }
 # `contains` is case-sensitive and `containsIgnoreCase` is not, and both read the whole stored
 # description, the trailing metadata slot included — observed 2026-10-02. A metadata match and
@@ -597,6 +607,8 @@ input IssueCreateInput {
   priority: Int
   labelIds: [String!]!
   projectId: String
+  # The parent a sub-issue is created under — introspected from real Linear on 2026-12-20.
+  parentId: String
   assigneeId: String
 }
 # Every member optional, as published — corrected 2026-09-15 from the SDK schema named in the

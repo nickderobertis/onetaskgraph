@@ -191,6 +191,8 @@ fn pinned_schema_checks_selected_fields_arguments_and_fixture_keys() {
                 "priority",
                 "labelIds",
                 "projectId",
+                // The plan issue a `plans: issue` source creates a sub-issue under.
+                "parentId",
                 // The one person a source with `assignees: true` assigns a new issue to.
                 "assigneeId",
             ][..],

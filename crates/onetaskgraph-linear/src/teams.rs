@@ -85,6 +85,7 @@ impl TeamStatuses {
 pub(crate) enum Unseen {
     Team,
     Project,
+    Issue,
 }
 
 impl Unseen {
@@ -92,6 +93,7 @@ impl Unseen {
         match self {
             Self::Team => "team",
             Self::Project => "Linear project",
+            Self::Issue => "issue",
         }
     }
 }

@@ -39,6 +39,7 @@ pub mod linear_assignees;
 pub mod linear_editor;
 pub mod linear_markdown;
 pub mod linear_normalizations;
+pub mod linear_plans;
 pub mod linear_relations;
 pub mod linear_teams;
 pub mod linear_vocabulary;

@@ -8479,6 +8479,8 @@ fn linear_serve(
             }
             let request = linear_identifiers_resolved(request, &state.lock().unwrap());
             let sent_query = request["query"].as_str().unwrap_or_default().to_owned();
+            // A plan's widening taken out, for `linear_plans::after` to answer with.
+            let (request, planning) = crate::linear_plans::before(request, &state.lock().unwrap());
             // An assignee taken out, for `linear_assignees::after` to answer with.
             let (request, assigning) =
                 crate::linear_assignees::before(request, &mut state.lock().unwrap());
@@ -8576,8 +8578,10 @@ fn linear_serve(
                     Err(message) => ("400 Bad Request", json!({"errors":[{"message":message}]})),
                 }
             };
-            let mut response =
+            let response =
                 crate::linear_assignees::after(assigning, response, &mut state.lock().unwrap());
+            let mut response =
+                crate::linear_plans::after(planning, response, &mut state.lock().unwrap());
             if let Some(data) = response.get_mut("data").filter(|data| !data.is_null()) {
                 let variables = request.get("variables").cloned().unwrap_or(Value::Null);
                 let mut bends = workspace.late_bends.lock().unwrap();
@@ -9166,7 +9170,7 @@ fn valid_linear_filter(value: &Value) -> bool {
             // each one the plugin's pinned schema carries and the real API was observed taking.
             "team" | "accessibleTeams" | "key" | "labels" | "some" | "name" | "every" | "state"
             | "status" | "type" | "project" | "id" | "title" | "description" | "priority"
-            | "comments" | "createdAt" | "updatedAt" => {
+            | "comments" | "createdAt" | "updatedAt" | "parent" => {
                 value.is_object() && valid_linear_filter(value)
             }
             "eqIgnoreCase" | "neqIgnoreCase" | "eq" | "contains" | "containsIgnoreCase" | "gte" => {
@@ -11788,6 +11792,17 @@ fn linear_holds(row: &Value, filter: &Value, kind: LinearRow, data: &Value) -> b
                                     data,
                                 )
                             }),
+                        _ => false,
+                    })
+                })
+            }
+            // A sub-issue's parent, as `linear_plans` and `linear_relations` hold it.
+            "parent" => {
+                let held = row["_parent"].as_str();
+                wanted.as_object().is_some_and(|parts| {
+                    parts.iter().all(|(part, cmp)| match part.as_str() {
+                        "null" => cmp.as_bool() == Some(held.is_none()),
+                        "id" => linear_compares(held, cmp),
                         _ => false,
                     })
                 })

@@ -598,11 +598,13 @@ mod document_comments;
 mod fields;
 mod migrate;
 mod origins;
+mod plans;
 mod quota;
 mod relations;
 mod shared;
 mod slot;
 mod teams;
+pub use plans::{ADOPTED_KEY, DESIGN_TITLE_PREFIX, Plans};
 pub use teams::StatusTeam;
 
 /// The plugin kind a `linear` source's `plugin:` field names.
@@ -1079,6 +1081,34 @@ pub mod graphql {
         }
     }
 
+    /// What a source with `config.plans: issue` selects in place of [`ISSUE_SELECTION_TAIL`]'s
+    /// `project{id}`: the issue's parent under the alias `project`, so every reader of an
+    /// issue's project reads the plan it is a sub-issue of; and its Linear project and its team
+    /// beside it, under the aliases `linearProject` and `team`.
+    pub const PLAN_SELECTION_TAIL: &str = "priority labels{nodes{id name color}} project: parent{id} linearProject: project{id} team{id key}";
+
+    /// `document` as a source with `config.plans: issue` sends it: every issue selection ending
+    /// in [`ISSUE_SELECTION_TAIL`] selecting [`PLAN_SELECTION_TAIL`] in its place. A document
+    /// with no such selection comes back as it was, and a source on `plans: project` sends every
+    /// document unchanged.
+    #[must_use]
+    pub fn with_plans(document: &str) -> std::borrow::Cow<'_, str> {
+        if document.contains(ISSUE_SELECTION_TAIL) {
+            std::borrow::Cow::Owned(document.replace(ISSUE_SELECTION_TAIL, PLAN_SELECTION_TAIL))
+        } else {
+            std::borrow::Cow::Borrowed(document)
+        }
+    }
+
+    /// The document [`with_plans`] widened `document` from, when it widened one — what a server
+    /// answering the plain document answers it as.
+    #[must_use]
+    pub fn without_plans(document: &str) -> Option<String> {
+        document
+            .contains(PLAN_SELECTION_TAIL)
+            .then(|| document.replace(PLAN_SELECTION_TAIL, ISSUE_SELECTION_TAIL))
+    }
+
     /// The document [`with_assignees`] widened `document` from, when it widened one — what a
     /// server answering the plain document answers it as.
     #[must_use]
@@ -1332,6 +1362,20 @@ pub struct LinearConfig {
     // list out, so both SDKs model an absent list as an empty one rather than as `null`.
     #[schemars(!skip_serializing_if)]
     metadata_fields: Vec<fields::MetadataFieldConfig>,
+    /// How this source holds a plan: `project`, the default — a plan is a Linear project, its
+    /// tasks the project's issues and a document a Linear document — or `issue` — a plan is a
+    /// Linear issue, its tasks that issue's sub-issues, and a document a sub-issue titled
+    /// `DESIGN: <title>`.
+    ///
+    /// Under `issue`, a new plan issue is created in `team` and, where set, `project`; a
+    /// sub-issue is always created in its plan issue's own team and Linear project, whatever
+    /// this configuration says; and every status is a workflow state of the issue's own team,
+    /// through the names `status_mapping` gives a task — so a reader or a writer of an existing
+    /// plan needs no team or project setting. Any issue named by id reads as a plan; a listing
+    /// of projects answers only the issues this store marked as plans. `project copy --into`
+    /// adopts an existing issue as a plan's counterpart: it keeps its title and its own text,
+    /// and the plan's content is one collapsed block after that text.
+    plans: Plans,
 }
 
 /// What a `linear` source does with a write needing a new project; see
@@ -1445,6 +1489,7 @@ impl Default for LinearConfig {
             link_types: std::collections::BTreeMap::new(),
             assignees: false,
             metadata_fields: Vec::new(),
+            plans: Plans::Project,
         }
     }
 }
@@ -2166,6 +2211,10 @@ struct LinearSource {
     unknown_people: std::sync::Mutex<std::collections::BTreeSet<String>>,
     /// The metadata values each long form's `Fields` section shows; see [`fields`].
     metadata_fields: Vec<fields::MetadataField>,
+    /// How this source holds a plan.
+    plans: Plans,
+    /// Where each plan issue's sub-issues land, read once per plan issue per instance.
+    plan_placements: std::sync::Mutex<std::collections::HashMap<String, plans::Placement>>,
     /// Whether a failed or mismatched assignee write of this call asked for every resolved person
     /// to be let go of when the call ends.
     forget_at_end: std::sync::Mutex<bool>,
@@ -2207,6 +2256,14 @@ impl LinearSource {
             },
             other => other,
         })?;
+        if config.plans == Plans::Issue && config.new_projects == Some(NewProjects::Reuse) {
+            return Err(SourceError::Config {
+                message: format!(
+                    "source {name}: `new_projects: reuse` narrows reads to one Linear project, \
+                     and under `plans: issue` a plan is an issue; next: leave `new_projects` out"
+                ),
+            });
+        }
         let new_projects = match (config.new_projects, &config.project) {
             (Some(NewProjects::Reuse), None) => {
                 return Err(SourceError::Config {
@@ -2236,7 +2293,9 @@ impl LinearSource {
             team: config.team,
             name: name.clone(),
             statuses: config.status_mapping,
-            scope: (new_projects == NewProjects::Reuse)
+            // Under `plans: issue` the configured project is where a new plan issue is filed, and
+            // narrows nothing.
+            scope: (new_projects == NewProjects::Reuse && config.plans == Plans::Project)
                 .then(|| config.project.clone())
                 .flatten(),
             home: config.project,
@@ -2267,6 +2326,8 @@ impl LinearSource {
             unknown_people: std::sync::Mutex::new(std::collections::BTreeSet::new()),
             forget_at_end: std::sync::Mutex::new(false),
             metadata_fields,
+            plans: config.plans,
+            plan_placements: std::sync::Mutex::new(std::collections::HashMap::new()),
         })
     }
 }
@@ -2965,6 +3026,12 @@ impl LinearSource {
         } else {
             std::borrow::Cow::Borrowed(query)
         };
+        // A source holding plans as issues reads each issue's parent as its project.
+        let query = if self.plans == Plans::Issue {
+            std::borrow::Cow::Owned(graphql::with_plans(&query).into_owned())
+        } else {
+            query
+        };
         // Asked immediately before the request leaves, whatever it is: a caller pacing its
         // own floor inside one call waits or stops here. Held until the answer is read, and
         // ended on every way out of this function — a transport failure and a drop included.
@@ -3349,6 +3416,10 @@ impl LinearSource {
         project: Option<&NativeId>,
         what: &str,
     ) -> Result<Option<String>, SourceError> {
+        // A plan's sub-issue is filed in its plan issue's own Linear project.
+        if let Some(placed) = plans::placed() {
+            return Ok(placed.project);
+        }
         match (&self.scope, project) {
             (None, project) => Ok(project
                 .map(|id| id.0.clone())
@@ -3443,7 +3514,7 @@ impl LinearSource {
         if !fresh && let Some(held) = self.held_vocabulary() {
             return Ok((held, false));
         }
-        let team = self.team.as_ref().ok_or_else(|| SourceError::Refused {
+        let team = self.vocabulary_team().ok_or_else(|| SourceError::Refused {
             message: format!(
                 "source {} needs config.team before it can write a Linear item or a status",
                 self.name
@@ -3453,10 +3524,12 @@ impl LinearSource {
             .send(graphql::RESOLUTION, json!({"key": team.0}))
             .await?;
         let read = std::sync::Arc::new(self.read_vocabulary(&data, &team.0).await?);
-        *self
-            .vocabulary
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read.clone());
+        if !self.placed_elsewhere() {
+            *self
+                .vocabulary
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read.clone());
+        }
         if let Some(key) = self.shared_key() {
             shared::vocabularies().insert(key, read.clone());
         }
@@ -3476,7 +3549,30 @@ impl LinearSource {
         Vocabulary::read(data, &self.name, team)
     }
 
+    /// The team whose workflow states the running write resolves: the one its placement names
+    /// under `plans: issue`, and otherwise the configured team.
+    fn vocabulary_team(&self) -> Option<Team> {
+        plans::placed()
+            .map(|placed| Team(placed.team))
+            .or_else(|| self.team.clone())
+    }
+
+    /// Whether the running write is placed in another team than the configured one, so what it
+    /// resolves is held for that team alone and never in this instance's own slot.
+    fn placed_elsewhere(&self) -> bool {
+        plans::placed().is_some_and(|placed| {
+            self.team
+                .as_ref()
+                .is_none_or(|team| !team.0.eq_ignore_ascii_case(&placed.team))
+        })
+    }
+
     fn held_vocabulary(&self) -> Option<std::sync::Arc<Vocabulary>> {
+        if self.placed_elsewhere() {
+            return self
+                .shared_key()
+                .and_then(|key| shared::vocabularies().get(&key).cloned());
+        }
         let mut held = self
             .vocabulary
             .lock()
@@ -3504,18 +3600,19 @@ impl LinearSource {
     /// the team under: the tracker and the team — `None` for a source with no team, which
     /// resolves nothing.
     fn shared_key(&self) -> Option<(String, String)> {
-        self.team
-            .as_ref()
+        self.vocabulary_team()
             .map(|team| (self.tracker(), team.0.clone()))
     }
 
     /// Drop what this instance holds, after a write carrying one of its ids failed: the id may
     /// be what Linear refused, and the next write reads afresh rather than sending it again.
     fn forget_vocabulary(&self) {
-        *self
-            .vocabulary
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        if !self.placed_elsewhere() {
+            *self
+                .vocabulary
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
         if let Some(key) = self.shared_key() {
             shared::vocabularies().remove(&key);
             shared::labels().retain(|(tracker, _, _), _| *tracker != key.0);
@@ -3568,7 +3665,8 @@ impl LinearSource {
         let held_by = match kind {
             ItemKind::Task => format!(
                 "team {}",
-                self.team.as_ref().map_or("(none)", |team| team.0.as_str())
+                self.vocabulary_team()
+                    .map_or_else(|| "(none)".to_owned(), |team| team.0)
             ),
             ItemKind::Project => "this workspace".to_owned(),
         };
@@ -4651,6 +4749,10 @@ impl LinearSource {
         if let Some(people) = assignees {
             input["assigneeId"] = self.assignee_id(people).await?;
         }
+        // A plan's sub-issue is created under its plan issue and stays there.
+        if let Some(parent) = plans::placed().and_then(|placed| placed.parent) {
+            input["parentId"] = Value::String(parent);
+        }
         // The write a copy makes of an issue it has just created together with others, saying
         // exactly what that create wrote and naming no edge, writes nothing: what Linear answered
         // the create stands as this write's answer.
@@ -4871,6 +4973,9 @@ impl TaskSource for LinearSource {
     /// — so a task's token covers its comments and its edges both ways, and a project's its
     /// forward edges.
     fn attach_cache(&self) {
+        if self.issue_plans() {
+            return;
+        }
         self.attached
             .store(true, std::sync::atomic::Ordering::Relaxed);
     }
@@ -4930,13 +5035,18 @@ impl TaskSource for LinearSource {
     /// write sends; see the ruling on what a status is. A category it gives no name is left as
     /// it is, for the write to refuse.
     async fn stored_status(&self, kind: ItemKind, status: &Status) -> Result<Status, SourceError> {
-        Ok(match self.statuses.name_for(status.category, kind) {
-            Ok(name) => Status {
-                category: status.category,
-                name: name.as_str().to_owned(),
+        Ok(
+            match self
+                .statuses
+                .name_for(status.category, self.status_kind(kind))
+            {
+                Ok(name) => Status {
+                    category: status.category,
+                    name: name.as_str().to_owned(),
+                },
+                Err(_) => status.clone(),
             },
-            Err(_) => status.clone(),
-        })
+        )
     }
     /// Where the item is, as the answer to this instance's latest write of it said: every
     /// long-form write selects its `url`.
@@ -5113,6 +5223,9 @@ impl TaskSource for LinearSource {
         read
     }
     async fn get_project(&self, id: &NativeId) -> Result<Option<Project>, SourceError> {
+        if self.issue_plans() {
+            return self.plan_project(id).await;
+        }
         Ok(self
             .project_held(id, Read::Load)
             .await?
@@ -5123,6 +5236,9 @@ impl TaskSource for LinearSource {
         query: &TaskQuery,
         page: &PageRequest,
     ) -> Result<Page<Task>, SourceError> {
+        if self.issue_plans() {
+            return self.plan_tasks(query, page).await;
+        }
         if query.origin.is_some() {
             self.send_origins_ahead().await?;
         }
@@ -5156,6 +5272,9 @@ impl TaskSource for LinearSource {
         query: &ProjectQuery,
         page: &PageRequest,
     ) -> Result<Page<Project>, SourceError> {
+        if self.issue_plans() {
+            return self.plan_projects(query, page).await;
+        }
         // llmlint: ignore[changed_behavior_has_e2e] The shared CLI journey `every_complete_dataset_source_filters_projects_by_label_status_and_text` asserts that Linear status filtering returns only P-2 and reports native pushdown; `item_reads_and_transport_error_boundaries_are_exercised` separately asserts the serialized `status:{name:{eqIgnoreCase:…}}` predicate the mapping names.
         let d=self.send(self.read_document(PROJECTS),json!({"first":page.limit.min(self.projects_page()),"after":page.cursor.as_ref().map(|c|&c.0),"filter":self.project_filter(&query.labels,&query.statuses)})).await?;
         let page = connection(&d, "projects", |v| {
@@ -5186,6 +5305,9 @@ impl TaskSource for LinearSource {
         origin: &str,
         page: &PageRequest,
     ) -> Result<Page<Project>, SourceError> {
+        if self.issue_plans() {
+            return self.plan_projects_by_origin(origin, page).await;
+        }
         self.projects_by_origin(origin, page).await
     }
     /// The scope's documents walked and narrowed to `origin`, as the trait's default walks them,
@@ -5196,11 +5318,17 @@ impl TaskSource for LinearSource {
         origin: &str,
         page: &PageRequest,
     ) -> Result<Page<Document>, SourceError> {
+        if self.issue_plans() {
+            return self.plan_documents_by_origin(origin, page).await;
+        }
         self.documents_by_origin(origin, page).await
     }
     /// One [`graphql::COUNTERPART_LOOKUPS`] per [`ORIGIN_BATCH`] origins; see the ruling on the
     /// requests a copy sends.
     async fn read_ahead_origins_for_copy(&self, origins: &[String]) -> Result<(), SourceError> {
+        if self.issue_plans() {
+            return Ok(());
+        }
         self.read_origins_ahead(origins).await
     }
     async fn labels(&self, page: &PageRequest) -> Result<Page<Label>, SourceError> {
@@ -5237,6 +5365,9 @@ impl TaskSource for LinearSource {
         direction: Direction,
         page: &PageRequest,
     ) -> Result<Page<DependencyEdge>, SourceError> {
+        if self.issue_plans() {
+            return self.task_dependencies(id, direction, page).await;
+        }
         let plain = match direction {
             Direction::DependsOn => graphql::PROJECT_DEPENDS_ON,
             Direction::DependedOnBy => graphql::PROJECT_DEPENDED_ON_BY,
@@ -5302,6 +5433,9 @@ impl TaskSource for LinearSource {
     }
 
     async fn write_task(&self, write: &ItemWrite<Task>) -> Result<NativeId, SourceError> {
+        if self.issue_plans() {
+            return self.write_plan_task(write).await;
+        }
         match self.write_or_queue(write).await? {
             Landed::At(id) => Ok(id),
             // Only `write_tasks` queues, and it never hands a queued create back as one written.
@@ -5311,6 +5445,9 @@ impl TaskSource for LinearSource {
         }
     }
     async fn write_project(&self, write: &ItemWrite<Project>) -> Result<NativeId, SourceError> {
+        if self.issue_plans() {
+            return self.write_plan(write).await;
+        }
         // Before anything is read or written, and before the item's own description
         // records these edges: an edge Linear will never accept has to refuse the whole
         // write, or a copy would create the project and then fail relating it, leaving the
@@ -5420,6 +5557,9 @@ impl TaskSource for LinearSource {
         Ok(())
     }
     async fn delete_project(&self, id: &NativeId) -> Result<(), SourceError> {
+        if self.issue_plans() {
+            return self.delete_task(id).await;
+        }
         // An id naming nothing is the state this asks for, on exactly the terms
         // `delete_task` reads it on.
         if self.get_project(id).await?.is_none() {
@@ -5433,6 +5573,9 @@ impl TaskSource for LinearSource {
         Ok(())
     }
     async fn get_document(&self, id: &NativeId) -> Result<Option<Document>, SourceError> {
+        if self.issue_plans() {
+            return self.plan_document(id).await;
+        }
         // Read as an optional although the pinned `document(id:)` returns `Document!`, for
         // the reason `delete_task` records: Linear answers an id naming nothing with an
         // errored response rather than a null, and reading the null defensively is what
@@ -5444,6 +5587,9 @@ impl TaskSource for LinearSource {
         query: &DocumentQuery,
         page: &PageRequest,
     ) -> Result<Page<Document>, SourceError> {
+        if self.issue_plans() {
+            return self.plan_documents(query, page).await;
+        }
         // A document's text is applied over each fetched page with the labels and the
         // orphans, by the contract's own rule: both searches are declared for every level.
         let want = page.limit.min(MAX_PAGE_SIZE) as usize;
@@ -5490,6 +5636,10 @@ impl TaskSource for LinearSource {
         _answers: Option<&std::collections::BTreeMap<String, Value>>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
+        if self.issue_plans() {
+            let placement = self.placement_for(write.item.project.as_ref()).await?;
+            return plans::at(placement, self.task_with_assets(write, assets)).await;
+        }
         let mut write = write.clone();
         let uploads = self.upload_assets(assets).await?;
         let content = onetaskgraph_plugin_api::serve_asset_references(
@@ -5510,6 +5660,10 @@ impl TaskSource for LinearSource {
         _answers: Option<&std::collections::BTreeMap<String, Value>>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
+        if self.issue_plans() {
+            let (task, placement) = self.plan_document_write(write).await?;
+            return plans::at(placement, self.task_with_assets(&task, assets)).await;
+        }
         let mut write = write.clone();
         let uploads = self.upload_assets(assets).await?;
         let content = onetaskgraph_plugin_api::serve_asset_references(
@@ -5525,6 +5679,10 @@ impl TaskSource for LinearSource {
         })
     }
     async fn write_document(&self, write: &ItemWrite<Document>) -> Result<NativeId, SourceError> {
+        if self.issue_plans() {
+            let (task, placement) = self.plan_document_write(write).await?;
+            return plans::at(placement, self.write_task_plain(&task)).await;
+        }
         // Two refusals by name rather than two silent drops. Linear's own document type
         // has no labels and a document is not work, so neither a label nor a dependency
         // has anywhere here to land — and a copy that dropped one would report success for
@@ -5650,6 +5808,9 @@ impl TaskSource for LinearSource {
         Ok(id)
     }
     async fn delete_document(&self, id: &NativeId) -> Result<(), SourceError> {
+        if self.issue_plans() {
+            return self.delete_task(id).await;
+        }
         // An id naming nothing is the state this asks for, on exactly the terms
         // `delete_task` reads it on.
         if self.get_document(id).await?.is_none() {
@@ -5791,7 +5952,9 @@ impl TaskSource for LinearSource {
     /// built-in names, so a category the mapping leaves out has none. The team's workflow
     /// states and the workspace's project statuses are not read.
     fn maps_status(&self, kind: ItemKind, category: StatusCategory) -> bool {
-        self.statuses.name_for(category, kind).is_ok()
+        self.statuses
+            .name_for(category, self.status_kind(kind))
+            .is_ok()
     }
     /// Resolved exactly as the write resolves it, through the instance's held vocabulary, so
     /// the write that follows sends no read this did not — and a project write the scope
@@ -5807,6 +5970,17 @@ impl TaskSource for LinearSource {
         {
             return Err(refused);
         }
+        if self.issue_plans() {
+            let resolve = async {
+                self.status_id(category, ItemKind::Task)
+                    .await
+                    .map(|_| Some(()))
+            };
+            return match target {
+                Some(target) => self.in_team_of(target, resolve).await.map(|_| ()),
+                None => resolve.await.map(|_| ()),
+            };
+        }
         self.status_id(category, kind).await.map(|_| ())
     }
     async fn set_task_status(
@@ -5814,6 +5988,16 @@ impl TaskSource for LinearSource {
         id: &NativeId,
         category: StatusCategory,
     ) -> Result<Option<Status>, SourceError> {
+        if self.issue_plans() {
+            return self
+                .in_team_of(id, async {
+                    Ok(self
+                        .status_written(id, category)
+                        .await?
+                        .map(|task| task.status))
+                })
+                .await;
+        }
         Ok(self
             .status_written(id, category)
             .await?
@@ -5826,6 +6010,13 @@ impl TaskSource for LinearSource {
         id: &NativeId,
         category: StatusCategory,
     ) -> Result<Option<Task>, SourceError> {
+        if self.issue_plans() {
+            return self
+                .in_team_of(id, async {
+                    Ok(self.status_written(id, category).await?.map(plans::as_task))
+                })
+                .await;
+        }
         self.status_written(id, category).await
     }
     /// One `projectUpdate` carrying only `statusId` — the project status this source's mapping
@@ -5836,6 +6027,16 @@ impl TaskSource for LinearSource {
         id: &NativeId,
         category: StatusCategory,
     ) -> Result<Option<Status>, SourceError> {
+        if self.issue_plans() {
+            return self
+                .in_team_of(id, async {
+                    Ok(self
+                        .status_written(id, category)
+                        .await?
+                        .map(|task| task.status))
+                })
+                .await;
+        }
         if let Some(refused) = self.project_out_of_scope(Some(id)) {
             return Err(refused);
         }
@@ -6044,6 +6245,13 @@ impl TaskSource for LinearSource {
         key: &MetadataKey,
         value: &Value,
     ) -> Result<Option<Task>, SourceError> {
+        if let Some(refused) = self
+            .issue_plans()
+            .then(|| self.adoption_key_refused(key))
+            .flatten()
+        {
+            return Err(refused);
+        }
         let Some((task, description)) = self.issue_held(id, Read::ForWrite).await? else {
             return Ok(None);
         };
@@ -6077,6 +6285,15 @@ impl TaskSource for LinearSource {
         key: &MetadataKey,
         value: &Value,
     ) -> Result<Option<Project>, SourceError> {
+        if self.issue_plans() {
+            if let Some(refused) = self.adoption_key_refused(key) {
+                return Err(refused);
+            }
+            return Ok(self
+                .set_task_metadata(id, key, value)
+                .await?
+                .map(plans::as_project));
+        }
         let Some((project, description)) = self.project_held(id, Read::ForWrite).await? else {
             return Ok(None);
         };
@@ -6152,6 +6369,12 @@ impl TaskSource for LinearSource {
         key: &MetadataKey,
         value: &Value,
     ) -> Result<Option<Document>, SourceError> {
+        if self.issue_plans() {
+            return Ok(self
+                .set_task_metadata(id, key, value)
+                .await?
+                .and_then(plans::as_document));
+        }
         let Some((document, content)) = self.document_held(id).await? else {
             return Ok(None);
         };
@@ -6205,6 +6428,11 @@ impl TaskSource for LinearSource {
         provenance: &Value,
         _answers: &std::collections::BTreeMap<String, Value>,
     ) -> Result<Option<()>, SourceError> {
+        if self.issue_plans() {
+            return self
+                .set_task_rendering(id, content, provenance, _answers)
+                .await;
+        }
         let Some((document, held)) = self.document_held(id).await? else {
             return Ok(None);
         };
@@ -6251,6 +6479,11 @@ impl TaskSource for LinearSource {
         _answers: &std::collections::BTreeMap<String, Value>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
+        if self.issue_plans() {
+            return self
+                .set_task_rendering_with_assets(id, content, provenance, _answers, assets)
+                .await;
+        }
         let Some((item, held)) = self.document_held(id).await? else {
             return Ok(None);
         };
@@ -6276,6 +6509,11 @@ impl TaskSource for LinearSource {
         provenance: &Value,
         _answers: &std::collections::BTreeMap<String, Value>,
     ) -> Result<Option<()>, SourceError> {
+        if self.issue_plans() {
+            return self
+                .set_task_rendering(id, content, provenance, _answers)
+                .await;
+        }
         let Some((project, description)) = self.project_held(id, Read::ForWrite).await? else {
             return Ok(None);
         };
@@ -6295,6 +6533,9 @@ impl TaskSource for LinearSource {
         id: &NativeId,
         update: &TaskUpdate,
     ) -> Result<Option<TaskUpdateOutcome>, SourceError> {
+        if self.issue_plans() {
+            return self.in_team_of(id, self.targeted_update(id, update)).await;
+        }
         self.targeted_update(id, update).await
     }
 
@@ -6310,6 +6551,21 @@ impl TaskSource for LinearSource {
         &self,
         writes: &[onetaskgraph_plugin_api::ParentWrite],
     ) -> Vec<Result<onetaskgraph_plugin_api::ParentAnswer, SourceError>> {
+        if self.issue_plans() {
+            return writes
+                .iter()
+                .map(|_| {
+                    Err(SourceError::Refused {
+                        message: format!(
+                            "source {} holds plans as issues, so a task's parent is its plan; \
+                             nothing was written; next: move the task to another plan with a \
+                             copy, or set parents on a source with `plans: project`",
+                            self.name
+                        ),
+                    })
+                })
+                .collect();
+        }
         self.parents_written(writes).await
     }
 
@@ -6393,6 +6649,13 @@ impl TaskSource for LinearSource {
     /// Every create in one aliased `issueCreate` document, each answered as a create alone is
     /// — see the `batch` module.
     async fn write_tasks(&self, writes: &[ItemWrite<Task>]) -> Result<Vec<NativeId>, SourceError> {
+        if self.issue_plans() {
+            let mut written = Vec::with_capacity(writes.len());
+            for write in writes {
+                written.push(self.write_plan_task(write).await?);
+            }
+            return Ok(written);
+        }
         self.create_batched(writes).await
     }
     /// The relations of every issue the copy creates from here on are created together, in
@@ -6414,6 +6677,9 @@ impl TaskSource for LinearSource {
         &self,
         records: &[(MetadataRecord, NativeId)],
     ) -> Result<(), SourceError> {
+        if self.issue_plans() {
+            return Ok(());
+        }
         self.read_ahead_batched(records).await
     }
     /// Every query not by origin as one aliased `issues` read per round — see the `batch`
