@@ -65,7 +65,9 @@ pub(crate) use source::CachedSource;
 /// wrote holds none, so it is read as a miss rather than served as an unassigned task. Version
 /// 5 admits the `in-review` status category, which an earlier release cannot read. Version 6
 /// admits an asset's `image/svg+xml` content type, which an earlier release cannot read.
-pub const ENTRY_SCHEMA: u32 = 6;
+/// Version 7 admits the content type of a file asset that is not an image — `text/html` and the
+/// rest — which an earlier release cannot read.
+pub const ENTRY_SCHEMA: u32 = 7;
 
 /// Where a source's cache lives, and what names the remote it caches.
 #[derive(Debug, Clone, PartialEq, Eq)]
