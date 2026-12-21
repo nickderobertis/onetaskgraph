@@ -293,7 +293,12 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 82
+    assert emitted_bundle["version"] == 83
+    # Version 83: a Linear source may hold a plan as an issue and limit what it writes, and
+    # its status report names the team that owns its statuses.
+    linear = emitted_bundle["roots"]["LinearConfig"]["properties"]
+    assert {"plans", "write_teams", "write_items"} <= linear.keys()
+    assert "status_team" in emitted_bundle["roots"]["StatusNamesReport"]["properties"]
     # Version 80: an attestation names the digest version it was taken under, 1 when absent.
     attestation = emitted_bundle["roots"]["Attestation"]
     assert attestation["properties"]["digest_version"]["default"] == 1
@@ -627,7 +632,8 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # which rule found where it landed, and what became of the link it records at
     # `onetaskgraph.copies` — on the three actions that land an item, and not on an orphan.
     for root, words in (
-        ("CopyVia", {"target-task", "link", "origin", "scan", "match", "intent"}),
+        # Version 83 added `into`, the issue `project copy --into` adopted as a plan's counterpart.
+        ("CopyVia", {"target-task", "into", "link", "origin", "scan", "match", "intent"}),
         # Version 36 added `skipped`, the link a `--no-link` copy leaves unwritten.
         ("CopyLink", {"recorded", "unchanged", "unrecorded", "skipped"}),
     ):

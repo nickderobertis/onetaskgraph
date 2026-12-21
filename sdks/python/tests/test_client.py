@@ -1571,6 +1571,10 @@ def test_sources_fields_method_decodes_a_linear_sources_status_names(
                         "nodes": [
                             {
                                 "id": "TEAM-1",
+                                "key": "FIX",
+                                "name": "Fixture",
+                                "inheritWorkflowStatuses": False,
+                                "parent": None,
                                 "states": {"nodes": states, "pageInfo": {"hasNextPage": False}},
                             }
                         ]
@@ -1621,6 +1625,7 @@ def test_sources_fields_method_decodes_a_linear_sources_status_names(
         report = run(client.sources_fields("team"))
         assert isinstance(report, StatusNamesReport)
         assert (report.source.root, report.team.root) == ("team", "FIX")
+        assert (report.status_team.key, report.status_team.name) == ("FIX", "Fixture")
         rows = [
             (name.kind.value, name.category.value, name.name.root, name.present, name.type)
             for name in report.names

@@ -2105,6 +2105,7 @@ test("sources fields answers a Linear source's status names for both kinds", asy
     const report = {
       source: "team",
       team: "FIX",
+      status_team: { key: "FIX", name: "Fixture" },
       names: [
         {
           kind: "task",
@@ -2138,6 +2139,7 @@ test("sources fields answers a Linear source's status names for both kinds", asy
       ["task", "Queued", true],
       ["project", "Shipped", false],
     ]);
+    expect(answered.status_team).toEqual({ key: "FIX", name: "Fixture" });
 
     // A shape neither root describes is still refused.
     const strayClient = new OnetaskgraphClient({
