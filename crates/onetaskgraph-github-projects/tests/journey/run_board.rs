@@ -341,7 +341,7 @@ async fn copy_once(send: &impl Sender, target: &Target<'_>) -> Result<RunBoard, 
     // GitHub copies the draft items after it answers; the session starts once they are there.
     // A copy that never settles, or whose count cannot be read, is this session's board all
     // the same, and is deleted before the refusal is reported.
-    match settle(send, owner, &board, expected).await {
+    match settle(send, owner, &board, expected, &copied).await {
         Ok(()) => Ok(board),
         Err(error) => {
             let short = error.short;
@@ -364,14 +364,30 @@ struct Unsettled {
     short: bool,
 }
 
+/// What GitHub answered the copy and each of its count reads, verbatim and in order, so a
+/// refusal states the cause from answers already received rather than from a request more.
+fn answered(copied: &Value, reads: &[Value]) -> String {
+    let reads: Vec<String> = reads
+        .iter()
+        .enumerate()
+        .map(|(read, answer)| format!("read {}: {answer}", read + 1))
+        .collect();
+    format!(
+        "GitHub answered the copy {copied} and its count reads [{}]",
+        reads.join(", ")
+    )
+}
+
 async fn settle(
     send: &impl Sender,
     owner: &str,
     board: &RunBoard,
     expected: u64,
+    copied: &Value,
 ) -> Result<(), Unsettled> {
     let number = board.number;
     let mut counts = Vec::new();
+    let mut reads = Vec::new();
     let sleeps = COPY_SETTLE_POLL.sleeps();
     for read in 0..=sleeps.len() {
         if read > 0 {
@@ -383,11 +399,19 @@ async fn settle(
             json!({"owner":owner,"number":number}),
         )
         .await
-        .map_err(|said| Unsettled { said, short: false })?;
+        .map_err(|said| Unsettled {
+            said: format!(
+                "{said}, on read {} of the live board copy #{number}; {}",
+                read + 1,
+                answered(copied, &reads)
+            ),
+            short: false,
+        })?;
         let items = answer
             .pointer("/data/repositoryOwner/projectV2/items/totalCount")
             .and_then(Value::as_u64);
         counts.push(items);
+        reads.push(answer);
         if items == Some(expected) && counts.iter().rev().nth(1) == Some(&Some(expected)) {
             return Ok(());
         }
@@ -396,9 +420,10 @@ async fn settle(
     Err(Unsettled {
         said: format!(
             "the live board copy #{number} did not settle across {} reads in {}s \
-             (observed item counts {counts:?}); template holds {expected} draft items",
+             (observed item counts {counts:?}); template holds {expected} draft items; {}",
             counts.len(),
-            COPY_SETTLE_POLL.bound.as_secs()
+            COPY_SETTLE_POLL.bound.as_secs(),
+            answered(copied, &reads)
         ),
         short: last.is_some_and(|last| last > 0 && last < expected)
             && counts.iter().rev().nth(1) == Some(&last),

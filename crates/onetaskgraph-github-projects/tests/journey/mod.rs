@@ -436,8 +436,17 @@ async fn graphql_answer_at(
         ));
     }
     if let Some(errors) = errors {
+        // GitHub may answer data beside its errors — a count among them — and a refusal that
+        // names it says what the read saw without asking again.
+        let beside = parsed
+            .as_ref()
+            .ok()
+            .and_then(|response| response.get("data"))
+            .filter(|data| !data.is_null())
+            .map(|data| format!("; beside them it answered {data}"))
+            .unwrap_or_default();
         return Err(Refusal::Answered(
-            format!("{query_name} query was rejected by GitHub: {errors}"),
+            format!("{query_name} query was rejected by GitHub: {errors}{beside}"),
             parsed.ok(),
         ));
     }
