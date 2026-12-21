@@ -170,8 +170,17 @@ fn a_folder_keeps_an_html_file_beside_its_record_and_a_copy_carries_it_byte_for_
         )]
     );
     let path = item["assets"][0]["path"].as_str().expect("a path");
+    // `local-md` reports the path under its canonicalized root, which on Windows is a `\\?\`
+    // verbatim path with `\` separators, so both halves are compared as paths in that spelling.
+    let notes = std::fs::canonicalize(&stores.notes).expect("the folder resolves");
+    let stored = Path::new(path);
     assert!(
-        Path::new(path).starts_with(&stores.notes) && path.ends_with(".assets/report.html"),
+        stored.starts_with(&notes)
+            && stored.file_name() == Some("report.html".as_ref())
+            && stored
+                .parent()
+                .and_then(Path::extension)
+                .is_some_and(|extension| extension == "assets"),
         "{path}"
     );
     assert_eq!(
