@@ -300,6 +300,20 @@ async fn graphql_answer(
     graphql_answer_at(token, query, query_name, variables, 1).await
 }
 
+/// `text`, cut to its first two thousand characters, so a refusal quoting a large answer
+/// stays readable in a CI log.
+fn bounded(text: &str) -> String {
+    const BOUNDED: usize = 2_000;
+    match text.char_indices().nth(BOUNDED) {
+        Some((cut, _)) => format!(
+            "{}… ({} characters in all)",
+            &text[..cut],
+            text.chars().count()
+        ),
+        None => text.to_owned(),
+    }
+}
+
 fn valid_graphql_errors(response: &Value) -> bool {
     response
         .get("errors")
@@ -436,8 +450,17 @@ async fn graphql_answer_at(
         ));
     }
     if let Some(errors) = errors {
+        // GitHub may answer data beside its errors — a count among them — and a refusal that
+        // names it says what the read saw without asking again.
+        let beside = parsed
+            .as_ref()
+            .ok()
+            .and_then(|response| response.get("data"))
+            .filter(|data| !data.is_null())
+            .map(|data| format!("; beside them it answered {}", bounded(&data.to_string())))
+            .unwrap_or_default();
         return Err(Refusal::Answered(
-            format!("{query_name} query was rejected by GitHub: {errors}"),
+            format!("{query_name} query was rejected by GitHub: {errors}{beside}"),
             parsed.ok(),
         ));
     }

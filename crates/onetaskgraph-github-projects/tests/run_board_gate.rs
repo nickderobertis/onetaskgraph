@@ -165,7 +165,9 @@ struct Account {
     /// Every request refused for a limit, and which.
     refused: Vec<String>,
     /// A fault in how the account answers, to drive a session's refusals: `"stalled-copy"`
-    /// (a copy's count never settles), `"unread-count"` (a copy's count is refused), and the
+    /// (a copy's count never settles), `"empty-copy"` (a copy counts no item on every read),
+    /// `"unread-count"` (a copy's count is refused), `"errors-beside-count"` (a copy's count
+    /// is answered beside errors), and the
     /// template listing's `"no-has-next"`, `"no-cursor"` and `"stuck-cursor"`, a copy answered
     /// under another title (`"retitled-copy"`) and a draft answered with no item
     /// (`"unanswered-draft"`), an item answered without its type (`"untyped-item"`), a copy
@@ -335,6 +337,10 @@ impl Account {
         if document.contains("query LiveRunBoardItems(") {
             if self.has("unread-count") {
                 return json!({"errors":[{"message":"Something went wrong while executing your query."}]});
+            }
+            if self.has("errors-beside-count") {
+                return json!({"data":{"repositoryOwner":{"projectV2":{"items":{"totalCount":0}}}},
+                    "errors":[{"type":"FORBIDDEN","message":"Resource not accessible by integration"}]});
             }
             self.copy_reads += 1;
             if self.has("empty-copy") {
@@ -1289,13 +1295,50 @@ fn a_copy_waits_for_a_last_draft_its_listing_shows_a_minute_after_the_copy() {
 
 #[test]
 fn a_copy_that_never_settles_or_cannot_be_counted_is_refused_and_deleted() {
+    // The copy's own answer, as GitHub gave it and as every refusal below quotes it.
+    let copy = format!(
+        r#"GitHub answered the copy {{"data":{{"copyProjectV2":{{"projectV2":{{"id":"PVT_{n}","number":{n},"title":"#,
+        n = TEMPLATE + 1
+    );
+    let empty = r#"{"data":{"repositoryOwner":{"projectV2":{"items":{"totalCount":0}}}}"#;
     for (fault, expected) in [
-        ("stalled-copy", "did not settle"),
-        ("empty-copy", "observed item counts [Some(0)"),
-        ("unread-count", "live board copy item count"),
+        (
+            "stalled-copy",
+            vec!["did not settle", copy.as_str(), "read 10: "],
+        ),
+        (
+            "empty-copy",
+            vec![
+                "observed item counts [Some(0)",
+                copy.as_str(),
+                // Every count read, each as GitHub answered it, in order.
+                &format!("its count reads [read 1: {empty}"),
+                &format!("read 10: {empty}"),
+            ],
+        ),
+        (
+            "unread-count",
+            vec![
+                "live board copy item count",
+                "Something went wrong while executing your query.",
+                "on read 1 of the live board copy",
+                copy.as_str(),
+                "its count reads []",
+            ],
+        ),
+        (
+            "errors-beside-count",
+            vec![
+                "Resource not accessible by integration",
+                r#"beside them it answered {"repositoryOwner":{"projectV2":{"items":{"totalCount":0}}}}"#,
+                copy.as_str(),
+            ],
+        ),
     ] {
         let (said, account) = failing_session(fault, "main");
-        assert!(said.contains(expected), "{fault}: {said}");
+        for expected in expected {
+            assert!(said.contains(expected), "{fault}: {expected}: {said}");
+        }
         // The copy this session made is gone, and the template is as it was.
         let account = account.lock().unwrap();
         assert_eq!(
