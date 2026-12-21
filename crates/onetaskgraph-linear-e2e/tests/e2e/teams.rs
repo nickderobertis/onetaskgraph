@@ -175,6 +175,10 @@ fn a_team_a_project_and_an_issue_the_credential_cannot_see_are_each_refused_nami
         PROJECT_STATUSES,
     );
     workspace.add_team("SECRET", "Secret Team", None, true);
+    workspace.add_issue(json!({
+        "id": "I-HIDDEN", "title": "Hidden plan issue", "content": "",
+        "status": {"category": "todo", "name": "Todo"}, "labels": [], "team": "SECRET",
+    }));
     workspace.hide_team("SECRET");
 
     // The team.
@@ -234,6 +238,37 @@ fn a_team_a_project_and_an_issue_the_credential_cannot_see_are_each_refused_nami
     ] {
         assert!(said.contains(part), "refused without {part:?}:\n{said}");
     }
+    assert_eq!(mutations_since(&workspace, from), Vec::<String>::new());
+
+    // An issue, read as a plan under `plans: issue`: a task written into it.
+    configure(
+        &sandbox,
+        &config,
+        json!({"team": "FIX", "plans": "issue", "status_mapping": mapping()}),
+    );
+    let said = refused(
+        &sandbox,
+        &[
+            "task",
+            "create",
+            "linear",
+            "--project",
+            "I-HIDDEN",
+            "--title",
+            "Never",
+            "--body-file",
+            &body,
+        ],
+    );
+    for part in [
+        "issue \"I-HIDDEN\"",
+        "may not exist, or may not be visible to this credential",
+        "FIX (Fixture)",
+        "nothing was written",
+    ] {
+        assert!(said.contains(part), "refused without {part:?}:\n{said}");
+    }
+    assert!(!said.contains("SECRET (Secret Team)"), "{said}");
     assert_eq!(mutations_since(&workspace, from), Vec::<String>::new());
 
     // A credential Linear rejects outright is a refusal of its own.
