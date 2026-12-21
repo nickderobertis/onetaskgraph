@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-status-options-v0.20.4...onetaskgraph-status-options-v0.21.0) - 2026-12-21
+
+### Added
+
+- *(github-projects)* record every GitHub request the board source sends where it is sent ([#4248](https://github.com/nickderobertis/onetaskgraph/pull/4248))
+
 ## [0.4.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-status-options-v0.3.12...onetaskgraph-status-options-v0.4.0) - 2026-10-10
 
 ### Added

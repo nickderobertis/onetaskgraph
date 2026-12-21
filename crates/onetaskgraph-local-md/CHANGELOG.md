@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.21.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-local-md-v0.20.4...onetaskgraph-local-md-v0.21.0) - 2026-12-21
+
+### Added
+
+- *(linear)* [**breaking**] keep a plan as one issue with its tasks and documents as sub-issues, and attach files ([#4251](https://github.com/nickderobertis/onetaskgraph/pull/4251))
+
 ## [0.18.3](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-local-md-v0.18.2...onetaskgraph-local-md-v0.18.3) - 2026-12-08
 
 ### Added
