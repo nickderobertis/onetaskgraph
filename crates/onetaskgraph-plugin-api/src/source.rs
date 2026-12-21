@@ -159,9 +159,11 @@ pub trait TaskSource: Send + Sync {
     ///
     /// Asked only of a source declaring [`Capabilities::assets`] native, before anything is
     /// written: the engine refuses a write carrying such a file to a source answering `false`,
-    /// naming the file. Defaulted to `true`, so a source that stores assets stores any file.
+    /// naming the file. Defaulted to `false`, so a source written when every asset was an
+    /// image refuses a file by name rather than receive one it never handled; a source that
+    /// stores any file answers `true`.
     fn stores_file_assets(&self) -> bool {
-        true
+        false
     }
 
     /// How `a`, a [`Task::version`] this source gave one of its tasks, stands to `b`, another

@@ -3,8 +3,8 @@
 //! A folder of Markdown keeps `report.html` beside the record whose content links it as
 //! `[report](./report.html)`, shows it typed by its extension and carries it byte for byte on a
 //! copy; a link to a file nobody gave as an asset is a person's own link and is left exactly as
-//! written; and a GitHub board, which stores images alone, refuses the record naming the file
-//! before it is sent any write.
+//! written; and a GitHub board, which stores images alone, and a plugin over the stdio protocol,
+//! which is sent images alone, each refuse the record naming the file before any write.
 
 use std::path::{Path, PathBuf};
 use std::process::Output;
@@ -56,6 +56,8 @@ struct Stores {
     back: PathBuf,
     inputs: PathBuf,
     board: onetaskgraph_e2e_support::fixtures::GitHubBoardFields,
+    /// What the stdio asset store was asked to write, one line per write.
+    peer_log: PathBuf,
 }
 
 impl Stores {
@@ -65,6 +67,7 @@ impl Stores {
         let back = sandbox.subdirectory("back");
         let inputs = sandbox.subdirectory("inputs");
         let (board_config, board) = github_projects_with_board(&sandbox);
+        let peer_log = sandbox.subdirectory("peer").join("writes.log");
         sandbox.secrets_file("GITHUB_PROJECTS_FIXTURE_TOKEN=test-token\n");
         for root in [&notes, &back] {
             std::fs::create_dir_all(root.join("projects")).expect("a projects folder");
@@ -78,6 +81,11 @@ impl Stores {
             "notes": {"plugin": "local-md", "config": {"root": notes}},
             "back": {"plugin": "local-md", "config": {"root": back}},
             "board": {"plugin": "github-projects", "config": board_config},
+            "peer": crate::assets::store(
+                &peer_log.with_file_name("records.json"),
+                &peer_log,
+                json!({"assets": "native"}),
+            ),
         })));
         Self {
             sandbox,
@@ -85,6 +93,7 @@ impl Stores {
             back,
             inputs,
             board,
+            peer_log,
         }
     }
 
@@ -261,4 +270,33 @@ fn a_github_board_refuses_a_file_that_is_not_an_image_by_name_before_any_write()
         .map(|(query, _)| query.clone())
         .collect();
     assert_eq!(mutations, Vec::<String>::new(), "nothing was sent to write");
+}
+
+#[test]
+fn a_plugin_over_the_stdio_protocol_is_refused_a_file_by_name_and_sent_no_write() {
+    let stores = Stores::new();
+    let report = stores.input("report.html", REPORT.as_bytes());
+    let id = stores.create(
+        "Evidence",
+        "The [full report](./report.html).\n",
+        &[&report],
+    );
+    let output = run(&stores.sandbox, &["task", "copy", &id, "--to", "peer"]);
+    let said = stderr(&output);
+    assert!(!output.status.success(), "{}", stdout(&output));
+    for part in [
+        "peer",
+        "report.html",
+        "image assets only",
+        "nothing was written",
+    ] {
+        assert!(said.contains(part), "refused without {part:?}:\n{said}");
+    }
+    let writes = std::fs::read_to_string(&stores.peer_log).unwrap_or_default();
+    assert_eq!(writes, "", "the peer was sent no write");
+    // The same record with an image in place of the file lands there.
+    let png = onetaskgraph_e2e_support::images::png(3, 50_000);
+    let shot = stores.input("shot.png", &png);
+    let id = stores.create("Pictured", "![shot](./shot.png)\n", &[&shot]);
+    succeeded(&stores.sandbox, &["task", "copy", &id, "--to", "peer"]);
 }

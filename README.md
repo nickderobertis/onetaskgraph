@@ -2317,8 +2317,9 @@ given, an asset of that name: every other such link is content like any other, s
 written before file assets existed reads and copies exactly as it did. A file is stored,
 listed, copied and rewritten as an image is — a `local-md` folder keeps it beside the record,
 and a Linear source uploads it as it uploads an image, rewrites the link to where Linear
-serves it, and reuses an unchanged upload by its digest — and a GitHub board, which stores
-images only, refuses a record carrying one, naming the file, before anything is written.
+serves it, and reuses an unchanged upload by its digest. A source that stores images only — a
+GitHub board, and a plugin hosted over the stdio protocol — refuses a record carrying a file,
+naming the source, the record and the file, before anything is written.
 
 `task create`, `task render`, `document create` and `document render` store an asset from
 `--asset PATH`, repeatable, under the file's base name:

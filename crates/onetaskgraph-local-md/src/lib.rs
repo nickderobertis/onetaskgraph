@@ -1433,6 +1433,10 @@ impl TaskSource for LocalMdSource {
     fn version_coverage(&self) -> onetaskgraph_plugin_api::VersionCoverage {
         onetaskgraph_plugin_api::VersionCoverage::whole()
     }
+    // Any file is stored as an image is: beside the record, or uploaded and linked.
+    fn stores_file_assets(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             projects: Support::Native,

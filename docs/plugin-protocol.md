@@ -1250,9 +1250,10 @@ asset takes it away at the destination too. Before it sends one, it has already 
 the record and the asset, a reference the source record does not hold, and — naming the source,
 the record and the asset — a destination that declared `assets` `"unsupported"`. A plugin must
 still refuse, with `{"kind": "refused"}` naming the asset, an entry whose `bytes` are absent
-with nothing recorded to reuse, and one whose `bytes` do not hash to its `sha256`. A plugin that
-stores images only refuses, the same way and naming the asset, every entry that is a file, before
-it writes anything.
+with nothing recorded to reuse, and one whose `bytes` do not hash to its `sha256`. A plugin hosted
+over this protocol is sent images alone: the engine refuses a write carrying a file to it, naming
+the source, the record and the file, before anything is written, because a plugin written when
+every asset was an image never handled one.
 
 A create from a template, and a regenerate, carrying assets are template operations, and are
 not carried (§4).

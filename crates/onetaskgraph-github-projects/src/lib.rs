@@ -16464,11 +16464,6 @@ impl TaskSource for GitHubProjectsSource {
     fn end_journal(&self) -> Option<WriteJournal> {
         Some(self.expected.end())
     }
-    // A board serves an issue's attachments as images alone, so a file that is not one is
-    // refused by name before any write.
-    fn stores_file_assets(&self) -> bool {
-        false
-    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             projects: Support::Native,

@@ -4891,6 +4891,10 @@ impl TaskSource for LinearSource {
     fn creates_projects(&self) -> bool {
         self.scope.is_none()
     }
+    // Any file is stored as an image is: beside the record, or uploaded and linked.
+    fn stores_file_assets(&self) -> bool {
+        true
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             projects: Support::Native,
