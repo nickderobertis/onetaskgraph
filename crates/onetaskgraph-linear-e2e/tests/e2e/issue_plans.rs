@@ -406,3 +406,64 @@ fn a_plan_copied_in_lands_as_an_issue_with_its_tasks_and_document_as_sub_issues_
     );
     assert_eq!(task["items"][0]["item"]["status"]["name"], "Done");
 }
+
+/// A workspace holding the Linear project `P-OTH` of the team `OTH`, beside the default team.
+fn two_teams() -> Value {
+    let mut held = empty();
+    held["projects"] = json!([{
+        "id": "P-OTH", "title": "Other work", "content": "Other work.",
+        "status": {"category": "todo", "name": "Planned"}, "labels": [], "_teams": ["OTH"],
+    }]);
+    held
+}
+
+#[test]
+fn a_sub_issue_lands_in_its_plan_issues_team_and_linear_project_whatever_the_source_names() {
+    let plan = Plan::new(two_teams());
+    plan.workspace.add_team("OTH", "Other", None, false);
+    // The plan made in `OTH`, filed in its Linear project `P-OTH`.
+    plan.configure(json!({"team": "OTH", "project": "P-OTH"}));
+    let first = plan.task("Draft the schema", "Write the schema down.\n", &[]);
+    let landed_first = landed(&plan.copy(&[]));
+    let project = landed_first["notes:launch"].clone();
+    let plan_row = plan.row(native(&project));
+    assert_eq!(plan_row["team"], "OTH", "{plan_row:#}");
+    assert_eq!(plan_row["project"], "P-OTH", "{plan_row:#}");
+
+    // Read and extended by a source naming the default team, and then by one naming none.
+    for (extra, title) in [
+        (json!({}), "Build the importer"),
+        (json!({"team": null}), "Load the rows"),
+    ] {
+        plan.configure(extra.clone());
+        let next = plan.task(title, &format!("{title}.\n"), &["--depends-on", &first]);
+        let landed = landed(&plan.copy(&[]));
+        let next_at = landed.get(&next).expect("the new task landed").clone();
+        let row = plan.row(native(&next_at));
+        assert_eq!(row["team"], "OTH", "{extra}: {row:#}");
+        assert_eq!(row["project"], "P-OTH", "{extra}: {row:#}");
+        assert_eq!(row["_parent"], json!(native(&project)), "{extra}: {row:#}");
+
+        // Its status is resolved in `OTH`, where the plan issue is.
+        let from = plan.workspace.served().len();
+        succeeded(&plan.sandbox, &["task", "status", "set", &next_at, "done"]);
+        let asked: Vec<Value> = plan
+            .workspace
+            .served()
+            .into_iter()
+            .skip(from)
+            .filter_map(|(_, variables)| variables.get("key").cloned())
+            .collect();
+        assert!(
+            !asked.is_empty() && asked.iter().all(|team| team == "OTH"),
+            "{extra}: the states asked for: {asked:?}"
+        );
+        let shown = answered(&plan.sandbox, &["task", "show", &next_at]);
+        assert_eq!(
+            shown["items"][0]["item"]["status"]["name"], "Done",
+            "{extra}"
+        );
+        let shown = answered(&plan.sandbox, &["project", "show", &project]);
+        assert_eq!(shown["items"][0]["item"]["title"], "Launch", "{extra}");
+    }
+}

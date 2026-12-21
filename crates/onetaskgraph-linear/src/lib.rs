@@ -5978,6 +5978,14 @@ impl TaskSource for LinearSource {
             };
             return match target {
                 Some(target) => self.in_team_of(target, resolve).await.map(|_| ()),
+                // A new item is placed in its plan issue's team, which this check is not told:
+                // with no team configured, the name is all that can be checked before the
+                // write resolves it where the item lands.
+                None if self.team.is_none() => self
+                    .statuses
+                    .name_for(category, ItemKind::Task)
+                    .map(|_| ())
+                    .map_err(|why| why.refusal(&self.name, category, ItemKind::Task)),
                 None => resolve.await.map(|_| ()),
             };
         }
