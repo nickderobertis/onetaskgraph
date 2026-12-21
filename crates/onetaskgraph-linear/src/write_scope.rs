@@ -14,13 +14,20 @@
 //!   names: each must be one of them, or nothing is sent. A project status belongs to the whole
 //!   workspace, so creating one is refused while the setting is given.
 //! - **`write_items: own`** writes only to the items this source created and the issues adopted
-//!   into a plan with `project copy --into`. Under it, every long form a write sends carries
-//!   [`OWNED_KEY`] in its slot, and every answer is read with it taken back off, so no caller and
-//!   no other part of this source ever sees it; an issue carrying [`ADOPTED_KEY`] is owned too.
-//!   A write to any other item — its fields, status, comments, attachments, parent, or a relation
-//!   at either end — is refused. A new issue created in a person's project, or under a person's
-//!   plan issue, is a write to the new issue alone, and is allowed. An item written only while the
-//!   setting was `any` carries no marker, and is not this source's under `own`.
+//!   into a plan with `project copy --into` — an issue carrying [`ADOPTED_KEY`]. A write to any
+//!   other item — its fields, status, comments, attachments, parent, or a relation at either end —
+//!   is refused. A new issue created in a person's project, or under a person's plan issue, is a
+//!   write to the new issue alone, and is allowed.
+//!
+//! **What this source created is told by the item's id, which no write changes and no person can
+//! edit.** A keyed create is sent under an id its `onetaskgraph.create_key` derives, and a copy's
+//! create under one its `onetaskgraph.origin` derives — [`LinearSource::create_id`](super::LinearSource),
+//! whatever `write_items` is — and under `own` any other create is sent under an id
+//! [`chosen_id`] tags, so nothing a source creates under `own` is locked out of it. An update
+//! sends no id, so writing to a person's item never makes it this source's, and nothing is added
+//! to an item's text for this. An item whose id shows none of this — one Linear chose the id of,
+//! created by hand while the setting was `any` among them — is refused under `own`, which is the
+//! safe direction; `project copy --into` adopts an issue as a plan.
 //!
 //! With neither set, nothing here runs and every request is what it was.
 //!
@@ -36,9 +43,83 @@ use serde_json::{Value, json};
 use super::plans::ADOPTED_KEY;
 use super::{Keep, LinearSource, Refusal, Under400, graphql, plans, slot};
 
-/// The reserved key every long form a `write_items: own` source writes carries in its slot,
-/// `true`: what tells this source later that it created the item.
-pub const OWNED_KEY: &str = "onetaskgraph.owned";
+/// The namespace a [`chosen_id`]'s tag is derived under: a fixed version-4 UUID of its own.
+const CHOSEN_ID_TAG: uuid::Uuid = uuid::Uuid::from_u128(0x6f1c_2d8e_93a4_4b57_8e0f_51d7_a6c3_b902);
+
+/// A fresh id for a create no key or origin chooses the id of, under `write_items: own`: a version-4 UUID of RFC 4122's
+/// variant whose first ten octets are unpredictable and whose last six are the first six of the
+/// version-5 UUID of those ten under [`CHOSEN_ID_TAG`] — so [`is_chosen_id`] tells it from an id
+/// Linear chose, which matches by chance one time in 2⁴⁸.
+pub(crate) fn chosen_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // `RandomState` is keyed from the operating system's randomness once per thread and moved on
+    // at every construction, so each seed differs within a process and between processes; the
+    // time, process and count beside it keep two seeds apart even if two keys were to agree.
+    let seed = |salt: u64| {
+        let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+        hasher.write_u128(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default(),
+        );
+        hasher.write_u32(std::process::id());
+        hasher.write_u64(COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        hasher.write_u64(salt);
+        hasher.finish()
+    };
+    let mut octets = [0_u8; 16];
+    octets[..8].copy_from_slice(&seed(0).to_be_bytes());
+    octets[8..].copy_from_slice(&seed(1).to_be_bytes());
+    octets[6] = (octets[6] & 0x0f) | 0x40;
+    octets[8] = (octets[8] & 0x3f) | 0x80;
+    let tag = uuid::Uuid::new_v5(&CHOSEN_ID_TAG, &octets[..10]);
+    octets[10..].copy_from_slice(&tag.as_bytes()[..6]);
+    uuid::Uuid::from_bytes(octets).hyphenated().to_string()
+}
+
+/// Whether `id` is one [`chosen_id`] chose.
+pub(crate) fn is_chosen_id(id: &str) -> bool {
+    let Ok(id) = uuid::Uuid::parse_str(id) else {
+        return false;
+    };
+    let octets = id.as_bytes();
+    octets[6] >> 4 == 4
+        && octets[8] & 0xc0 == 0x80
+        && uuid::Uuid::new_v5(&CHOSEN_ID_TAG, &octets[..10]).as_bytes()[..6] == octets[10..]
+}
+
+/// `variables`, of the mutation `query`, with every create that names no id of its own given a
+/// [`chosen_id`] — alias by alias in an aliased document. Every other variable is as it was.
+pub(crate) fn with_chosen_ids(query: &str, mut variables: Value) -> Value {
+    let inputs: Vec<String> = match graphql::decomposed(query) {
+        Some(singles) => singles
+            .into_iter()
+            .enumerate()
+            .filter(|(_, single)| creates(single))
+            .map(|(at, _)| format!("input_{at}"))
+            .collect(),
+        None if creates(query) => vec!["input".to_owned()],
+        None => Vec::new(),
+    };
+    for name in inputs {
+        if let Some(input) = variables.get_mut(&name).and_then(Value::as_object_mut)
+            && input.get("id").is_none_or(Value::is_null)
+        {
+            input.insert("id".to_owned(), Value::String(chosen_id()));
+        }
+    }
+    variables
+}
+
+/// Whether `single`, one root's mutation, creates an issue, a Linear project or a document.
+fn creates(single: &str) -> bool {
+    matches!(
+        root_of(single),
+        "issueCreate" | "projectCreate" | "documentCreate"
+    )
+}
 
 /// Which items a `linear` source may write; see [`LinearConfig`](super::LinearConfig)'s
 /// `write_items`.
@@ -226,12 +307,6 @@ fn targets_of(single: &str, variables: &Value) -> Vec<Target> {
     targets
 }
 
-/// Whether `metadata`, an item's raw slot, says this source created or adopted it.
-fn owned_by(metadata: &BTreeMap<String, Value>) -> bool {
-    metadata.get(OWNED_KEY) == Some(&Value::Bool(true))
-        || metadata.get(ADOPTED_KEY) == Some(&Value::Bool(true))
-}
-
 /// The raw slot of `long_form`, or an empty one.
 fn raw_slot(long_form: Option<&str>) -> BTreeMap<String, Value> {
     long_form
@@ -271,9 +346,35 @@ impl LinearSource {
         self.write_teams.is_some() || self.write_items == WriteItems::Own
     }
 
-    /// Whether long forms a write sends carry [`OWNED_KEY`].
-    pub(crate) fn stamps_ownership(&self) -> bool {
-        self.write_items == WriteItems::Own
+    /// Whether the item at `id`, whose raw slot is `metadata`, is one this source created — its
+    /// id one [`chosen_id`] chose, or one its create key or its origin derives — or an issue
+    /// adopted with `project copy --into`.
+    fn owned_by(&self, id: &str, metadata: &BTreeMap<String, Value>) -> bool {
+        if metadata.get(ADOPTED_KEY) == Some(&Value::Bool(true)) || is_chosen_id(id) {
+            return true;
+        }
+        let derived_from = |key: uuid::Uuid| {
+            super::linear_ids_of_key(&key.hyphenated().to_string())
+                .is_ok_and(|ids| ids.iter().any(|derived| derived.eq_ignore_ascii_case(id)))
+        };
+        let keyed = metadata
+            .get(onetaskgraph_plugin_api::MetadataKey::CREATE_KEY)
+            .and_then(Value::as_str)
+            .and_then(|key| uuid::Uuid::parse_str(key).ok())
+            .is_some_and(derived_from);
+        keyed
+            || metadata
+                .get(onetaskgraph_plugin_api::TaskQuery::ORIGIN_KEY)
+                .and_then(Value::as_str)
+                .is_some_and(|origin| {
+                    [
+                        onetaskgraph_plugin_api::MetadataRecord::Task,
+                        onetaskgraph_plugin_api::MetadataRecord::Project,
+                        onetaskgraph_plugin_api::MetadataRecord::Document,
+                    ]
+                    .into_iter()
+                    .any(|record| derived_from(self.origin_key(record, origin)))
+                })
     }
 
     /// Refuse `query`, a mutation sent with `variables`, when it reaches anything outside the
@@ -302,6 +403,42 @@ impl LinearSource {
                 }
             }
         }
+        self.hold_targets(targets).await
+    }
+
+    /// Refuse, before any of it is sent, a relation write of `near` — deleting each relation
+    /// `deleted` names, creating one to each of `created` — that reaches anything outside the
+    /// configured scope: its mutations are sent one by one, so each one's own hold would let the
+    /// ones before a refused one land. Project relations when `projects`, issue relations
+    /// otherwise.
+    pub(crate) async fn hold_relation_writes(
+        &self,
+        projects: bool,
+        near: &str,
+        deleted: &[&str],
+        created: &[&str],
+    ) -> Result<(), SourceError> {
+        if !self.scoped() || (deleted.is_empty() && created.is_empty()) {
+            return Ok(());
+        }
+        let item = |id: &str| match projects {
+            true => Item::Project(id.to_owned()),
+            false => Item::Issue(id.to_owned()),
+        };
+        let mut targets: Vec<Target> = deleted
+            .iter()
+            .map(|id| {
+                Target::Item(match projects {
+                    true => Item::ProjectRelation((*id).to_owned()),
+                    false => Item::IssueRelation((*id).to_owned()),
+                })
+            })
+            .collect();
+        if !created.is_empty() {
+            targets.push(Target::Item(item(near)));
+            targets.extend(created.iter().map(|far| Target::Item(item(far))));
+        }
+        targets.dedup();
         self.hold_targets(targets).await
     }
 
@@ -465,7 +602,7 @@ impl LinearSource {
         }
     }
 
-    /// A scope read, answered as Linear stored it — with [`OWNED_KEY`] still in each slot — or
+    /// A scope read, answered as Linear stored it — each slot as it is stored — or
     /// `None` when `missing` says the item is not there.
     async fn read_stored(
         &self,
@@ -528,6 +665,7 @@ impl LinearSource {
                 {
                     teams.push(team.to_owned());
                 }
+                let owned = self.owned_by(id, &raw_slot(document["content"].as_str()));
                 vec![Held {
                     id: id.clone(),
                     alias: None,
@@ -536,7 +674,7 @@ impl LinearSource {
                         .and_then(Value::as_str)
                         .map(str::to_owned),
                     teams,
-                    owned: owned_by(&raw_slot(document["content"].as_str())),
+                    owned,
                 }]
             }
             Item::Comment(id) => {
@@ -611,8 +749,10 @@ impl LinearSource {
             return Ok(None);
         };
         let issue = &data["issue"];
+        let held_id = issue["id"].as_str().unwrap_or(id);
+        let owned = self.owned_by(held_id, &raw_slot(issue["description"].as_str()));
         Ok(Some(Held {
-            id: issue["id"].as_str().unwrap_or(id).to_owned(),
+            id: held_id.to_owned(),
             alias: issue["identifier"].as_str().map(str::to_owned),
             within: None,
             teams: issue
@@ -620,7 +760,7 @@ impl LinearSource {
                 .and_then(Value::as_str)
                 .map(|key| vec![key.to_owned()])
                 .unwrap_or_default(),
-            owned: owned_by(&raw_slot(issue["description"].as_str())),
+            owned,
         }))
     }
 
@@ -636,12 +776,13 @@ impl LinearSource {
             return Ok(None);
         };
         let project = &data["project"];
+        let owned = self.owned_by(id, &raw_slot(project["content"].as_str()));
         Ok(Some(Held {
             id: id.to_owned(),
             alias: None,
             within: None,
             teams: keys_of(project.pointer("/teams/nodes")),
-            owned: owned_by(&raw_slot(project["content"].as_str())),
+            owned,
         }))
     }
 }
@@ -656,19 +797,61 @@ const fn noun_of_owner(item: &Item) -> &'static str {
     }
 }
 
-/// `long_form`'s slot with [`OWNED_KEY`] taken off, as every answer is read: `None` when it held
-/// no such key, and otherwise the slot it holds without it — empty when that was all it held.
-pub(crate) fn without_owned(metadata: &BTreeMap<String, Value>) -> Option<BTreeMap<String, Value>> {
-    metadata.contains_key(OWNED_KEY).then(|| {
-        let mut rest = metadata.clone();
-        rest.remove(OWNED_KEY);
-        rest
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_chosen_id_is_a_fresh_v4_uuid_told_from_any_other() {
+        let chosen: Vec<String> = (0..64).map(|_| chosen_id()).collect();
+        for id in &chosen {
+            let parsed = uuid::Uuid::parse_str(id).expect("a UUID");
+            assert_eq!(parsed.get_version_num(), 4, "{id}");
+            assert_eq!(parsed.get_variant(), uuid::Variant::RFC4122, "{id}");
+            assert!(is_chosen_id(id), "{id}");
+        }
+        let distinct: std::collections::BTreeSet<_> = chosen.iter().collect();
+        assert_eq!(distinct.len(), chosen.len(), "every chosen id is fresh");
+        // An id Linear chose, one a create key derives, one with its tag's last digit changed,
+        // and anything that is not a UUID are not.
+        let mut altered = chosen[0].clone();
+        let last = altered.pop().expect("a digit");
+        altered.push(if last == '0' { '1' } else { '0' });
+        for other in [
+            "4a6992b3-0c1d-4e5f-8a7b-9c0d1e2f3a4b",
+            &super::super::linear_id_of_key("6ba7b810-9dad-51d1-80b4-00c04fd430c8").expect("an id"),
+            &altered,
+            "I-PERSON",
+        ] {
+            assert!(!is_chosen_id(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn only_a_create_naming_no_id_is_given_one() {
+        let chosen = with_chosen_ids(
+            graphql::ISSUE_CREATE,
+            json!({"input": {"title": "New", "teamId": "T"}}),
+        );
+        assert!(is_chosen_id(chosen["input"]["id"].as_str().expect("an id")));
+        let keyed = json!({"input": {"title": "New", "id": "a-keyed-id"}});
+        assert_eq!(with_chosen_ids(graphql::ISSUE_CREATE, keyed.clone()), keyed);
+        let update = json!({"id": "I-1", "input": {"title": "Renamed"}});
+        assert_eq!(
+            with_chosen_ids(graphql::ISSUE_UPDATE, update.clone()),
+            update
+        );
+        // Alias by alias in an aliased document.
+        let aliased = with_chosen_ids(
+            &graphql::aliased(graphql::ISSUE_CREATE, 2),
+            json!({"input_0": {"title": "One", "id": "a-keyed-id"},
+                   "input_1": {"title": "Two"}}),
+        );
+        assert_eq!(aliased["input_0"]["id"], "a-keyed-id");
+        assert!(is_chosen_id(
+            aliased["input_1"]["id"].as_str().expect("an id")
+        ));
+    }
 
     #[test]
     fn each_write_names_its_targets_and_an_unknown_root_is_refused() {

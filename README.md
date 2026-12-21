@@ -2718,14 +2718,18 @@ sources:
   status belongs to the whole workspace, so `sources fields --apply` creating one is refused while
   the setting is given. An empty list is refused when the configuration is read.
 - **`write_items: own`** writes only to the items this source created and to issues adopted with
-  `project copy --into`. Under it every item this source creates carries the reserved
-  `onetaskgraph.owned` in its metadata slot — no read shows it, and `metadata set` refuses it —
-  and a write to any other item is refused before anything is sent, naming the item and
-  `config.write_items`: its fields, status, metadata, content, comments, attachments, parent, and
-  a relation at either end. A hand-made sub-issue of an adopted plan is a person's, and is refused
-  too. A new issue created in a person's Linear project, or under a person's plan issue, is a
-  write to the new issue alone, and lands. An item written only while the setting was `any`
-  carries no key, so it is not this source's under `own`.
+  `project copy --into`, and a write to any other item is refused before anything is sent, naming
+  the item and `config.write_items`: its fields, status, metadata, content, comments,
+  attachments, parent, and a relation at either end. A hand-made sub-issue of an adopted plan is a
+  person's, and is refused too. A new issue created in a person's Linear project, or under a
+  person's plan issue, is a write to the new issue alone, and lands. What this source created is
+  told by the item's id, which no write changes and no person can edit: one its
+  `onetaskgraph.create_key` or `onetaskgraph.origin` derives — every copy's create, whatever the
+  setting — or, for any other create made under `own`, a fresh one this source tags as its own.
+  So writing to a person's item never makes it writable, and nothing is added to an item's
+  content or metadata for this. An item whose id shows none of this — one created by hand with
+  `task create` while the setting was `any`, say — is refused under `own`; to bring an existing
+  issue in as a plan, adopt it with `project copy --into`.
 
 ### A local cache of a remote source
 

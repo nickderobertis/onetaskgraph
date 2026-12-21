@@ -822,6 +822,84 @@ fn a_copy_out_of_a_private_folder_gives_a_public_linear_no_id_derived_from_it() 
     }
 }
 
+/// Under `write_items: own` the same copy still gives Linear no id derived from the private item:
+/// each create is sent under a fresh id the source chose — which is how it tells the issue is its
+/// own — and the issue then takes a write under `own`, from a fresh process.
+#[test]
+fn under_write_items_own_a_copy_out_of_a_private_folder_sends_a_fresh_id_and_then_writes_it() {
+    let derived = first_task_ids();
+    let mut plan = Plan::over(Vec::new(), &[], false);
+    plan.reconfigure(|sources| {
+        sources["notes"]["visibility"] = json!("private");
+        sources["dest"]["config"]["write_items"] = json!("own");
+    });
+    // As the journey above: a write policy passing everything, which this one is not about.
+    plan.sandbox.project_document(
+        &serde_json::to_string_pretty(&json!({
+            "sources": plan.sources,
+            "write_policy": {
+                "check_command": ["python3", "-c",
+                    "import sys; sys.stdin.read(); print('{\"verdict\": \"pass\"}')"],
+                "visibility_command": ["python3", "-c",
+                    "import sys; sys.stdin.read(); print('{\"visibility\": \"public\"}')"],
+            },
+        }))
+        .expect("a document"),
+    );
+    let mut chosen = Vec::new();
+    for (source, flags) in [
+        ("notes:first", &["--no-link"][..]),
+        ("notes:second", &[][..]),
+    ] {
+        let mut arguments = vec!["task", "copy", source, "--to", "dest", "--json"];
+        arguments.extend(flags);
+        let (copied, served) = plan.ok(&arguments);
+        let landed_as = landed(&copied, source);
+        let sent: Vec<&Value> = served
+            .iter()
+            .filter(|(query, _)| query == onetaskgraph_linear::graphql::ISSUE_CREATE)
+            .map(|(_, variables)| &variables["input"])
+            .collect();
+        assert_eq!(sent.len(), 1, "{source}");
+        let id = sent[0]["id"]
+            .as_str()
+            .unwrap_or_else(|| panic!("{source}: the create names its id: {}", sent[0]));
+        assert_eq!(landed_as, format!("dest:{id}"), "{source}");
+        assert!(
+            !derived.iter().any(|derived| derived == id),
+            "{id} is no id derived from notes:first"
+        );
+        let held = plan.show("task", &landed_as);
+        for key in ["onetaskgraph.origin", "onetaskgraph.create_key"] {
+            assert!(held["metadata"].get(key).is_none(), "{key}: {held}");
+        }
+        let name = source.trim_start_matches("notes:");
+        let everything = format!("{sent:?}{held}");
+        assert!(
+            !everything.contains(source) && !everything.contains(&format!("{name}.md")),
+            "nothing names the private record: {everything}"
+        );
+        chosen.push((landed_as, id.to_owned()));
+    }
+    assert_ne!(chosen[0].1, chosen[1].1, "each create's id is fresh");
+    // Each issue is this source's under `own`: a write of it lands.
+    for (landed_as, _) in &chosen {
+        let (_, served) = plan.ok(&[
+            "task",
+            "metadata",
+            "set",
+            landed_as,
+            "team.note",
+            "\"own\"",
+            "--json",
+        ]);
+        assert!(
+            !mutations(&served).is_empty(),
+            "the write of {landed_as} was sent: {served:?}"
+        );
+    }
+}
+
 /// A create under its origin's key whose answer is lost after Linear stored it fails the copy
 /// without another id being tried, and the next copy — inside the lag window, so no listing shows
 /// the issue — finds that issue by the id it was sent under and creates nothing.

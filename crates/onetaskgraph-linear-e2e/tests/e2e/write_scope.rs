@@ -13,7 +13,9 @@
 //! and creates the plan's task under it; a person's issue — and the sub-issue they made by hand
 //! under the adopted one — is refused every write, nothing sent, while the created task and the
 //! adopted issue take every write from a fresh process, and a new issue is filed in a person's
-//! Linear project.
+//! Linear project. What it created is told by the item's id: an item copied in under `any` is
+//! its own under `own`, and an item Linear chose the id of — a person's, or one this source
+//! created by hand under `any` — is refused, however this source wrote to it.
 
 use serde_json::{Value, json};
 
@@ -407,16 +409,11 @@ fn write_items_own_refuses_a_persons_issues_and_writes_what_it_created_or_adopte
     let at = landed(&report);
     assert_eq!(at["notes:launch"], "linear:I-OWN", "{report:#}");
     let (first, second) = (at[&first].clone(), at[&second].clone());
-    // A copy of the unchanged plan writes nothing: the key that marks what this source created
-    // is its own, and changes nothing a copy compares.
+    // A copy of the unchanged plan writes nothing: what tells this source made an item is its id,
+    // which changes nothing a copy compares.
     let from = plan.workspace.served().len();
     plan.copy(&[]);
     assert_eq!(mutations_since(&plan.workspace, from), Vec::<String>::new());
-    let shown = answered(&plan.sandbox, &["task", "show", &first]);
-    assert!(
-        !shown.to_string().contains("onetaskgraph.owned"),
-        "no read shows the ownership key: {shown:#}"
-    );
 
     // A person's issue, and the sub-issue they made by hand under the adopted one: every write.
     let naming = [
@@ -578,4 +575,222 @@ fn write_items_own_files_a_new_issue_in_a_persons_project_and_refuses_the_person
         .to_vec()],
         &["Linear project P-PERSON", "config.write_items is `own`"],
     );
+}
+
+/// The qualified id a create verb printed.
+fn created(sandbox: &Sandbox, arguments: &[&str]) -> String {
+    succeeded(sandbox, arguments).trim().to_owned()
+}
+
+/// A Linear project, an issue, a second issue and a document in it, each created with its verb
+/// from `body`; their qualified ids.
+fn create_each(sandbox: &Sandbox, body: &str, prefix: &str) -> (String, String, String, String) {
+    let project = created(
+        sandbox,
+        &[
+            "project",
+            "create",
+            "linear",
+            "--id",
+            &format!("{prefix}-plan"),
+            "--title",
+            &format!("{prefix} project"),
+            "--body-file",
+            body,
+        ],
+    );
+    let [task, other] = ["issue", "other issue"].map(|title| {
+        created(
+            sandbox,
+            &[
+                "task",
+                "create",
+                "linear",
+                "--project",
+                native(&project),
+                "--title",
+                &format!("{prefix} {title}"),
+                "--body-file",
+                body,
+            ],
+        )
+    });
+    let notes = created(
+        sandbox,
+        &[
+            "document",
+            "create",
+            "linear",
+            "--project",
+            native(&project),
+            "--title",
+            &format!("{prefix} notes"),
+            "--body-file",
+            body,
+        ],
+    );
+    (project, task, other, notes)
+}
+
+/// The metadata write of a Linear project or a document `item`, as its argument list.
+fn metadata_write(kind: &str, item: &str) -> Vec<String> {
+    [kind, "metadata", "set", item, "team.note", "\"own\""]
+        .map(str::to_owned)
+        .to_vec()
+}
+
+#[test]
+fn write_items_own_tells_what_it_created_by_id_and_refuses_what_it_only_wrote() {
+    let mut held = empty();
+    held["tasks"] = json!([
+        {"id": "I-PERSON", "title": "Someone's issue", "content": "Theirs.\n",
+         "status": {"category": "todo", "name": "Todo"}, "labels": []},
+    ]);
+    held["projects"] = json!([
+        {"id": "P-PERSON", "title": "Someone's project", "content": "Theirs.\n",
+         "status": {"name": "Planned", "category": "todo"}, "labels": []},
+    ]);
+    held["documents"] = json!([
+        {"id": "D-PERSON", "title": "Someone's notes", "content": "Theirs.\n",
+         "project": "P-PERSON"},
+    ]);
+    held["comments"] = json!([comment("C-PERSON", "I-PERSON")]);
+    let plan = Plan::new(held);
+    let sandbox = &plan.sandbox;
+    let body = file(sandbox, "ours.md", "Ours.\n");
+    let any = json!({"plans": "project"});
+    plan.configure(any.clone());
+
+    // Under `any`, the default: a plan copied in, each item under the id its origin derives; an
+    // issue, a project and a document created by hand, each under an id Linear chose; and a
+    // person's issue, project and document each written — none of which makes them this
+    // source's.
+    let step = plan.task("Draft the schema", "Write the schema down.\n", &[]);
+    let design = plan.design();
+    let at = landed(&plan.copy(&[]));
+    let (copied_plan, copied_step, copied_design) = (
+        at["notes:launch"].clone(),
+        at[&step].clone(),
+        at[&design].clone(),
+    );
+    let from = plan.workspace.served().len();
+    let (by_hand, by_hand_task, _, by_hand_notes) = create_each(sandbox, &body, "Earlier");
+    let sent_ids: Vec<Value> = plan.workspace.served()[from..]
+        .iter()
+        .filter(|(query, _)| query.trim_start().starts_with("mutation"))
+        .filter_map(|(_, variables)| variables["input"].get("id").cloned())
+        .collect();
+    assert_eq!(
+        sent_ids,
+        Vec::<Value>::new(),
+        "under `any` a create by hand names no id, as it always did"
+    );
+    for arguments in [
+        vec![
+            "task",
+            "update",
+            "linear:I-PERSON",
+            "--title",
+            "Touched under any",
+        ],
+        vec!["task", "content", "set", "linear:I-PERSON", "--file", &body],
+        vec![
+            "project",
+            "metadata",
+            "set",
+            "linear:P-PERSON",
+            "team.note",
+            "\"any\"",
+        ],
+        vec![
+            "document",
+            "metadata",
+            "set",
+            "linear:D-PERSON",
+            "team.note",
+            "\"any\"",
+        ],
+    ] {
+        succeeded(sandbox, &arguments);
+    }
+
+    // Under `own`: an issue, a project and a document created by hand, each under an id this
+    // source chose, with nothing added to what it stores.
+    let mut own = any;
+    own["write_items"] = json!("own");
+    plan.configure(own);
+    let (project, task, other, notes) = create_each(sandbox, &body, "Ours");
+    let stored = plan.row(native(&task));
+    assert!(
+        !stored.to_string().contains("onetaskgraph"),
+        "the created issue holds only what it was given: {stored:#}"
+    );
+
+    // Every write of what this source created lands, each from a fresh process — created by
+    // hand under `own`, and copied in under `any` alike.
+    for (issue, beside) in [(&task, &other), (&copied_step, &task)] {
+        let comment = comment_added(sandbox, issue);
+        all_landed(
+            sandbox,
+            &issue_writes(sandbox, native(issue), &comment, native(beside)),
+        );
+        assert_eq!(plan.row(native(issue))["title"], "Renamed");
+    }
+    all_landed(
+        sandbox,
+        &[
+            metadata_write("project", &project),
+            metadata_write("project", &copied_plan),
+            metadata_write("document", &notes),
+            metadata_write("document", &copied_design),
+        ],
+    );
+    // A copy of the changed plan rewrites what it made under `any`, onto the same issue.
+    std::fs::write(
+        plan.file_holding("Write the schema down.").0,
+        "---\ntitle: Draft the schema\nstatus: todo\nproject: launch\n---\nWrite it all down.\n",
+    )
+    .expect("an edit");
+    let from = plan.workspace.served().len();
+    let report = plan.copy(&[]);
+    assert!(
+        !mutations_since(&plan.workspace, from).is_empty(),
+        "the changed plan was written: {report:#}"
+    );
+    assert_eq!(landed(&report)[&step], copied_step, "{report:#}");
+
+    // What Linear chose the id of is not this source's, whatever wrote it: a person's issue,
+    // project and document, each written under `any`, and what this source created by hand
+    // under `any` — every write refused, nothing sent.
+    let naming = [
+        "config.write_items is `own`",
+        "neither one this source created",
+    ];
+    for (issue, comment) in [("I-PERSON", "C-PERSON"), (native(&by_hand_task), "")] {
+        let mut writes = issue_writes(sandbox, issue, comment, native(&task));
+        if comment.is_empty() {
+            // It holds no comment to edit or delete.
+            writes.retain(|arguments| !matches!(arguments[2].as_str(), "edit" | "delete"));
+        }
+        all_refused(
+            sandbox,
+            &plan.workspace,
+            &writes,
+            &[&naming[..], &[issue]].concat(),
+        );
+    }
+    for (kind, item) in [
+        ("project", "linear:P-PERSON"),
+        ("document", "linear:D-PERSON"),
+        ("project", by_hand.as_str()),
+        ("document", by_hand_notes.as_str()),
+    ] {
+        all_refused(
+            sandbox,
+            &plan.workspace,
+            &[metadata_write(kind, item)],
+            &[&naming[..], &[native(item)]].concat(),
+        );
+    }
+    assert_eq!(plan.row("I-PERSON")["title"], "Touched under any");
 }

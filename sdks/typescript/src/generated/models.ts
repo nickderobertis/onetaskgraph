@@ -7250,12 +7250,14 @@ write_teams?: (LinearTeam[] | null)
  * Which items this source writes: `any`, the default — every item the credential can — or
  * `own` — only items this source created, and issues adopted with `project copy --into`.
  *
- * Under `own` every item this source creates carries a reserved key in its metadata slot,
- * which no read shows and no caller can set, and an item without it — its fields, status,
- * comments, attachments, parent, or a relation at either end — is refused before anything is
- * sent, naming the item and this setting. Creating a new issue in an existing project, or
- * under an existing plan issue, is allowed. An item written only while this was `any`
- * carries no key.
+ * Under `own` a write to any other item — its fields, status, comments, attachments, parent,
+ * or a relation at either end — is refused before anything is sent, naming the item and this
+ * setting. Creating a new issue in an existing project, or under an existing plan issue, is
+ * allowed. What this source created is told by the item's id, which no write changes: one
+ * its create key or origin derives, or, under `own`, one this source chose — so writing to
+ * a person's item never makes it this source's. An item Linear chose the id of, created by
+ * hand while this was `any` among them, is refused under `own`; `project copy --into` adopts
+ * an issue as a plan.
  */
 write_items?: ("any" | "own")
 }

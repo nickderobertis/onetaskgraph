@@ -607,7 +607,7 @@ mod teams;
 mod write_scope;
 pub use plans::{ADOPTED_KEY, DESIGN_TITLE_PREFIX, Plans};
 pub use teams::StatusTeam;
-pub use write_scope::{OWNED_KEY, WriteItems};
+pub use write_scope::WriteItems;
 
 /// The plugin kind a `linear` source's `plugin:` field names.
 pub const KIND: &str = "linear";
@@ -1420,12 +1420,14 @@ pub struct LinearConfig {
     /// Which items this source writes: `any`, the default — every item the credential can — or
     /// `own` — only items this source created, and issues adopted with `project copy --into`.
     ///
-    /// Under `own` every item this source creates carries a reserved key in its metadata slot,
-    /// which no read shows and no caller can set, and an item without it — its fields, status,
-    /// comments, attachments, parent, or a relation at either end — is refused before anything is
-    /// sent, naming the item and this setting. Creating a new issue in an existing project, or
-    /// under an existing plan issue, is allowed. An item written only while this was `any`
-    /// carries no key.
+    /// Under `own` a write to any other item — its fields, status, comments, attachments, parent,
+    /// or a relation at either end — is refused before anything is sent, naming the item and this
+    /// setting. Creating a new issue in an existing project, or under an existing plan issue, is
+    /// allowed. What this source created is told by the item's id, which no write changes: one
+    /// its create key or origin derives, or, under `own`, one this source chose — so writing to
+    /// a person's item never makes it this source's. An item Linear chose the id of, created by
+    /// hand while this was `any` among them, is refused under `own`; `project copy --into` adopts
+    /// an issue as a plan.
     write_items: WriteItems,
 }
 
@@ -2998,6 +3000,12 @@ impl LinearSource {
         if mutation {
             self.hold_to_scope(query, &variables).await?;
         }
+        // Under `write_items: own` every create is sent under an id this source chose, which is
+        // how it later tells what it created; see `write_scope`.
+        let variables = match mutation && self.write_items == WriteItems::Own {
+            true => write_scope::with_chosen_ids(query, variables),
+            false => variables,
+        };
         // A write may change which items record an origin, so nothing read ahead outlives it.
         if mutation {
             self.forget_origins_ahead(false);
@@ -3008,7 +3016,7 @@ impl LinearSource {
         // in it, each long form sent ends in the block this source writes now — composed, or
         // refused, before anything is sent — and each one answered is read back out of both.
         let assigning = assignees::carried(&variables);
-        let variables = self.sent(variables, mutation && self.stamps_ownership())?;
+        let variables = self.sent(variables)?;
         let answered = self
             .answer_using(
                 self.client.get_or_init(reqwest::Client::new),
@@ -4409,6 +4417,11 @@ impl LinearSource {
             .collect();
         let mut kept = std::collections::BTreeSet::new();
         let mut cursor: Option<Cursor> = None;
+        // Held to `write_teams` and `write_items`, the deletes wait until every page is read, so
+        // the whole difference is held before any of it is sent: a write the scope refuses part
+        // of sends none of it. With neither set, each is sent as it is found, as it always was.
+        let scoped = self.scoped();
+        let mut held_deletes: Vec<(&str, MutationRoot, String)> = Vec::new();
         // A created issue holds no relation to reconcile, so its creates may wait for the
         // copy's `finish_writes` and go with every other's in one request.
         let deferred = matches!(held, HeldRelations::None)
@@ -4495,6 +4508,10 @@ impl LinearSource {
                         MutationRoot::IssueRelationDelete,
                     )
                 };
+                if scoped {
+                    held_deletes.push((query, mutation, id.to_owned()));
+                    continue;
+                }
                 let deleted = self.send(query, json!({"id":id})).await?;
                 mutation_payload(&deleted, mutation)?;
                 self.unknown_version(near);
@@ -4502,6 +4519,29 @@ impl LinearSource {
             if let Some(next) = page_next(&relations)? {
                 cursor = Some(next);
                 answered = Some(Value::Null);
+            }
+        }
+        if scoped {
+            let created: Vec<&str> = edges
+                .iter()
+                .filter_map(|edge| {
+                    let far = self.relation_target(edge, kind)?;
+                    let key = (far.to_owned(), issue_relation_type(edge.kind).to_owned());
+                    (!(matches!(kind, WriteKind::Task) && kept.contains(&key))).then_some(far)
+                })
+                .collect();
+            let deleted: Vec<&str> = held_deletes.iter().map(|(_, _, id)| id.as_str()).collect();
+            self.hold_relation_writes(
+                matches!(kind, WriteKind::Project),
+                &near.0,
+                &deleted,
+                &created,
+            )
+            .await?;
+            for (query, mutation, id) in held_deletes {
+                let deleted = self.send(query, json!({"id":id})).await?;
+                mutation_payload(&deleted, mutation)?;
+                self.unknown_version(near);
             }
         }
         // Linear requires an anchor at each end of a project relation and validates both
@@ -8834,12 +8874,9 @@ impl LinearSource {
     /// writes now — after the `Fields` section its metadata shows, when it shows one — whatever
     /// spelling the long form held it in. Or the refusal of a long form that would be stored ending
     /// in what a read takes for that block, or of a value no `Fields` section can show.
-    ///
-    /// With `stamp`, every long form is sent carrying [`write_scope::OWNED_KEY`] in its slot: what
-    /// a `write_items: own` source's every write sends, which [`Self::received`] takes back off.
-    fn sent(&self, value: Value, stamp: bool) -> Result<Value, SourceError> {
+    fn sent(&self, value: Value) -> Result<Value, SourceError> {
         let Value::Object(variables) = value else {
-            return self.sent_for(value, None, stamp);
+            return self.sent_for(value, None);
         };
         // A mutation names the item it writes as `id` beside its `input`, or as `id_<n>` beside
         // `input_<n>` in an aliased document; a create names none, or its own id inside `input`.
@@ -8858,19 +8895,14 @@ impl LinearSource {
                 .strip_prefix("input")
                 .and_then(|suffix| targets.get(suffix).cloned())
                 .or_else(|| held.get("id").and_then(Value::as_str).map(str::to_owned));
-            sent.insert(name, self.sent_for(held, target.as_deref(), stamp)?);
+            sent.insert(name, self.sent_for(held, target.as_deref())?);
         }
         Ok(Value::Object(sent))
     }
 
     /// `value`, every body in it sent for the item `target` — after the markup reads that item's
     /// own last stored body, or an empty one for a create or an item this source has not read.
-    fn sent_for(
-        &self,
-        value: Value,
-        target: Option<&str>,
-        stamp: bool,
-    ) -> Result<Value, SourceError> {
+    fn sent_for(&self, value: Value, target: Option<&str>) -> Result<Value, SourceError> {
         transported(value, &|key, body| {
             if let Some(markup) = self.body_markup.get() {
                 let stored = target.and_then(|id| {
@@ -8883,7 +8915,7 @@ impl LinearSource {
                 let _ = markup.read(stored.as_deref().unwrap_or_default());
             }
             if LONG_FORM_MEMBERS.contains(&key) {
-                self.sent_long_form(body, stamp)
+                self.sent_long_form(body)
             } else {
                 Ok(self
                     .body_markup
@@ -8895,37 +8927,28 @@ impl LinearSource {
 
     /// One long form as it is sent: its content in the engine's markup, then its tail composed
     /// afresh from the metadata it holds.
-    fn sent_long_form(&self, long_form: &str, stamp: bool) -> Result<String, SourceError> {
+    fn sent_long_form(&self, long_form: &str) -> Result<String, SourceError> {
         let markup = self.body_markup.get();
         let written =
             |text: &str| markup.map_or_else(|| text.to_owned(), |markup| markup.written(text));
-        let (content, mut metadata) = match slot::tail(long_form)? {
-            Some(tail) => (&long_form[..tail.start], tail.metadata(long_form)?),
-            None => {
-                let sent = written(long_form);
-                // Content holding no metadata, whose authored block the markup writes as one a
-                // read would take for this source's own, would read back as metadata: nothing is
-                // sent.
-                if slot::tail(&sent)?.is_some() {
-                    return Err(SourceError::Refused {
-                        message: format!(
-                            "this content ends in an expandable block source {} would read back \
-                             as its own metadata block, so it would not read back as content; \
-                             next: change how the content ends, or give the item metadata",
-                            self.name
-                        ),
-                    });
-                }
-                if !stamp {
-                    return Ok(sent);
-                }
-                (long_form, std::collections::BTreeMap::new())
+        let Some(tail) = slot::tail(long_form)? else {
+            let sent = written(long_form);
+            // Content holding no metadata, whose authored block the markup writes as one a read
+            // would take for this source's own, would read back as metadata: nothing is sent.
+            if slot::tail(&sent)?.is_some() {
+                return Err(SourceError::Refused {
+                    message: format!(
+                        "this content ends in an expandable block source {} would read back as \
+                         its own metadata block, so it would not read back as content; next: \
+                         change how the content ends, or give the item metadata",
+                        self.name
+                    ),
+                });
             }
+            return Ok(sent);
         };
-        if stamp {
-            metadata.insert(write_scope::OWNED_KEY.to_owned(), Value::Bool(true));
-        }
-        let mut above = written(content);
+        let metadata = tail.metadata(long_form)?;
+        let mut above = written(&long_form[..tail.start]);
         if slot::leaves_fence_open(&above) {
             return Err(open_fence_refusal());
         }
@@ -8986,25 +9009,6 @@ impl LinearSource {
                 return Ok(read(body));
             }
             Ok(match slot::tail(body) {
-                // The ownership key a `write_items: own` source writes is its own alone: every
-                // answer is read with it taken off, so nothing above the transport sees it.
-                Ok(Some(tail))
-                    if let Some(rest) = tail
-                        .metadata(body)
-                        .ok()
-                        .as_ref()
-                        .and_then(write_scope::without_owned) =>
-                {
-                    let above = read(&body[..tail.start]);
-                    if rest.is_empty() {
-                        content_above(&above).to_owned()
-                    } else {
-                        match slot::slot_text(&rest) {
-                            Ok(slot) => format!("{above}{slot}"),
-                            Err(_) => format!("{above}{}", tail.canonical(body)),
-                        }
-                    }
-                }
                 Ok(Some(tail)) => format!("{}{}", read(&body[..tail.start]), tail.canonical(body)),
                 // A slot that does not parse is left for the read above to name.
                 _ => read(body),

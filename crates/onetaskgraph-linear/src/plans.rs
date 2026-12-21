@@ -824,12 +824,11 @@ impl LinearSource {
         ))
     }
 
-    /// Refuse a write naming by hand a reserved key this source keeps itself: the adoption key
-    /// `project copy --into` writes, and the ownership key `write_items: own` writes.
+    /// Refuse a write naming by hand the reserved key this source keeps itself: the adoption key
+    /// `project copy --into` writes.
     pub(crate) fn adoption_key_refused(&self, key: &MetadataKey) -> Option<SourceError> {
         let kept_by = match key.as_str() {
             ADOPTED_KEY => "`project copy --into`",
-            super::write_scope::OWNED_KEY => "a source configured with `write_items: own`",
             _ => return None,
         };
         Some(SourceError::Refused {
