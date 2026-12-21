@@ -1163,17 +1163,20 @@ implements nothing more.
 hosted source by the trait's default, false, and never asks it `write_tasks`, so no task it
 creates carries anything a single create would not.
 
-### 4.9a Image assets on `write_task` and `write_document`
+### 4.9a Assets on `write_task` and `write_document`
 
-A task's or a document's content references an image **asset** as a Markdown image whose
-target is `./<name>` — `![<alt>](./<name>)` — where `<name>` is a bare file name, with no `/`,
-no `\` and no `..`, ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or
-`.svg`.
-Only an image outside code is one: an image whose `!` is escaped with a backslash, and image
+A task's or a document's content references an **asset** by a Markdown link whose target is
+`./<name>`, where `<name>` is a bare file name — no `/`, no `\` and no `..` — with a non-empty
+stem and an extension. An **image** is a name ending, case-insensitively, in `.png`, `.jpg`,
+`.jpeg`, `.gif`, `.webp` or `.svg`, and it is referenced as a Markdown image,
+`![<alt>](./<name>)`. Any other name is a **file** — `report.html`, `trace.csv` — and is
+referenced as a Markdown link, `[<text>](./<name>)`, which is a reference only where the record
+holds, or is given, an asset of that name; any other such link is content like any other.
+Only a link outside code is one: a link whose `!` or `[` is escaped with a backslash, and link
 syntax inside an inline code span or a fenced or indented code block — as CommonMark decides
 what is code, in a list item or a block quote too — is not, and a plugin rewriting references
-leaves it byte for byte. Nothing else is a reference, and every other link is content like any
-other.
+leaves it byte for byte. An image link to a file's name, or a plain link to an image's name, is
+no reference either.
 
 Only a plugin that declared `assets` `"native"` (§4.2) is ever sent a write carrying assets.
 Such a write is a `write_task` or a `write_document` whose `params` carry, beside `write`, the
@@ -1206,7 +1209,7 @@ emits, and each asset is its `AssetPayload`:
 | --- | --- | --- |
 | `name` | string | The asset's name, which the content references as `./<name>`. |
 | `sha256` | string | The lowercase hex SHA-256 of its bytes. |
-| `content_type` | string | `"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/svg+xml"`, decided by the name's extension alone. |
+| `content_type` | string | Decided by the name's extension alone: `"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/svg+xml"` for an image; for a file `"text/html"` (`.html`, `.htm`), `"text/plain"` (`.txt`, `.log`), `"text/markdown"` (`.md`), `"text/csv"`, `"application/json"`, `"application/pdf"`, `"application/zip"`, `"application/xml"`, and `"application/octet-stream"` for every other extension. |
 | `bytes` | string | The bytes, base64 (RFC 4648, with padding). **Absent** exactly when `recorded_assets` records this name with this `sha256`: the destination already serves those bytes, so they are not sent again. |
 
 The plugin stores each asset, and answers with the record and the content it stored:
@@ -1247,7 +1250,9 @@ asset takes it away at the destination too. Before it sends one, it has already 
 the record and the asset, a reference the source record does not hold, and — naming the source,
 the record and the asset — a destination that declared `assets` `"unsupported"`. A plugin must
 still refuse, with `{"kind": "refused"}` naming the asset, an entry whose `bytes` are absent
-with nothing recorded to reuse, and one whose `bytes` do not hash to its `sha256`.
+with nothing recorded to reuse, and one whose `bytes` do not hash to its `sha256`. A plugin that
+stores images only refuses, the same way and naming the asset, every entry that is a file, before
+it writes anything.
 
 A create from a template, and a regenerate, carrying assets are template operations, and are
 not carried (§4).

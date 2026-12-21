@@ -721,6 +721,15 @@ impl LocalMdSource {
                 } else {
                     dir.join(entry.file_name())
                 };
+                // A record's own asset directory holds files, never records — a `.md` file
+                // kept there as an asset among them.
+                let assets_of_a_record = canonical
+                    .extension()
+                    .is_some_and(|x| x == assets::DIRECTORY_EXTENSION)
+                    && canonical.with_extension("md").is_file();
+                if canonical.is_dir() && assets_of_a_record {
+                    continue;
+                }
                 if canonical.is_dir() {
                     visit(root, &canonical, visited, out)?;
                 } else if canonical

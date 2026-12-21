@@ -957,9 +957,9 @@ pub struct TaskCreateArgs {
 /// The image assets a create or a render stores with a task or a document.
 #[derive(Debug, Args)]
 pub struct AssetArgs {
-    /// Store this image with it, under the file's base name, which its content references as
-    /// `![alt](./<name>)`. Repeat for several; each must end in .png, .jpg, .jpeg, .gif,
-    /// .webp or .svg, and be referenced.
+    /// Store this file with it, under the file's base name: an image (.png, .jpg, .jpeg, .gif,
+    /// .webp or .svg), which its content references as `![alt](./<name>)`, or any other file,
+    /// referenced as a link, `[text](./<name>)`. Repeat for several; each must be referenced.
     #[arg(long = "asset", value_name = "PATH")]
     pub asset: Vec<std::path::PathBuf>,
 }

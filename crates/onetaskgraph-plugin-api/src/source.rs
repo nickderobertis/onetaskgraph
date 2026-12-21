@@ -154,6 +154,16 @@ pub trait TaskSource: Send + Sync {
         self.capabilities().projects.is_native()
     }
 
+    /// Whether this source stores an asset that is not an image — a file such as
+    /// `report.html`, referenced as `[text](./report.html)` — beside the images it stores.
+    ///
+    /// Asked only of a source declaring [`Capabilities::assets`] native, before anything is
+    /// written: the engine refuses a write carrying such a file to a source answering `false`,
+    /// naming the file. Defaulted to `true`, so a source that stores assets stores any file.
+    fn stores_file_assets(&self) -> bool {
+        true
+    }
+
     /// How `a`, a [`Task::version`] this source gave one of its tasks, stands to `b`, another
     /// it gave the same task: `Greater` when `a` is the later, `Less` when it is the earlier,
     /// `Equal` when nothing the token covers changed between them, and `None` when the two

@@ -1180,7 +1180,8 @@ pub enum EngineError {
     /// A create or a render was given an asset its content does not reference.
     #[error(
         "the {record} was given the asset {asset}, which its content does not reference\n\
-         next: reference it in the content as `![<alt>](./{asset})`, or drop that --asset."
+         next: reference it in the content as `![<alt>](./{asset})` when it is an image, or \
+         `[<text>](./{asset})` when it is any other file, or drop that --asset."
     )]
     AssetNotReferenced {
         /// The record being written.
@@ -1232,6 +1233,25 @@ pub enum EngineError {
         /// The record that carries the asset.
         record: String,
         /// The asset.
+        asset: String,
+    },
+
+    /// A record carrying a file asset that is not an image was to be written to a source whose
+    /// plugin stores image assets alone.
+    #[error(
+        "source {name} cannot store the file {asset} of {record}: its plugin is {kind}, which \
+         stores image assets only, and {asset} is not an image; nothing was written\n\
+         next: write the record to a source whose plugin stores files — such as local-md or \
+         linear — or remove the link to ./{asset} from its content."
+    )]
+    FileAssetsUnsupported {
+        /// The configured name of the destination.
+        name: String,
+        /// The plugin behind it.
+        kind: String,
+        /// The record that carries the file.
+        record: String,
+        /// The file.
         asset: String,
     },
 

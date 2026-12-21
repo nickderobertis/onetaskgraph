@@ -8256,6 +8256,11 @@ fn linear_serve(
                 .and_then(|rest| rest.strip_suffix(" HTTP/1.1"))
             {
                 let held = state.lock().unwrap();
+                // Served as the type the upload was asked for, as Linear's storage serves it.
+                let served_as = held["_linear_uploads"][number]["contentType"]
+                    .as_str()
+                    .unwrap_or("image/png")
+                    .to_owned();
                 let content = held["_linear_uploads"][number]["content"]
                     .as_array()
                     .map(|bytes| {
@@ -8269,7 +8274,7 @@ fn linear_serve(
                     Some(content) => {
                         let _ = write!(
                             stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: image/png\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            "HTTP/1.1 200 OK\r\nContent-Type: {served_as}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
                             content.len()
                         );
                         let _ = stream.write_all(&content);
@@ -8372,6 +8377,7 @@ fn linear_serve(
                     + 1;
                 held["_linear_uploads"][number.to_string()] = json!({
                     "filename": request["variables"]["filename"].clone(),
+                    "contentType": request["variables"]["contentType"].clone(),
                     "size": request["variables"]["size"].clone(),
                     "bytes": null,
                 });

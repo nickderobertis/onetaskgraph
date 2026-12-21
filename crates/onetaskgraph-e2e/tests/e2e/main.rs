@@ -166,6 +166,9 @@ mod edge_scope;
 // copy between two plugins cannot sit behind one plugin crate's edge.
 mod expandable_blocks;
 mod failures;
+// A file that is not an image stored beside its record, copied, and refused by a board: folders
+// of Markdown and the loopback board, with no credential and no network.
+mod file_assets;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] Not expensive, and there is no
 // narrower edge for it: every journey here drives the binary against folders of Markdown, with
 // no credential and no network, in a few seconds. `project graph` is the engine's and the

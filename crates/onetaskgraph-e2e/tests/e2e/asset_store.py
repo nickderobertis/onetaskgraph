@@ -62,10 +62,12 @@ PROTOCOL_VERSION = 2
 MAX_PAGE_SIZE = 50
 KINDS = {"task": "tasks", "project": "projects", "document": "documents"}
 ASSETS_KEY = "onetaskgraph.assets"
-# An asset name (§4.9a): a bare file name with an accepted image extension, in any case.
+# An asset name (§4.9a): a bare file name with an extension after a non-empty stem — an image
+# when the extension, in any case, is an image's, and a file otherwise.
 ASSET_NAME = re.compile(
-    r"(?!.*\.\.)[^/\\\s()<>\x00-\x1f\x7f-\x9f]+\.(?i:png|jpe?g|gif|webp|svg)"
+    r"(?!.*\.\.)[^/\\\s()<>\x00-\x1f\x7f-\x9f]+\.[^./\\\s()<>\x00-\x1f\x7f-\x9f]+"
 )
+IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "gif", "webp", "svg"}
 # A SHA-256 as the contract spells one: 64 lowercase hex digits.
 SHA256 = re.compile(r"[0-9a-f]{64}")
 CONTENT_TYPES = {
@@ -75,7 +77,27 @@ CONTENT_TYPES = {
     "gif": "image/gif",
     "webp": "image/webp",
     "svg": "image/svg+xml",
+    "html": "text/html",
+    "htm": "text/html",
+    "txt": "text/plain",
+    "log": "text/plain",
+    "md": "text/markdown",
+    "csv": "text/csv",
+    "json": "application/json",
+    "pdf": "application/pdf",
+    "zip": "application/zip",
+    "xml": "application/xml",
 }
+
+
+def content_type(name):
+    """The content type `name`'s extension gives it: a named one, or a file's octet stream."""
+    return CONTENT_TYPES.get(name.rsplit(".", 1)[1].lower(), "application/octet-stream")
+
+
+def is_image(name):
+    """Whether `name` names an image, referenced as `![alt](./<name>)`, not a file's link."""
+    return name.rsplit(".", 1)[1].lower() in IMAGE_EXTENSIONS
 TEMPLATE_KEY = "onetaskgraph.template"
 
 
@@ -156,11 +178,13 @@ def served_at(digest, name):
 
 
 def reference(name):
-    """An asset reference to `name`: a Markdown image whose target is `./<name>`."""
+    """An asset reference to `name`: a Markdown image whose target is `./<name>` for an image,
+    and a link — no `!` before its `[` — whose target is `./<name>` for any other file."""
     # The target ends at `)`, or at blanks before an optional title in "…", '…' or (…) and then
     # `)`, all on the target's own line; anything else after the target is no image.
+    opening = r"(!\[[^\]\n]*\]\()" if is_image(name) else r"((?<!!)\[[^\]\n]*\]\()"
     return re.compile(
-        r"(!\[[^\]\n]*\]\()\./"
+        opening + r"\./"
         + re.escape(name)
         + r"(?=\)|[ \t]+(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|\((?:\\.|[^()\\\n])*\))?[ \t]*\))"
     )
@@ -471,10 +495,10 @@ def store_assets(item, payloads, recorded):
         name = payload["name"]
         if not ASSET_NAME.fullmatch(name):
             raise malformed(
-                "%r is not an asset name: a bare file name ending in .png, .jpg, .jpeg, .gif, "
-                ".webp or .svg" % name
+                "%r is not an asset name: a bare file name with an extension after a "
+                "non-empty stem" % name
             )
-        if payload["content_type"] != CONTENT_TYPES[name.rsplit(".", 1)[1].lower()]:
+        if payload["content_type"] != content_type(name):
             raise malformed(
                 "the asset %s is sent as %s, which is not the content type its extension gives it"
                 % (name, payload["content_type"])

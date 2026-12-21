@@ -529,8 +529,11 @@ fn every_refusal_a_create_owes_names_the_file_or_reference_and_writes_nothing() 
     let body = folders.text("one.md", "![a](./a.png)\n");
     let a = folders.image("first", "a.png", &png);
     let again = folders.image("second", "a.png", &images::png(11, 50_000));
+    // A name that is not an image's is a file, so it is a reference only as `[text](./a.bmp)`
+    // and the `![a](./a.bmp)` an image would need leaves it given and unreferenced.
     let bitmap = folders.image("first", "a.bmp", b"BM not an accepted image");
     let other = folders.image("first", "other.png", &png);
+    let bare = folders.image("first", "README", b"a name with no extension");
     for (verb, create) in [
         (
             "task",
@@ -565,7 +568,7 @@ fn every_refusal_a_create_owes_names_the_file_or_reference_and_writes_nothing() 
         };
         let said = with(&["--asset", &a, "--asset", &bitmap]);
         assert!(
-            said.contains("a.bmp") && said.contains(".png"),
+            said.contains("a.bmp") && said.contains("does not reference"),
             "{verb}: {said}"
         );
         let said = with(&["--asset", &a, "--asset", &again]);
@@ -590,7 +593,11 @@ fn every_refusal_a_create_owes_names_the_file_or_reference_and_writes_nothing() 
             kind(&["--asset", &a, "--asset", &other]),
             "asset-not-referenced"
         );
-        assert_eq!(kind(&["--asset", &a, "--asset", &bitmap]), "asset-name");
+        assert_eq!(
+            kind(&["--asset", &a, "--asset", &bitmap]),
+            "asset-not-referenced"
+        );
+        assert_eq!(kind(&["--asset", &a, "--asset", &bare]), "asset-name");
         let said = with(&["--asset", &a, "--asset", &other]);
         assert!(
             said.contains("other.png") && said.contains("does not reference"),
@@ -2473,6 +2480,12 @@ fn the_python_peer_reads_the_asset_convention_exactly_as_the_contract_does() {
         "a.txt",
         "a(b).png",
         "a.png.txt",
+        "report.html",
+        "R.HTM",
+        "data.csv",
+        "notes.md",
+        "trace.bin",
+        "trailing.",
         "",
     ];
     let contents = [
@@ -2498,6 +2511,9 @@ fn the_python_peer_reads_the_asset_convention_exactly_as_the_contract_does() {
         // A block quote opened after a list marker, holding a fence: its image is code.
         "- > ~~~\n  > ![example](./a.png)\n  > ~~~\n\n![real](./a.png)",
         "1. > > ```\n   > > ![deep](./a.png)\n   > > ```\n   > ![quoted](./x.jpg)\n- ![item](./y.gif)",
+        // A file is referenced by a link, never by an image, as an image is never by a link.
+        "[report](./report.html \"t\") ![img](./report.html) [x](./a.png) [r](./R.HTM)",
+        "\\[esc](./report.html) `[c](./data.csv)` [dir](./d/notes.md) [d](./data.csv)\n[n](./notes.md )",
     ];
     let (peer_names, peer_contents) = peer_reading(&folders, &names, &contents);
     let accepted: Vec<bool> = names

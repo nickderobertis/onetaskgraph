@@ -314,6 +314,9 @@ fn cause(error: &EngineError) -> (String, Option<SourceName>, Option<&SourceErro
         EngineError::AssetsUnsupported { name, .. } => {
             ("assets-unsupported".to_owned(), configured(name), None)
         }
+        EngineError::FileAssetsUnsupported { name, .. } => {
+            ("file-assets-unsupported".to_owned(), configured(name), None)
+        }
         EngineError::MissingAnswers { .. } => ("template-missing-required".to_owned(), None, None),
         EngineError::Template { error } => (error.kind().to_owned(), None, None),
         EngineError::NoStoredAnswers { .. } => ("no-stored-answers".to_owned(), None, None),

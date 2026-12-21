@@ -8244,9 +8244,7 @@ impl Engine {
         // Read, and refused, before the destination is read and before anything is written:
         // an asset its source does not hold, and a destination that stores none.
         let assets = carried_assets(source, &id, &item).await?;
-        if let Some(first) = assets.first() {
-            assets::stores(destination, &id.to_string(), &first.name)?;
-        }
+        assets::stores(destination, &id.to_string(), &assets)?;
         // `read_for_copy` reads every page of a task's comments whenever the copy carries them,
         // so a carried task without them is a read that went wrong, never a task with none.
         let carried = match (request.comments && item.level() == Level::Task, comments) {
@@ -12007,6 +12005,10 @@ async fn carried_assets(
             asset: name.to_string(),
         };
         if !listed.iter().any(|asset| asset.name == name) {
+            // A link to a file name the record holds no asset of is a person's own link.
+            if !name.is_image() {
+                continue;
+            }
             return Err(not_held());
         }
         let bytes = match owner {

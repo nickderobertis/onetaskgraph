@@ -1220,6 +1220,19 @@ tokio::task_local! {
     static SPELLING: usize;
 }
 
+/// Refuse an asset write carrying a file that is not an image, naming it, before anything of
+/// the write is sent: a board stores image assets alone.
+fn images_only(assets: &onetaskgraph_plugin_api::AssetWrite) -> Result<(), SourceError> {
+    match assets
+        .assets
+        .iter()
+        .find(|payload| !payload.name.is_image())
+    {
+        Some(file) => Err(onetaskgraph_plugin_api::images_only(KIND, &file.name)),
+        None => Ok(()),
+    }
+}
+
 /// The issue-title prefix that makes a board issue a document.
 ///
 /// A GitHub Projects board has no document type — it holds issues — so the discriminator
@@ -16451,6 +16464,11 @@ impl TaskSource for GitHubProjectsSource {
     fn end_journal(&self) -> Option<WriteJournal> {
         Some(self.expected.end())
     }
+    // A board serves an issue's attachments as images alone, so a file that is not one is
+    // refused by name before any write.
+    fn stores_file_assets(&self) -> bool {
+        false
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             projects: Support::Native,
@@ -16763,6 +16781,7 @@ impl TaskSource for GitHubProjectsSource {
         _answers: &BTreeMap<String, Value>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
+        images_only(assets)?;
         usage::operation("set_task_rendering_with_assets", async move {
             self.replace_rendering(
                 id,
@@ -16802,6 +16821,7 @@ impl TaskSource for GitHubProjectsSource {
         _answers: &BTreeMap<String, Value>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
+        images_only(assets)?;
         usage::operation("set_document_rendering_with_assets", async move {
             self.replace_rendering(id, BoardKind::Document, content, provenance, Some(assets))
                 .await
@@ -17379,6 +17399,7 @@ impl TaskSource for GitHubProjectsSource {
         _answers: Option<&BTreeMap<String, Value>>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
+        images_only(assets)?;
         usage::operation("write_task_with_assets", async move {
             self.write_task_assets(write, Some(assets)).await
         })
@@ -17487,6 +17508,7 @@ impl TaskSource for GitHubProjectsSource {
         _answers: Option<&BTreeMap<String, Value>>,
         assets: &onetaskgraph_plugin_api::AssetWrite,
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
+        images_only(assets)?;
         usage::operation("write_document_with_assets", async move {
             self.write_document_assets(write, Some(assets)).await
         })

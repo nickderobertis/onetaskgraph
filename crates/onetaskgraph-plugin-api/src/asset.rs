@@ -1,14 +1,22 @@
-//! Image assets: the one Markdown convention that references one, the shapes a source reads and
-//! writes them in, and the record a hosted source keeps of what it uploaded.
+//! Assets — images and other files: the one Markdown convention that references one, the shapes
+//! a source reads and writes them in, and the record a hosted source keeps of what it uploaded.
 //!
 //! # The convention
 //!
-//! In a task's or a document's content, an asset is referenced by a Markdown image whose
-//! target is `./<name>` — `![<alt>](./<name>)` — where `<name>` is an [`AssetName`]: a bare
-//! file name with no `/`, no `\` and no `..`, ending, case-insensitively, in `.png`, `.jpg`,
-//! `.jpeg`, `.gif`, `.webp` or `.svg`. Nothing else is an asset reference: every other link,
-//! absolute or relative, an image whose target has a directory or no `./`, and a plain link to
-//! `./<name>.png`, is left exactly as written. Only an image outside code is a reference: one
+//! In a task's or a document's content, an image asset is referenced by a Markdown image whose
+//! target is `./<name>` — `![<alt>](./<name>)` — where `<name>` is an [`AssetName`] ending,
+//! case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg`; and any other file
+//! asset by an ordinary Markdown link whose target is `./<name>` — `[<text>](./<name>)` — where
+//! `<name>` ends in any other extension (`./report.html`). An [`AssetName`] is a bare file name
+//! with no `/`, no `\` and no `..`, and an extension after a non-empty stem. Nothing else is an
+//! asset reference: every other link, absolute or relative, an image or a link whose target has
+//! a directory or no `./`, an image of a file that is not an image, and a plain link to an image
+//! name — `[x](./<name>.png)` — is left exactly as written.
+//!
+//! **A link to a file is a reference only where the record holds an asset of that name.** A
+//! person's content has always been free to link a relative `./notes.txt`, and it still is: a
+//! write given no asset of that name, from a record holding none, leaves the link exactly as
+//! written and asks for nothing — only an image reference must be given or held. Only an image outside code is a reference: one
 //! whose `!` is escaped with a backslash, and image syntax inside an inline code span or a
 //! fenced or indented code block — as CommonMark decides what is code — is text like any
 //! other, so a record whose only image syntax is of those kinds holds no asset. [`asset_references`] is the one reader of the
@@ -36,8 +44,8 @@ use sha2::{Digest, Sha256};
 
 use crate::{MetadataKey, NativeId, SourceError};
 
-/// The extensions an asset may end in, lower-cased, each with the content type it is stored
-/// and served as.
+/// The extensions an image asset may end in, lower-cased, each with the content type it is
+/// stored and served as.
 const EXTENSIONS: [(&str, AssetContentType); 6] = [
     ("png", AssetContentType::Png),
     ("jpg", AssetContentType::Jpeg),
@@ -47,15 +55,31 @@ const EXTENSIONS: [(&str, AssetContentType); 6] = [
     ("svg", AssetContentType::Svg),
 ];
 
+/// The extensions of the files that are not images whose content type is named, lower-cased;
+/// a file of any other extension is [`AssetContentType::OctetStream`].
+const FILE_EXTENSIONS: [(&str, AssetContentType); 10] = [
+    ("html", AssetContentType::Html),
+    ("htm", AssetContentType::Html),
+    ("txt", AssetContentType::PlainText),
+    ("log", AssetContentType::PlainText),
+    ("md", AssetContentType::Markdown),
+    ("csv", AssetContentType::Csv),
+    ("json", AssetContentType::Json),
+    ("pdf", AssetContentType::Pdf),
+    ("zip", AssetContentType::Zip),
+    ("xml", AssetContentType::Xml),
+];
+
 /// The prefix an asset reference's target carries before the name.
 const REFERENCE_PREFIX: &str = "./";
 
-/// One asset's name: a bare file name ending in an accepted image extension.
+/// One asset's name: a bare file name with an extension after a non-empty stem.
 ///
 /// Validated wherever one is built, deserialized included: non-empty, no `/`, no `\`, no
 /// `..`, no whitespace, control character or parenthesis — none of which a bare Markdown link
-/// target can hold — and ending, case-insensitively, in `.png`, `.jpg`, `.jpeg`, `.gif`,
-/// `.webp` or `.svg` after a non-empty stem. The name is kept exactly as written, case
+/// target can hold — and an extension after a non-empty stem. A name ending, case-insensitively,
+/// in `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp` or `.svg` is an image ([`Self::is_image`]); any
+/// other is a file. The name is kept exactly as written, case
 /// included: it is the text a reference names and the file name a source stores the bytes
 /// under.
 #[derive(
@@ -74,8 +98,9 @@ impl AssetName {
         let name = name.into();
         let refuse = |why: &str| {
             Err(format!(
-                "the asset name {name:?} {why}; an asset is a bare file name ending in .png, \
-                 .jpg, .jpeg, .gif, .webp or .svg"
+                "the asset name {name:?} {why}; an asset is a bare file name with an \
+                 extension, such as an image ending in .png, .jpg, .jpeg, .gif, .webp or .svg, \
+                 or a file such as report.html"
             ))
         };
         if name.is_empty() {
@@ -97,7 +122,7 @@ impl AssetName {
             return refuse("contains a parenthesis or an angle bracket");
         }
         if content_type_of(&name).is_none() {
-            return refuse("does not end in an accepted image extension after a non-empty stem");
+            return refuse("has no extension after a non-empty stem");
         }
         Ok(Self(name))
     }
@@ -111,7 +136,14 @@ impl AssetName {
     /// The content type its extension stores and serves it as.
     #[must_use]
     pub fn content_type(&self) -> AssetContentType {
-        content_type_of(&self.0).expect("an `AssetName` ends in an accepted extension")
+        content_type_of(&self.0).expect("an `AssetName` has an extension after a non-empty stem")
+    }
+
+    /// Whether it names an image — one ending in an image extension — referenced as
+    /// `![alt](./<name>)`, rather than a file referenced as `[text](./<name>)`.
+    #[must_use]
+    pub fn is_image(&self) -> bool {
+        self.content_type().is_image()
     }
 }
 
@@ -135,20 +167,27 @@ impl From<AssetName> for String {
     }
 }
 
-/// The content type of a name's extension, when it has an accepted one after a non-empty
-/// stem.
+/// The content type of a name's extension, when it has one after a non-empty stem: an image
+/// type for an image extension, a named file type for one [`FILE_EXTENSIONS`] names, and
+/// [`AssetContentType::OctetStream`] for any other.
 fn content_type_of(name: &str) -> Option<AssetContentType> {
     let (stem, extension) = name.rsplit_once('.')?;
-    if stem.is_empty() {
+    if stem.is_empty() || extension.is_empty() {
         return None;
     }
-    EXTENSIONS
-        .iter()
-        .find(|(accepted, _)| extension.eq_ignore_ascii_case(accepted))
-        .map(|(_, content_type)| *content_type)
+    Some(
+        EXTENSIONS
+            .iter()
+            .chain(FILE_EXTENSIONS.iter())
+            .find(|(accepted, _)| extension.eq_ignore_ascii_case(accepted))
+            .map_or(AssetContentType::OctetStream, |(_, content_type)| {
+                *content_type
+            }),
+    )
 }
 
-/// The content type an asset is stored and served as, decided by its name's extension alone.
+/// The content type an asset is stored and served as, decided by its name's extension alone:
+/// one of the six image types, or the type of a file that is not an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub enum AssetContentType {
     /// `.png`.
@@ -167,6 +206,33 @@ pub enum AssetContentType {
     /// sniffed or rewritten, as for every other type.
     #[serde(rename = "image/svg+xml")]
     Svg,
+    /// `.html` and `.htm`, a file that is not an image, as every type below is.
+    #[serde(rename = "text/html")]
+    Html,
+    /// `.txt` and `.log`.
+    #[serde(rename = "text/plain")]
+    PlainText,
+    /// `.md`.
+    #[serde(rename = "text/markdown")]
+    Markdown,
+    /// `.csv`.
+    #[serde(rename = "text/csv")]
+    Csv,
+    /// `.json`.
+    #[serde(rename = "application/json")]
+    Json,
+    /// `.pdf`.
+    #[serde(rename = "application/pdf")]
+    Pdf,
+    /// `.zip`.
+    #[serde(rename = "application/zip")]
+    Zip,
+    /// `.xml`.
+    #[serde(rename = "application/xml")]
+    Xml,
+    /// A file of any other extension.
+    #[serde(rename = "application/octet-stream")]
+    OctetStream,
 }
 
 impl AssetContentType {
@@ -179,7 +245,25 @@ impl AssetContentType {
             Self::Gif => "image/gif",
             Self::Webp => "image/webp",
             Self::Svg => "image/svg+xml",
+            Self::Html => "text/html",
+            Self::PlainText => "text/plain",
+            Self::Markdown => "text/markdown",
+            Self::Csv => "text/csv",
+            Self::Json => "application/json",
+            Self::Pdf => "application/pdf",
+            Self::Zip => "application/zip",
+            Self::Xml => "application/xml",
+            Self::OctetStream => "application/octet-stream",
         }
+    }
+
+    /// Whether it is one of the six image types.
+    #[must_use]
+    pub fn is_image(self) -> bool {
+        matches!(
+            self,
+            Self::Png | Self::Jpeg | Self::Gif | Self::Webp | Self::Svg
+        )
     }
 }
 
@@ -530,21 +614,26 @@ fn closes_image(rest: &str) -> bool {
     after.trim_start_matches(blank).starts_with(')')
 }
 
-/// Every asset reference in `content`, in order, duplicates included.
+/// Every asset reference in `content`, in order, duplicates included: each image of an image
+/// name, and each link to a file name.
 ///
-/// An image whose `!` is escaped, or whose `!` or target sits inside code, is not one.
-/// Content holding no image syntax at all, which is most of it, is not parsed.
+/// An image or a link whose opening is escaped, or whose opening or target sits inside code, is
+/// not one. Content holding no `](./`, which is most of it, is not parsed.
 fn references(content: &str) -> Vec<Reference> {
     let mut found = Vec::new();
-    if !content.contains("![") {
+    if !content.contains("](./") {
         return found;
     }
     let code = code(content);
     let in_code = |at: usize| code.iter().any(|range| range.contains(&at));
     let mut from = 0;
-    while let Some(at) = content[from..].find("![") {
-        let start = from + at;
-        from = start + 2;
+    while let Some(at) = content[from..].find('[') {
+        let bracket = from + at;
+        from = bracket + 1;
+        // An image's `!` before its `[`, which an image reference opens with and a file link
+        // does not.
+        let image = bracket > 0 && content.as_bytes()[bracket - 1] == b'!';
+        let start = if image { bracket - 1 } else { bracket };
         if escaped(content, start) || in_code(start) {
             continue;
         }
@@ -572,6 +661,7 @@ fn references(content: &str) -> Vec<Reference> {
         }
         if let (true, Some(name)) = (closes, target.strip_prefix(REFERENCE_PREFIX))
             && let Ok(name) = AssetName::new(name)
+            && name.is_image() == image
         {
             found.push(Reference {
                 target: target_start..target_end,
@@ -583,7 +673,10 @@ fn references(content: &str) -> Vec<Reference> {
     found
 }
 
-/// The assets `content` references, each once, in the order it first references them.
+/// The assets `content` references, each once, in the order it first references them: every
+/// image reference, and every link to a file name — which is a reference only where the record
+/// holds an asset of that name (see the module documentation), so a caller requiring each to be
+/// given or held requires it of the images alone.
 #[must_use]
 pub fn asset_references(content: &str) -> Vec<AssetName> {
     let mut names: Vec<AssetName> = Vec::new();
@@ -672,6 +765,20 @@ pub fn assetless(kind: &str) -> SourceError {
     }
 }
 
+/// The refusal a source that stores image assets alone answers an asset that is not an image
+/// with, naming it, before anything is written.
+#[must_use]
+pub fn images_only(kind: &str, name: &AssetName) -> SourceError {
+    SourceError::Refused {
+        message: format!(
+            "the {kind} plugin stores image assets only, and {name} is not an image ({}); \
+             nothing was written; next: copy it to a source that stores files, such as a folder \
+             of Markdown or a Linear source, or attach an image instead",
+            name.content_type().as_str()
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,10 +793,26 @@ mod tests {
                        ![c](./img/two.png) ![d](../three.png) ![e](four.png) \
                        [f](./five.png) [g](./notes.txt) ![h](./six.JpEg \"title\") \
                        ![i](./one.png) ![j](./seven.txt) ![k](./eight.gif";
+        // `[g](./notes.txt)` is a link to a file name, which is a reference; `![j](./seven.txt)`
+        // is an image of one, which is not, as `[f](./five.png)` is a link to an image name.
         assert_eq!(
             asset_references(content),
-            vec![name("one.png"), name("six.JpEg")]
+            vec![name("one.png"), name("notes.txt"), name("six.JpEg")]
         );
+    }
+
+    #[test]
+    fn a_link_to_a_file_name_is_a_reference_and_rewritten_as_an_image_is() {
+        let content = "[report](./report.html \"t\") \\[x](./escaped.html) `[c](./code.html)` \
+                       [dir](./a/b.html) [far](https://h/r.html) [r2](./report.html)";
+        assert_eq!(asset_references(content), vec![name("report.html")]);
+        let served = BTreeMap::from([(name("report.html"), "https://h/r".to_owned())]);
+        assert_eq!(
+            rewrite_asset_references(content, &served),
+            content.replace("(./report.html", "(https://h/r")
+        );
+        assert!(!name("report.html").is_image());
+        assert!(name("shot.png").is_image());
     }
 
     #[test]
@@ -757,9 +880,31 @@ mod tests {
     #[test]
     fn names_are_refused_by_what_is_wrong_with_them() {
         for bad in [
-            "", "a/b.png", "a\\b.png", "..png", "a..b.png", "a b.png", ".png", "a.txt",
+            "",
+            "a/b.png",
+            "a\\b.png",
+            "..png",
+            "a..b.png",
+            "a b.png",
+            ".png",
+            "noextension",
+            "trailing.",
         ] {
             assert!(AssetName::new(bad).is_err(), "{bad:?} was accepted");
+        }
+        // A file that is not an image is a name too, typed by its extension.
+        for (accepted, media) in [
+            ("report.html", "text/html"),
+            ("R.HTM", "text/html"),
+            ("a.txt", "text/plain"),
+            ("data.csv", "text/csv"),
+            ("notes.md", "text/markdown"),
+            ("a.json", "application/json"),
+            ("a.pdf", "application/pdf"),
+            ("trace.bin", "application/octet-stream"),
+        ] {
+            assert_eq!(name(accepted).content_type().as_str(), media);
+            assert!(!name(accepted).is_image(), "{accepted}");
         }
         assert_eq!(name("X.PNG").content_type(), AssetContentType::Png);
         assert_eq!(name("x.JpEg").content_type(), AssetContentType::Jpeg);
@@ -784,15 +929,18 @@ mod tests {
                 .expect("deserializes"),
             AssetContentType::Svg
         );
-        for bad in [
-            ".svg", ".SVG", "a/b.svg", "a\\b.svg", "..svg", "a..b.svg", "x.svgz",
-        ] {
+        for bad in [".svg", ".SVG", "a/b.svg", "a\\b.svg", "..svg", "a..b.svg"] {
             let refusal = AssetName::new(bad).expect_err(bad);
             assert!(
                 refusal.contains(".png, .jpg, .jpeg, .gif, .webp or .svg"),
                 "{refusal}"
             );
         }
+        assert_eq!(
+            name("x.svgz").content_type(),
+            AssetContentType::OctetStream,
+            "an extension that is not an image's is a file"
+        );
         // Every type accepted before keeps its content type.
         for (accepted, media) in [
             ("a.png", "image/png"),

@@ -2289,7 +2289,7 @@ form; and a block nested in one, holding an image, is stored as a `collapsible_s
 that block's section with its `image` node inside it, and reads back as the nested authored
 blocks.
 
-### Image assets
+### Image and file assets
 
 A task or a document carries pictures — a before-and-after screenshot in a design document,
 say — as **image assets** stored with the record. Its content references each one as a
@@ -2310,6 +2310,16 @@ convention's reach because it is not an image at all: one whose `!` is escaped
 or an indented code block, which is how a document shows the convention without using it. A
 record whose only image syntax is of those kinds holds no asset.
 
+**Any other file is an asset too.** A name with any other extension — `report.html`,
+`trace.csv`, `bundle.zip` — is a **file**, referenced as a plain Markdown link,
+`[the full report](./report.html)`, and is a reference only when the record holds, or is
+given, an asset of that name: every other such link is content like any other, so a record
+written before file assets existed reads and copies exactly as it did. A file is stored,
+listed, copied and rewritten as an image is — a `local-md` folder keeps it beside the record,
+and a Linear source uploads it as it uploads an image, rewrites the link to where Linear
+serves it, and reuses an unchanged upload by its digest — and a GitHub board, which stores
+images only, refuses a record carrying one, naming the file, before anything is written.
+
 `task create`, `task render`, `document create` and `document render` store an asset from
 `--asset PATH`, repeatable, under the file's base name:
 
@@ -2318,8 +2328,8 @@ onetaskgraph document create notes --project launch --title "Settings redesign" 
   --body-file design.md --asset shots/before.png --asset shots/after.png
 ```
 
-Each is refused by name before anything is written: a file whose extension is not one of the
-six, two `--asset` with one base name, a reference in the content naming an asset the record
+Each is refused by name before anything is written: a path that is not a regular file, a name
+with no extension after its stem, two `--asset` with one base name, a reference in the content naming an asset the record
 would not hold, and an `--asset` the content does not reference. A `render` keeps every asset
 the record holds that the regenerated content still references, an `--asset` replaces a stored
 one of the same name, and an asset the new content no longer references is dropped; `document
@@ -2337,8 +2347,10 @@ first references them — `[]` for a record that holds none:
 
 `path` is where the bytes are on this machine — a `local-md` folder keeps a record's assets in
 a directory beside its file ([`docs/local-md.md`](./docs/local-md.md)) — and `null` for a
-hosted source. `content_type` is `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/svg+xml`,
-decided by the extension. An SVG's bytes are stored, uploaded and copied exactly as given,
+hosted source. `content_type` is `image/png`, `image/jpeg`, `image/gif`, `image/webp` or `image/svg+xml`
+for an image and, for a file, `text/html`, `text/plain`, `text/markdown`, `text/csv`,
+`application/json`, `application/pdf`, `application/zip`, `application/xml` or, for every other
+extension, `application/octet-stream`, decided by the extension. An SVG's bytes are stored, uploaded and copied exactly as given,
 with nothing sanitized or rewritten, as every other type's are.
 
 `task assets <SOURCE:ID> --output-dir DIR` writes every asset the task holds to `DIR/<name>`,

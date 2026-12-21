@@ -70,18 +70,24 @@ pub(super) fn settled(
             asset: unreferenced.name.to_string(),
         });
     }
+    // A link to a file name neither given nor kept is a person's own relative link, left as
+    // written: only an image reference must be given or held.
     referenced
         .iter()
-        .map(|name| {
-            given
+        .filter_map(|name| {
+            let found = given
                 .iter()
                 .chain(kept)
                 .find(|payload| &payload.name == name)
-                .cloned()
-                .ok_or_else(|| EngineError::AssetNotGiven {
+                .cloned();
+            match found {
+                Some(payload) => Some(Ok(payload)),
+                None if !name.is_image() => None,
+                None => Some(Err(EngineError::AssetNotGiven {
                     record: record.to_owned(),
                     asset: name.to_string(),
-                })
+                })),
+            }
         })
         .collect()
 }
@@ -121,21 +127,36 @@ pub(super) fn recorded(
     AssetUploads::read(metadata).map_err(|message| SourceError::Malformed { message })
 }
 
-/// Refuse writing `record`, which carries `asset`, to a source whose plugin stores no assets.
+/// Refuse writing `record`, which carries `assets`, to a source whose plugin stores no assets —
+/// naming the first — or, when one of them is a file that is not an image, to a source storing
+/// images alone, naming that file.
 pub(super) fn stores(
     source: &ResolvedSource,
     record: &str,
-    asset: &AssetName,
+    assets: &[AssetPayload],
 ) -> Result<(), EngineError> {
-    if source.source().capabilities().assets.is_native() {
+    let Some(first) = assets.first() else {
         return Ok(());
+    };
+    if !source.source().capabilities().assets.is_native() {
+        return Err(EngineError::AssetsUnsupported {
+            name: source.name().to_string(),
+            kind: source.kind().to_owned(),
+            record: record.to_owned(),
+            asset: first.name.to_string(),
+        });
     }
-    Err(EngineError::AssetsUnsupported {
-        name: source.name().to_string(),
-        kind: source.kind().to_owned(),
-        record: record.to_owned(),
-        asset: asset.to_string(),
-    })
+    if let Some(file) = assets.iter().find(|payload| !payload.name.is_image())
+        && !source.source().stores_file_assets()
+    {
+        return Err(EngineError::FileAssetsUnsupported {
+            name: source.name().to_string(),
+            kind: source.kind().to_owned(),
+            record: record.to_owned(),
+            asset: file.name.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// `listed` in the order `content` first references each asset, any it does not reference
