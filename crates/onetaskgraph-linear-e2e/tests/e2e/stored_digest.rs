@@ -1887,8 +1887,8 @@ fn positional_sequences_are_never_rekeyed_as_attestation_records() {
             "onetaskgraph.attestations".to_owned(),
             serde_json::json!({ "plan-review": sequence.clone() }),
         )]);
-        let kind = onetaskgraph_core::attestation::AttestationKind::new("plan-review")
-            .expect("a kind");
+        let kind =
+            onetaskgraph_core::attestation::AttestationKind::new("plan-review").expect("a kind");
         assert_eq!(
             onetaskgraph_core::attestation::record_of(&held, &kind),
             None,

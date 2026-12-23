@@ -4199,3 +4199,156 @@ fn a_plan_copy_whose_document_write_is_refused_after_its_tasks_landed_leaves_not
         "the plan's folder is as it was"
     );
 }
+
+/// The board item outside the plan two of its reviewed tasks come to depend on.
+const SHARED: &str = "SHARED-1";
+
+/// Every record of the plan, attested as this release attests, then restated in its folder as a
+/// record of digest `version` — `1` writing no `digest_version` at all, as releases before the
+/// field did — and the plan copied onto a board also holding [`SHARED`], an issue of no project.
+/// A record of an earlier version no longer clears what it is held over, so the copy carries it
+/// as it came, and the board holds a stored review of `version` on every record of the plan.
+fn reviewed_at(version: u32) -> (Plan, Counterparts) {
+    let shared = json!({"item":"ITEM-SHARED-1","id":SHARED,"type":"Issue",
+        "title":"A dependency of no project","body":"Outside the plan.","state":"OPEN",
+        "reason":null,"parent":null,"repo":"nickderobertis/onetaskgraph","status":"Todo",
+        "labels":[]});
+    let plan = Plan::new(0, vec![shared]);
+    plan.attest_every_record(Reviews::Linked);
+    for directory in ["projects", "tasks", "documents"] {
+        for entry in std::fs::read_dir(plan.root.join(directory)).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_none_or(|extension| extension != "md") {
+                continue;
+            }
+            let mut text = std::fs::read_to_string(&path).unwrap();
+            for written in 1..=9 {
+                let spelled = format!(",\"digest_version\":{written}");
+                let restated = if version == 1 {
+                    String::new()
+                } else {
+                    format!(",\"digest_version\":{version}")
+                };
+                text = text.replace(&spelled, &restated);
+            }
+            std::fs::write(&path, text).unwrap();
+        }
+    }
+    let (project, document, _) = plan.copy();
+    (plan, counterparts(&project, &document))
+}
+
+/// What a review check of the project's tasks and a copy of the project out of the board send,
+/// each as the ids of its member listing's answer beside the ids every item read after it names.
+fn endpoint_reads(plan: &Plan, at: &Counterparts) -> [(String, Vec<Call>); 2] {
+    let project = format!("board:{}", at["P"]);
+    let mut sent = Vec::new();
+    for arguments in [
+        vec![
+            "project",
+            "attestation",
+            "check",
+            &project,
+            "--tasks",
+            "--kind",
+            REVIEW,
+            "--bar",
+            REVIEW_BAR,
+            "--json",
+        ],
+        vec!["project", "copy", &project, "--to", "notes", "--json"],
+    ] {
+        let (output, calls) = plan.measured_output(&arguments);
+        assert!(
+            matches!(output.status.code(), Some(0 | 3)),
+            "{arguments:?}: {}",
+            stderr(&output)
+        );
+        sent.push((arguments.join(" "), calls));
+    }
+    sent.try_into().expect("two commands")
+}
+
+/// The ids the plan's member listing answers with: its eight tasks.
+fn listed(at: &Counterparts) -> std::collections::BTreeSet<String> {
+    (1..=TASKS).map(|n| at[&format!("T-{n}")].clone()).collect()
+}
+
+#[test]
+fn review_lineage_fetches_no_endpoint_its_operation_already_holds() {
+    for version in 1..=4 {
+        let (plan, at) = reviewed_at(version);
+        let held = format!("board:{}", at["T-3"]);
+        let checked: Value = serde_json::from_slice(
+            &plan
+                .run(&[
+                    "task",
+                    "attestation",
+                    "check",
+                    &held,
+                    "--kind",
+                    REVIEW,
+                    "--json",
+                ])
+                .stdout,
+        )
+        .expect("a check answer");
+        if version == 1 {
+            assert!(
+                checked["record"]
+                    .get("digest_version")
+                    .is_none_or(|v| v == 1),
+                "{checked}"
+            );
+        } else {
+            assert_eq!(checked["record"]["digest_version"], version, "{checked}");
+        }
+        for (command, calls) in endpoint_reads(&plan, &at) {
+            assert_eq!(
+                tally(&calls).get("reading a project's tasks"),
+                Some(&1),
+                "version {version}, {command}: one member listing"
+            );
+            let again: Vec<_> = named_by_item_reads(&calls)
+                .intersection(&listed(&at))
+                .cloned()
+                .collect();
+            assert!(
+                again.is_empty(),
+                "version {version}, {command}: fetched again what its listing returned: {again:?}"
+            );
+        }
+        // Two reviewed tasks come to depend on one issue the listing does not return.
+        for n in [3, 5] {
+            let mut arguments = vec![
+                "task".to_owned(),
+                "update".to_owned(),
+                format!("board:{}", at[&format!("T-{n}")]),
+            ];
+            for (_, on) in EDGES.iter().filter(|(task, _)| *task == n) {
+                arguments.push("--depends-on".to_owned());
+                arguments.push(format!("board:{}", at[&format!("T-{on}")]));
+            }
+            arguments.extend(["--depends-on".to_owned(), format!("board:{SHARED}")]);
+            arguments.push("--json".to_owned());
+            success(&plan.run(&arguments.iter().map(String::as_str).collect::<Vec<_>>()));
+        }
+        for (command, calls) in endpoint_reads(&plan, &at) {
+            let reads = item_reads(&calls);
+            let shared = reads.iter().filter(|(_, ids)| ids.contains(SHARED)).count();
+            assert!(
+                shared <= 1,
+                "version {version}, {command}: the shared dependency fetched {shared} times: \
+                 {reads:?}"
+            );
+            let again: Vec<_> = named_by_item_reads(&calls)
+                .intersection(&listed(&at))
+                .cloned()
+                .collect();
+            assert!(
+                again.is_empty(),
+                "version {version}, {command}: fetched again what its listing returned: {again:?}"
+            );
+        }
+    }
+}

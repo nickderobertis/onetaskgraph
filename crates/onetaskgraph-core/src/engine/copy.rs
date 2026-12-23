@@ -1846,6 +1846,10 @@ struct Running {
     /// task filed under it can be recorded as depending on a task it cannot hold the edge to
     /// itself. Noted by the read that classifies the home, or read once per home per command.
     home_members: HashMap<String, Vec<GlobalId>>,
+    /// Every item this copy has read, and every dependency endpoint its reviews' edges have
+    /// named since, by source, kind and id: what each review's lineage is resolved from, so no
+    /// endpoint the copy already holds is fetched again.
+    endpoints: super::attestation::Endpoints,
     /// Every task this copy landed in a source declared private, by its destination id, with
     /// the dependents it held there before: the record a copy keeps as it found it.
     recorders: BTreeMap<String, (GlobalId, Dependents)>,
@@ -2194,6 +2198,17 @@ fn here<'a>(
         metadata: described(item).1,
         depends_on: edges.to_vec(),
     }
+}
+
+/// Hold `item`, read as `id`, as a dependency endpoint the copy's reviews may name: a task or a
+/// project, never a document, which no edge names.
+fn seed_endpoint(endpoints: &mut super::attestation::Endpoints, id: &GlobalId, item: &Item) {
+    let kind = match item.level() {
+        Level::Task => ItemKind::Task,
+        Level::Project => ItemKind::Project,
+        Level::Document => return,
+    };
+    endpoints.seed(kind, id, described(item).1);
 }
 
 /// Write `attestations` onto `item` as it is about to land.
@@ -4112,6 +4127,7 @@ impl Engine {
                         classified,
                         None,
                         &mut running.home_members,
+                        &mut running.endpoints,
                     )
                     .await?;
                 let mut tasks = Vec::new();
@@ -4158,6 +4174,7 @@ impl Engine {
                             classification,
                             None,
                             &mut running.home_members,
+                            &mut running.endpoints,
                         )
                         .await?,
                     );
@@ -4442,6 +4459,7 @@ impl Engine {
                         classification,
                         aimed,
                         &mut running.home_members,
+                        &mut running.endpoints,
                     )
                     .await?,
                 );
@@ -6588,7 +6606,7 @@ impl Engine {
     async fn prepare_review_graph(
         &self,
         planned: &mut [Planned],
-        running: &Running,
+        running: &mut Running,
     ) -> Result<(), EngineError> {
         for item in planned.iter_mut() {
             if item.graph_identity.is_some()
@@ -6658,7 +6676,10 @@ impl Engine {
                         Some(identity),
                     ));
                 } else if let Some(mapped) = mapped {
-                    edges.push(self.graph_edge(&item.to, &mapped, &mut known).await?);
+                    edges.push(
+                        self.graph_edge(&item.to, &mapped, &mut known, &mut running.endpoints)
+                            .await?,
+                    );
                 }
             }
             for attestation in &mut item.attestations {
@@ -6984,6 +7005,7 @@ impl Engine {
             classification,
             aimed,
             &mut running.home_members,
+            &mut running.endpoints,
         )
         .await
     }
@@ -7733,6 +7755,20 @@ impl Engine {
         id: &GlobalId,
         running: &mut Running,
     ) -> Result<Read, EngineError> {
+        let read = self.read_once_for_copy(request, kind, id, running).await?;
+        seed_endpoint(&mut running.endpoints, &read.source, &read.item);
+        Ok(read)
+    }
+
+    /// [`read_for_copy`](Self::read_for_copy), before what it read is held for the copy's
+    /// reviews.
+    async fn read_once_for_copy(
+        &self,
+        request: &CopyRequest,
+        kind: Level,
+        id: &GlobalId,
+        running: &mut Running,
+    ) -> Result<Read, EngineError> {
         if kind != Level::Task || !reads_comments(request) {
             return self.read(kind, id).await;
         }
@@ -8249,12 +8285,14 @@ impl Engine {
         classification: Classified,
         aimed: Option<(Target, Option<Prior>)>,
         home_members: &mut HashMap<String, Vec<GlobalId>>,
+        endpoints: &mut super::attestation::Endpoints,
     ) -> Result<Planned, EngineError> {
         let Read {
             source: id,
             item,
             comments,
         } = read;
+        seed_endpoint(endpoints, &id, &item);
         let withheld = self.withholds_provenance(&id.source, &placement.destination);
         let lineage = (!withheld)
             .then(|| lineage_of(&item))
@@ -8354,6 +8392,13 @@ impl Engine {
                 reason,
             });
         }
+        if let (Some(prior), Target::Update { id: native, .. }) = (&held, &target) {
+            seed_endpoint(
+                endpoints,
+                &GlobalId::new(destination.name().clone(), native.clone()),
+                &prior.item,
+            );
+        }
         let mut attestations = self
             .copy_attestations(
                 &item,
@@ -8361,6 +8406,7 @@ impl Engine {
                 source.name(),
                 AttestationOrigin::Source,
                 &BTreeMap::new(),
+                endpoints,
             )
             .await?;
         if let Some(prior) = &held {
@@ -8373,6 +8419,7 @@ impl Engine {
                     destination.name(),
                     AttestationOrigin::Destination,
                     &crate::attestation::records(described(&item).1),
+                    endpoints,
                 )
                 .await?,
             );
@@ -11586,6 +11633,7 @@ impl Engine {
         source: &SourceName,
         origin: AttestationOrigin,
         superseded: &BTreeMap<String, Value>,
+        endpoints: &mut super::attestation::Endpoints,
     ) -> Result<Vec<CopyAttestation>, EngineError> {
         let mut records = crate::attestation::records(described(item).1);
         records.retain(|kind, _| !superseded.contains_key(kind));
@@ -11600,13 +11648,17 @@ impl Engine {
                 crate::attestation::decoded(&kind, &value).map(|record| (record, value))
             })
             .collect();
+        if !decoded.is_empty() {
+            self.fetch_endpoints(source, edges, endpoints).await;
+        }
         let mut visible_edges = Vec::new();
-        if decoded.iter().any(|(record, _)| {
-            record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST
-        }) {
+        if decoded
+            .iter()
+            .any(|(record, _)| record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST)
+        {
             let mut known = HashMap::new();
             for edge in edges {
-                visible_edges.push(self.graph_edge(source, edge, &mut known).await?);
+                visible_edges.push(self.graph_edge(source, edge, &mut known, endpoints).await?);
             }
             let mut seen = std::collections::HashSet::new();
             if known
@@ -11624,11 +11676,12 @@ impl Engine {
             }
         }
         let mut authored_edges = Vec::new();
-        if decoded.iter().any(|(record, _)| {
-            record.digest_version < crate::attestation::VISIBLE_GRAPH_DIGEST
-        }) {
+        if decoded
+            .iter()
+            .any(|(record, _)| record.digest_version < crate::attestation::VISIBLE_GRAPH_DIGEST)
+        {
             for edge in edges {
-                authored_edges.push(self.edge_entry(source, edge).await?);
+                authored_edges.push(self.edge_entry(source, edge, endpoints).await?);
             }
         }
         let mut attestations = Vec::new();
