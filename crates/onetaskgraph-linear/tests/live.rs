@@ -956,6 +956,29 @@ async fn raw_description(run: &LiveRun, id: &NativeId) -> Result<String, String>
     .ok_or_else(|| format!("issue {} carried no description", id.0))
 }
 
+/// Writes `sent` as the issue `id`'s description and reads back what Linear stored it as, off the
+/// write's own answer: a read of its own would cost every session another of the key's hourly
+/// requests, and could meet a replica the write has not reached.
+async fn stored_description(run: &LiveRun, id: &NativeId, sent: &str) -> Result<String, String> {
+    let updated = run
+        .linear(
+            "mutation($id:String!,$input:IssueUpdateInput!){ issueUpdate(id:$id,input:$input){success issue{description}} }",
+            json!({"id":id.0,"input":{"description":sent}}),
+            "live description probe",
+        )
+        .await?;
+    ensure!(
+        updated.pointer("/issueUpdate/success") == Some(&json!(true)),
+        "Linear did not take the description of issue {}: {updated}",
+        id.0
+    );
+    updated
+        .pointer("/issueUpdate/issue/description")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| format!("the update of issue {} answered no description", id.0))
+}
+
 /// One document's raw `content`, as Linear hands it back.
 async fn raw_content(run: &LiveRun, id: &NativeId, expected: &str) -> Result<String, String> {
     settled_content(LINEAR_REPLICA, expected, || async {
@@ -1000,6 +1023,61 @@ const MARKDOWN_PROBE: &str = "- bullet\n| a | b |\n| --- | --- |\nsee https://ex
 /// break after the table. The plugin predicts none of it; it reads what Linear stores off each
 /// write's own answer.
 const MARKDOWN_PROBE_STORED: &str = "* bullet\n  | a | b |\n  | --- | --- |\n  see [https://example.com/a](<https://example.com/a>).\n  [example.com](<http://example.com>) and \"[caller.live](<http://caller.live>)\"\n  \\[x\\] done \\~5 *y*\n  say \"hi\" a \\\\d b\n  \\-->\n\n```\n- [x] _y_ example.com ~\n```\n\nkept `- [x] _y_ example.com ~` span\n\n| a | b |\n| -- | -- |\n";
+
+/// An input whose structure a rewrite of its text could lose, and what Linear stores it as.
+struct StructureProbe {
+    name: &'static str,
+    sent: &'static str,
+    stored: &'static str,
+}
+
+/// The two inputs whose stored forms the loopback Linear is pinned to, read from its own
+/// samples so that a form changed there is held to Linear here.
+const STRUCTURE_PROBES: [StructureProbe; 2] = [
+    StructureProbe {
+        name: "a titled link",
+        sent: include_str!(
+            "../../onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/titled-link.md"
+        )
+        .trim_ascii_end(),
+        stored: include_str!(
+            "../../onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/titled-link.linear.md"
+        )
+        .trim_ascii_end(),
+    },
+    StructureProbe {
+        name: "an ordered item after a nested bullet",
+        sent: include_str!(
+            "../../onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/nested-bullet-in-ordered-list.md"
+        )
+        .trim_ascii_end(),
+        stored: include_str!(
+            "../../onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/nested-bullet-in-ordered-list.linear.md"
+        )
+        .trim_ascii_end(),
+    },
+];
+
+/// Writes each of [`STRUCTURE_PROBES`] to the issue `id`'s description and holds what Linear
+/// stored to its pinned form. Both are written before either is judged, so one run reports every
+/// form Linear stores otherwise, verbatim.
+async fn structure_survives_a_description_write(
+    run: &LiveRun,
+    id: &NativeId,
+) -> Result<(), String> {
+    let mut diverged = Vec::new();
+    for probe in STRUCTURE_PROBES {
+        let stored = stored_description(run, id, probe.sent).await?;
+        if stored != probe.stored {
+            diverged.push(format!(
+                "Linear stored {} as\n{stored}\nand not as its pinned form\n{}",
+                probe.name, probe.stored
+            ));
+        }
+    }
+    ensure!(diverged.is_empty(), "{}", diverged.join("\n\n"));
+    Ok(())
+}
 
 /// What the follow-up flow rests on, against Linear itself: what Linear does to an HTML comment
 /// in an issue's description, a comment's body and a document's content, recorded in the
@@ -1127,12 +1205,7 @@ async fn drive_follow_ups(
         })
         .await
         .map_err(|error| format!("live write of {probe_title:?} failed: {error}"))?;
-    run.linear("mutation($id:String!,$input:IssueUpdateInput!){ issueUpdate(id:$id,input:$input){success} }",
-        json!({"id":probe_id.0,"input":{"description":PROBE}}),
-        "live description probe",
-    )
-    .await?;
-    let stored = raw_description(run, &probe_id).await?;
+    let stored = stored_description(run, &probe_id, PROBE).await?;
     ensure!(
         stored == PROBE_STORED,
         "an issue description's HTML comments came back as {stored:?}, not as recorded"
@@ -1210,12 +1283,7 @@ async fn drive_follow_ups(
     );
 
     // What Linear does to Markdown on write, rule by rule, in both long-form fields.
-    run.linear("mutation($id:String!,$input:IssueUpdateInput!){ issueUpdate(id:$id,input:$input){success} }",
-        json!({"id":probe_id.0,"input":{"description":MARKDOWN_PROBE}}),
-        "live Markdown description probe",
-    )
-    .await?;
-    let stored = raw_description(run, &probe_id).await?;
+    let stored = stored_description(run, &probe_id, MARKDOWN_PROBE).await?;
     ensure!(
         stored == MARKDOWN_PROBE_STORED,
         "an issue description's Markdown came back as {stored:?}, not as the ruling declares"
@@ -1229,6 +1297,7 @@ async fn drive_follow_ups(
         read.as_deref() == Some(MARKDOWN_PROBE_STORED),
         "a read of the Markdown probe's issue handed back {read:?}, not its stored form"
     );
+    structure_survives_a_description_write(run, &probe_id).await?;
     let updated = run.linear(
         "mutation($id:String!,$input:DocumentUpdateInput!){ documentUpdate(id:$id,input:$input){success document{content}} }",
         json!({"id":document_id.0,"input":{"content":MARKDOWN_PROBE}}),
@@ -2029,6 +2098,7 @@ fn replay() -> document_replay::Replay {
             (MARKDOWN_PROBE.to_owned(), MARKDOWN_PROBE_STORED.to_owned()),
         ]
         .into_iter()
+        .chain(STRUCTURE_PROBES.map(|probe| (probe.sent.to_owned(), probe.stored.to_owned())))
         .collect(),
     )
 }

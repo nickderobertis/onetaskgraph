@@ -1,13 +1,17 @@
 //! The loopback Linear stores each committed sample as spike `spike-linear-stored-content`
 //! measured real Linear storing it.
 //!
-//! Every sample is one probe the spike wrote to real Linear, under
+//! Every sample of [`SAMPLES`], and the images', is one probe the spike wrote to real Linear, under
 //! `tests/fixtures/linear_rewrites/`, whose README names the report each comes from; the line each
 //! case names is where that report says Linear's stored form first parted from what was sent,
 //! and the text is what Linear stored there. The journeys of this suite compose their plan bodies
 //! from these samples, so what they prove holds of a destination rewriting them as Linear does.
 
 use onetaskgraph_e2e_support::linear_markdown::stored;
+
+/// The inputs whose stored form is pinned beside them, as `<name>.linear.md`: the live lane of
+/// `onetaskgraph-linear` holds the same files to real Linear.
+const PINNED: [&str; 2] = ["titled-link", "nested-bullet-in-ordered-list"];
 
 /// A committed sample, by its file name.
 pub(crate) fn sample(name: &str) -> String {
@@ -96,4 +100,13 @@ fn each_sample_is_stored_where_and_as_the_spike_measured_real_linear_storing_it(
             .contains("\n  3\\. a lazy continuation line that opens like an ordered item\n"),
         "the lazy continuation's ordered marker is escaped under its item"
     );
+}
+
+#[test]
+fn a_titled_link_and_a_sibling_after_a_nested_bullet_are_stored_as_pinned() {
+    for name in PINNED {
+        let pinned = sample(&format!("{name}.linear.md"));
+        assert_eq!(stored(&sample(&format!("{name}.md"))), pinned, "{name}");
+        assert_eq!(stored(&pinned), pinned, "{name}, stored again");
+    }
 }

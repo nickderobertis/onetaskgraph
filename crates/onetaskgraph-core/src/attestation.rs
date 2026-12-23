@@ -1436,7 +1436,7 @@ mod tests {
     }
 
     /// The plan-shaped corpus, each body beside the loopback Linear's stored form of it.
-    const CORPUS: [(&str, &str, &str); 3] = [
+    const CORPUS: [(&str, &str, &str); 4] = [
         (
             "task",
             include_str!("attestation/fixtures/task.md"),
@@ -1451,6 +1451,11 @@ mod tests {
             "document",
             include_str!("attestation/fixtures/document.md"),
             include_str!("attestation/fixtures/document.linear.md"),
+        ),
+        (
+            "runbook",
+            include_str!("attestation/fixtures/runbook.md"),
+            include_str!("attestation/fixtures/runbook.linear.md"),
         ),
     ];
 
@@ -1833,6 +1838,10 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
             (
                 "document",
                 "sha256:f006cc0fb3b9f955cd34faf102cebbc9ce096d9cb2f1c81fac51c89f0c5120e9",
+            ),
+            (
+                "runbook",
+                "sha256:1fd12321ac35592c805eeb037b8ce67b5c9ae4c2def8ae2eed8d0ca628522bb8",
             ),
         ];
         for ((name, sent, stored), (pinned_name, digest)) in CORPUS.into_iter().zip(pinned) {

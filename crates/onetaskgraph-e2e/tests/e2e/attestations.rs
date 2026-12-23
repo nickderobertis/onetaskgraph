@@ -2727,7 +2727,7 @@ fn the_canonical_digest_fixtures_are_what_the_linear_double_stores() {
     use onetaskgraph_e2e_support::linear_markdown::stored;
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join(CANONICAL_FIXTURES);
     let bless = std::env::var_os("ONETASKGRAPH_BLESS_CANONICAL_FIXTURES").is_some();
-    for name in ["task", "project", "document"] {
+    for name in ["task", "project", "document", "runbook"] {
         let sent =
             std::fs::read_to_string(directory.join(format!("{name}.md"))).expect("a corpus body");
         let held = directory.join(format!("{name}.linear.md"));
@@ -3143,13 +3143,52 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         "The earlier draft, revised.",
     );
 
-    for id in ["notes:follow-up", "notes:launch-it"] {
+    // A task per form a tracker could change the meaning of: what it holds, and what Linear stores.
+    let forms = ["titled link", "ordered list"].map(|form| {
+        let samples: Vec<Value> = serde_json::from_str(include_str!(
+            "../../../onetaskgraph-core/src/attestation/fixtures/linear_rewrites.json"
+        ))
+        .expect("the samples");
+        let sample = samples
+            .into_iter()
+            .find(|sample| {
+                sample["rewrite"]
+                    .as_str()
+                    .is_some_and(|name| name.contains(form))
+            })
+            .unwrap_or_else(|| panic!("a sample of a {form}"));
+        let text = |key: &str| sample[key].as_str().expect("a string").to_owned();
+        let name = form.replace(' ', "-");
+        std::fs::write(
+            plan.notes.join(format!("tasks/{name}.md")),
+            format!(
+                "---\ntitle: A {form}\nstatus: todo\nproject: launch\n---\n{}\n",
+                text("sent")
+            ),
+        )
+        .expect("a task file");
+        (format!("notes:{name}"), text("stored"))
+    });
+    let [(titled_link, _), (ordered_list, _)] = &forms;
+
+    for id in [
+        "notes:follow-up",
+        "notes:launch-it",
+        titled_link,
+        ordered_list,
+    ] {
         assert_eq!(plan.attest("task", id)["digest_version"], 4, "{id}");
     }
     plan.approve("notes:design");
 
     // Before the copy: the two versions side by side, each read under its own.
-    let tasks = ["notes:carry-reviews", "notes:follow-up", "notes:launch-it"];
+    let tasks = [
+        "notes:carry-reviews",
+        "notes:follow-up",
+        "notes:launch-it",
+        titled_link,
+        ordered_list,
+    ];
     assert_eq!(
         task_states(&plan, "notes:launch"),
         sorted(tasks.iter().map(|id| valid(id)).collect())
@@ -3194,6 +3233,9 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         stored_carried.contains("```sh") && !stored_carried.contains("~~~"),
         "the tilde fence is stored as backticks: {stored_carried}"
     );
+    for (id, stored) in &forms {
+        assert_eq!(plan.content("task", &landed(&copied, id)), *stored, "{id}");
+    }
 
     // On the copy every record is valid, under the canonical digest.
     let copies: Vec<String> = tasks.iter().map(|id| landed(&copied, id)).collect();

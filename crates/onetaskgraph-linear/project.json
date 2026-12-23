@@ -83,6 +83,7 @@
           "env": "ONETASKGRAPH_LIVE_REQUIRED"
         },
         "{workspaceRoot}/scripts/live-crate-test.sh",
+        "{workspaceRoot}/crates/onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/*.md",
         {
           "env": "ONETASKGRAPH_TESTS_UNDER_COVERAGE"
         },
