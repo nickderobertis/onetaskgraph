@@ -10,3 +10,4 @@ from enum import StrEnum
 class VoidReason(StrEnum):
     VoidReasonContentMoved = "content-moved"
     VoidReasonBarMoved = "bar-moved"
+    VoidReasonImagesUnbound = "images-unbound"

@@ -328,13 +328,21 @@ fn state(check: &AttestationCheck) -> String {
     match (check.state, check.reason) {
         (AttestationState::Valid, _) => "valid".to_owned(),
         (AttestationState::Absent, _) => "absent".to_owned(),
-        (AttestationState::Void, reason) => format!(
-            "void ({})",
-            reason.map_or("unknown", |reason| match reason {
-                onetaskgraph_core::attestation::VoidReason::ContentMoved => "content-moved",
-                onetaskgraph_core::attestation::VoidReason::BarMoved => "bar-moved",
-            })
-        ),
+        (AttestationState::Void, reason) => {
+            use onetaskgraph_core::attestation::VoidReason;
+            let named = reason.map_or("unknown", |reason| match reason {
+                VoidReason::ContentMoved => "content-moved",
+                VoidReason::BarMoved => "bar-moved",
+                VoidReason::ImagesUnbound => "images-unbound",
+            });
+            match reason {
+                // A record no edit can make valid again says what to do instead.
+                Some(reason @ VoidReason::ImagesUnbound) => {
+                    format!("void ({named}): {}", reason.message())
+                }
+                _ => format!("void ({named})"),
+            }
+        }
     }
 }
 

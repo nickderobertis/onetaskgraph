@@ -300,3 +300,44 @@ def test_whole_project_check_uses_each_bar_and_returns_absent_answers(
         ("task", "batch-a", "absent", None),
         ("task", "batch-b", "void", "bar-moved"),
     }
+
+
+def test_a_review_binds_its_document_s_images_and_an_earlier_one_answers_images_unbound(
+    binary: Path, tmp_path: Path
+) -> None:
+    """A version-4 review binds its document's image; an earlier one decodes as images-unbound.
+
+    The same record restated at version 3 is the `images-unbound` reason the binary answers.
+    """
+    seeded = plan(binary, tmp_path)
+    client = seeded.client
+    image = tmp_path / "diagram.png"
+    image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"first diagram")
+    created = run(
+        client.document_create(
+            "notes",
+            "P-1",
+            "Design",
+            body="The design.\n\n![The flow](./diagram.png)\n",
+            asset=[str(image)],
+        )
+    )
+    document = GlobalId(created.items[0].id.root)
+    attested = run(client.document_attest(document, "plan-review", "ada", "bar-1"))
+    assert attested.record.digest_version == 4
+    valid = run(client.document_attestation_check(document, "plan-review", bar="bar-1"))
+    assert (valid.state, valid.reason) == (AttestationState("valid"), None)
+
+    # The same record restated as version 3, which read an image's reference and never its bytes.
+    path = tmp_path / "notes" / "documents" / f"{document.root.split(':', 1)[1]}.md"
+    text = path.read_text(encoding="utf-8")
+    assert '"digest_version":4' in text
+    path.write_text(text.replace('"digest_version":4', '"digest_version":3'), encoding="utf-8")
+    unbound = run(client.document_attestation_check(document, "plan-review", bar="bar-1"))
+    assert isinstance(unbound, AttestationCheck)
+    assert (unbound.state, unbound.reason) == (
+        AttestationState("void"),
+        VoidReason("images-unbound"),
+    )
+    assert unbound.record is not None
+    assert unbound.record.digest_version == 3

@@ -335,7 +335,16 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 83);
+    assert_eq!(bundle["version"], 84);
+    // Version 84: a review binds the image content it approved, and a record that predates
+    // that is void `images-unbound` over a local image.
+    assert!(
+        bundle["roots"]["VoidReason"]
+            .to_string()
+            .contains("images-unbound"),
+        "{}",
+        bundle["roots"]["VoidReason"]
+    );
     // Version 83: an asset's content type admits a file that is not an image, a `linear`
     // source's `plans`, and a copy's `via` admits `into`.
     let html_admitted = bundle["roots"]["Asset"]["$defs"]["AssetContentType"]["oneOf"]

@@ -4192,7 +4192,18 @@ task as stored first (`write_policy.sanitize_stored_on_write`) records the diges
 sanitisation left.
 
 `digest_version` says which digest `content_digest` is, and a check computes that one alone.
-Every record this release writes is `2`: the body enters the digest as its canonical Markdown
+Every record this release writes — an attestation, a document approval and a review a copy
+re-keys — is `4`: version `3`'s digest (dependency endpoints named by their destination-local
+graph identities) with every local image the body references, `![alt](./<name>)`, bound by its
+content: the digest adds `assets: {"<name>": "sha256:<hex>"}` from the image's bytes — or, on a
+hosted copy, from its `onetaskgraph.assets` record, whose served URLs are read back as the
+`./<name>` each serves, so a source and its copy digest alike. Replacing an image's bytes under
+the same name voids a version-4 review on the source and on every later copy, and a copy carries a
+review valid on its source only onto uploaded images whose digests are the reviewed ones. A record
+of version `1`, `2` or `3` over an item whose content references a local image checks `void` with
+`reason` `images-unbound`: it predates image binding, cannot say which image was approved, and the
+item must be reviewed again; over an item referencing none it checks exactly as before. In every
+version from `2` the body enters the digest as its canonical Markdown
 form — what it says, with the bullet character, blank lines between blocks, the fence style, the
 emphasis delimiter, how prose is wrapped, backslash escapes that leave the same character, a
 table's delimiter dashes and an address linked under itself left out — so a tracker that only
@@ -4201,14 +4212,15 @@ image, a byte of code, a heading level or a list's kind, order or nesting still 
 record naming no `digest_version` is version `1`, taken over the body byte for byte as every
 earlier release wrote it, and checks exactly as it always has; a version this release does not
 know checks `void` with `content-moved`. A copy writes each record valid on its source as a
-version-2 record over the content the destination stores, wherever that says what the source's
+version-4 record over the content the destination stores, wherever that says what the source's
 did — a bare address the tracker relabels under an issue's identifier or a document's title
 included — so a plan reviewed before this release survives its tracker's rewrites after one
 re-copy. The module documentation of `onetaskgraph_core::attestation` states what the canonical
-form keeps and erases; it is frozen, and a change to it would be a version `3`.
+form keeps and erases; it is frozen, and a change to it would be a version `5`.
 
 A check answers `{"kind", "state", "reason", "record"}`: `valid` (exit `0`); `void` (exit `3`)
-with `reason` `content-moved` when the content is not what the record cleared, else
+with `reason` `images-unbound` for a record predating image binding over content referencing a
+local image, else `content-moved` when the content is not what the record cleared, else
 `bar-moved` when `--bar` is given and is not the record's bar; or `absent` (exit `3`) when the
 item holds no record of the kind. `project attestation check --tasks` answers
 `{"project", "kind", "tasks": [{"id", …}]}`, one entry per task of the project, and exits `0`
@@ -4277,7 +4289,7 @@ onetaskgraph document approval undo --kind design-approval [--input FILE]
 ```json
 {
   "board_copy": "notes:design",
-  "key": "v1:4d9c8c8c1cde077cef00a0d83a27ed214dacb2953897ced10845ce52af139ee6"
+  "key": "v1:bc10a44212369d666d09b8a411101086327e5f6b39e2861ad172674c99e12610"
 }
 ```
 
@@ -4293,7 +4305,7 @@ also means):
 ```json
 {
   "board_copy": "notes:design",
-  "key": "v1:4d9c8c8c1cde077cef00a0d83a27ed214dacb2953897ced10845ce52af139ee6",
+  "key": "v1:bc10a44212369d666d09b8a411101086327e5f6b39e2861ad172674c99e12610",
   "actor": "ada",
   "on_behalf_of": "grace"
 }
@@ -4411,7 +4423,7 @@ comment reads:
 - Editing the document after this approval stops it counting; approve it again to record the new version.
 
 ```json onetaskgraph-approval
-{"schema":1,"kind":"design-approval","label":"Design","content_digest":"sha256:4228db0cc7c618516967a565b52bdcd780b46acf0a2716246a06403182213189","digest_version":2,"bar":"bar-1","board_copy":"board:ISSUE-9","actor":"user:ada","on_behalf_of":null,"at":"2026-12-09T14:02:00Z"}
+{"schema":1,"kind":"design-approval","label":"Design","content_digest":"sha256:4228db0cc7c618516967a565b52bdcd780b46acf0a2716246a06403182213189","digest_version":4,"bar":"bar-1","board_copy":"board:ISSUE-9","actor":"user:ada","on_behalf_of":null,"at":"2026-12-09T14:02:00Z"}
 ```
 
 </details>

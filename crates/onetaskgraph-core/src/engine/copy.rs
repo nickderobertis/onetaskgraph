@@ -1846,6 +1846,10 @@ struct Running {
     /// task filed under it can be recorded as depending on a task it cannot hold the edge to
     /// itself. Noted by the read that classifies the home, or read once per home per command.
     home_members: HashMap<String, Vec<GlobalId>>,
+    /// Every item this copy has read, and every dependency endpoint its reviews' edges have
+    /// named since, by source, kind and id: what each review's lineage is resolved from, so no
+    /// endpoint the copy already holds is fetched again.
+    endpoints: super::attestation::Endpoints,
     /// Every task this copy landed in a source declared private, by its destination id, with
     /// the dependents it held there before: the record a copy keeps as it found it.
     recorders: BTreeMap<String, (GlobalId, Dependents)>,
@@ -2113,7 +2117,6 @@ enum AttestationOrigin {
 enum AttestationValidity {
     Valid,
     Stale,
-    Malformed,
 }
 
 #[derive(Clone)]
@@ -2131,6 +2134,9 @@ struct CopyAttestation {
     metadata: BTreeMap<String, Value>,
     edges: Vec<crate::attestation::AuthoredEdge>,
     landing_edges: Option<Vec<crate::attestation::AuthoredEdge>>,
+    /// The images the item the record was read on holds, and where it serves them: what a
+    /// version-4 record binds, and what a copy's uploaded images are held to.
+    images: crate::attestation::Images,
     origin: AttestationOrigin,
     state: AttestationValidity,
 }
@@ -2151,7 +2157,15 @@ impl CopyAttestation {
             &self.record.excludes,
             &mut (self.record.digest_version >= crate::attestation::CANONICAL_DIGEST)
                 .then(|| self.canonical().clone()),
+            &self.images,
         )
+    }
+
+    /// Whether the record predates image binding while what it is read on references a local
+    /// image: it then cannot say which image was reviewed, and clears nothing.
+    fn unbound(&self) -> bool {
+        crate::attestation::predates_images(self.record.digest_version)
+            && !self.images.references(self.content.as_deref()).is_empty()
     }
 
     /// Fill `canonical`, the canonical form of `landing`, from this record's own when it is read
@@ -2197,6 +2211,34 @@ fn here<'a>(
     }
 }
 
+/// What aiming one item reads and adds to of the copy's running state.
+struct Aiming<'a> {
+    /// The member projects each home this copy read names.
+    home_members: &'a mut HashMap<String, Vec<GlobalId>>,
+    /// What the copy holds of its reviews' dependency endpoints.
+    endpoints: &'a mut super::attestation::Endpoints,
+}
+
+/// One item whose attestation records a copy reads: the item, its own forward edges, the source
+/// they name their far ends out of, and the images it holds.
+struct Reviewed<'a> {
+    item: &'a Item,
+    edges: &'a [DependencyEdge],
+    source: &'a SourceName,
+    images: &'a crate::attestation::Images,
+}
+
+/// Hold `item`, read as `id`, as a dependency endpoint the copy's reviews may name: a task or a
+/// project, never a document, which no edge names.
+fn seed_endpoint(endpoints: &mut super::attestation::Endpoints, id: &GlobalId, item: &Item) {
+    let kind = match item.level() {
+        Level::Task => ItemKind::Task,
+        Level::Project => ItemKind::Project,
+        Level::Document => return,
+    };
+    endpoints.seed(kind, id, described(item).1);
+}
+
 /// Write `attestations` onto `item` as it is about to land.
 ///
 /// A record valid on its source is written as a version-3 record over `item`'s content, keeping
@@ -2219,14 +2261,21 @@ fn transfer_attestations(
         if attestation.record.digest_version >= crate::attestation::CANONICAL_DIGEST {
             attestation.lend_canonical(content, &mut canonical);
         }
+        // What lands serves the images its own record of what it uploaded names, and holds
+        // every other one as the very bytes the copy carries.
+        let landing_images =
+            crate::attestation::Images::of(described(item).1, []).or(&attestation.images);
         // What the record would read as, left as it came, on what lands.
         let current = crate::attestation::digest_at_reusing(
             attestation.record.digest_version,
             &here(item, content, edges),
             &attestation.record.excludes,
             &mut canonical,
+            &landing_images,
         );
-        let clears = current.as_ref() == Some(&attestation.record.content_digest);
+        let unbound = crate::attestation::predates_images(attestation.record.digest_version)
+            && !landing_images.references(content).is_empty();
+        let clears = !unbound && current.as_ref() == Some(&attestation.record.content_digest);
         entries.remove(attestation.record.kind.as_str());
         let carried = |entries: &mut BTreeMap<String, Value>| {
             // Carry an ineligible record verbatim, unless destination formatting would
@@ -2271,7 +2320,9 @@ fn transfer_attestations(
             (None, None) => true,
             _ => false,
         } || stored::equivalent_with_titles(source_content, content, titles);
-        if !says_the_same {
+        // A review binds the images it was taken over: one lands only on the very bytes it
+        // reviewed, as the destination's own record of what it uploaded says.
+        if !says_the_same || !landing_images.agree(&attestation.images, content) {
             carried(&mut entries);
             continue;
         }
@@ -2298,14 +2349,15 @@ fn transfer_attestations(
             continue;
         }
         attestation.lend_canonical(content, &mut canonical);
-        let rekeyed = crate::attestation::visible_content_digest_reusing(
+        let rekeyed = crate::attestation::image_bound_digest_reusing(
             &here(item, content, edges),
             &attestation.record.excludes,
+            &landing_images,
             &mut canonical,
         );
         let mut value = attestation.value.clone();
         value["content_digest"] = Value::String(rekeyed.as_str().to_owned());
-        value["digest_version"] = Value::from(crate::attestation::VISIBLE_GRAPH_DIGEST);
+        value["digest_version"] = Value::from(crate::attestation::IMAGE_BOUND_DIGEST);
         entries.insert(attestation.record.kind.to_string(), value);
     }
     let metadata = metadata_of(item);
@@ -4112,7 +4164,10 @@ impl Engine {
                         home.clone(),
                         classified,
                         None,
-                        &mut running.home_members,
+                        Aiming {
+                            home_members: &mut running.home_members,
+                            endpoints: &mut running.endpoints,
+                        },
                     )
                     .await?;
                 let mut tasks = Vec::new();
@@ -4158,7 +4213,10 @@ impl Engine {
                             placement,
                             classification,
                             None,
-                            &mut running.home_members,
+                            Aiming {
+                                home_members: &mut running.home_members,
+                                endpoints: &mut running.endpoints,
+                            },
                         )
                         .await?,
                     );
@@ -4442,7 +4500,10 @@ impl Engine {
                         placement,
                         classification,
                         aimed,
-                        &mut running.home_members,
+                        Aiming {
+                            home_members: &mut running.home_members,
+                            endpoints: &mut running.endpoints,
+                        },
                     )
                     .await?,
                 );
@@ -6589,7 +6650,7 @@ impl Engine {
     async fn prepare_review_graph(
         &self,
         planned: &mut [Planned],
-        running: &Running,
+        running: &mut Running,
     ) -> Result<(), EngineError> {
         for item in planned.iter_mut() {
             if item.graph_identity.is_some()
@@ -6659,7 +6720,10 @@ impl Engine {
                         Some(identity),
                     ));
                 } else if let Some(mapped) = mapped {
-                    edges.push(self.graph_edge(&item.to, &mapped, &mut known).await?);
+                    edges.push(
+                        self.graph_edge(&item.to, &mapped, &mut known, &mut running.endpoints)
+                            .await?,
+                    );
                 }
             }
             for attestation in &mut item.attestations {
@@ -6984,7 +7048,10 @@ impl Engine {
             placement,
             classification,
             aimed,
-            &mut running.home_members,
+            Aiming {
+                home_members: &mut running.home_members,
+                endpoints: &mut running.endpoints,
+            },
         )
         .await
     }
@@ -7734,6 +7801,20 @@ impl Engine {
         id: &GlobalId,
         running: &mut Running,
     ) -> Result<Read, EngineError> {
+        let read = self.read_once_for_copy(request, kind, id, running).await?;
+        seed_endpoint(&mut running.endpoints, &read.source, &read.item);
+        Ok(read)
+    }
+
+    /// [`read_for_copy`](Self::read_for_copy), before what it read is held for the copy's
+    /// reviews.
+    async fn read_once_for_copy(
+        &self,
+        request: &CopyRequest,
+        kind: Level,
+        id: &GlobalId,
+        running: &mut Running,
+    ) -> Result<Read, EngineError> {
         if kind != Level::Task || !reads_comments(request) {
             return self.read(kind, id).await;
         }
@@ -8249,13 +8330,18 @@ impl Engine {
         placement: Placement,
         classification: Classified,
         aimed: Option<(Target, Option<Prior>)>,
-        home_members: &mut HashMap<String, Vec<GlobalId>>,
+        aiming: Aiming<'_>,
     ) -> Result<Planned, EngineError> {
+        let Aiming {
+            home_members,
+            endpoints,
+        } = aiming;
         let Read {
             source: id,
             item,
             comments,
         } = read;
+        seed_endpoint(endpoints, &id, &item);
         let withheld = self.withholds_provenance(&id.source, &placement.destination);
         let lineage = (!withheld)
             .then(|| lineage_of(&item))
@@ -8355,25 +8441,67 @@ impl Engine {
                 reason,
             });
         }
+        if let (Some(prior), Target::Update { id: native, .. }) = (&held, &target) {
+            seed_endpoint(
+                endpoints,
+                &GlobalId::new(destination.name().clone(), native.clone()),
+                &prior.item,
+            );
+        }
         let mut attestations = self
             .copy_attestations(
-                &item,
-                &edges,
-                source.name(),
+                Reviewed {
+                    item: &item,
+                    edges: &edges,
+                    source: source.name(),
+                    images: &crate::attestation::Images::of(
+                        described(&item).1,
+                        assets
+                            .iter()
+                            .map(|asset| (asset.name.as_str(), asset.sha256.as_str())),
+                    ),
+                },
                 AttestationOrigin::Source,
                 &BTreeMap::new(),
+                endpoints,
             )
             .await?;
         if let Some(prior) = &held {
             // A record of a kind the source holds is replaced by the source's, so only the
             // destination's others are read — and only they cost a read of their far ends.
+            let source_kinds = crate::attestation::records(described(&item).1);
+            let destination_only = crate::attestation::records(described(&prior.item).1)
+                .keys()
+                .any(|kind| !source_kinds.contains_key(kind));
+            // Its images are listed only where a record the copy keeps needs them.
+            let prior_images = match (&target, destination_only) {
+                (Target::Update { id: native, .. }, true) => {
+                    self.images_of(
+                        destination,
+                        native,
+                        match prior.item.level() {
+                            Level::Task => Some(MetadataRecord::Task),
+                            Level::Document => Some(MetadataRecord::Document),
+                            Level::Project => None,
+                        },
+                        content_of(&prior.item),
+                        described(&prior.item).1,
+                    )
+                    .await?
+                }
+                _ => crate::attestation::Images::of(described(&prior.item).1, []),
+            };
             attestations.extend(
                 self.copy_attestations(
-                    &prior.item,
-                    &prior.edges,
-                    destination.name(),
+                    Reviewed {
+                        item: &prior.item,
+                        edges: &prior.edges,
+                        source: destination.name(),
+                        images: &prior_images,
+                    },
                     AttestationOrigin::Destination,
                     &crate::attestation::records(described(&item).1),
+                    endpoints,
                 )
                 .await?,
             );
@@ -11582,26 +11710,41 @@ impl Engine {
     /// so naming the far ends of `item`'s edges costs nothing for a record the copy replaces.
     async fn copy_attestations(
         &self,
-        item: &Item,
-        edges: &[DependencyEdge],
-        source: &SourceName,
+        reviewed: Reviewed<'_>,
         origin: AttestationOrigin,
         superseded: &BTreeMap<String, Value>,
+        endpoints: &mut super::attestation::Endpoints,
     ) -> Result<Vec<CopyAttestation>, EngineError> {
+        let Reviewed {
+            item,
+            edges,
+            source,
+            images,
+        } = reviewed;
         let mut records = crate::attestation::records(described(item).1);
         records.retain(|kind, _| !superseded.contains_key(kind));
         if records.is_empty() {
             return Ok(Vec::new());
         }
+        // Each record read once, by the one decoder a check reads it with: a value that is not
+        // a record of its kind is not one here either, and is left where it is.
+        let decoded: Vec<(crate::attestation::Attestation, Value)> = records
+            .into_iter()
+            .filter_map(|(kind, value)| {
+                crate::attestation::decoded(&kind, &value).map(|record| (record, value))
+            })
+            .collect();
+        if !decoded.is_empty() {
+            self.fetch_endpoints(source, edges, endpoints).await;
+        }
         let mut visible_edges = Vec::new();
-        if records.values().any(|value| {
-            serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
-                |record| record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST,
-            )
-        }) {
+        if decoded
+            .iter()
+            .any(|(record, _)| record.digest_version >= crate::attestation::VISIBLE_GRAPH_DIGEST)
+        {
             let mut known = HashMap::new();
             for edge in edges {
-                visible_edges.push(self.graph_edge(source, edge, &mut known).await?);
+                visible_edges.push(self.graph_edge(source, edge, &mut known, endpoints).await?);
             }
             let mut seen = std::collections::HashSet::new();
             if known
@@ -11619,26 +11762,17 @@ impl Engine {
             }
         }
         let mut authored_edges = Vec::new();
-        if records.values().any(|value| {
-            serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
-                |record| record.digest_version < crate::attestation::VISIBLE_GRAPH_DIGEST,
-            )
-        }) {
+        if decoded
+            .iter()
+            .any(|(record, _)| record.digest_version < crate::attestation::VISIBLE_GRAPH_DIGEST)
+        {
             for edge in edges {
-                authored_edges.push(self.edge_entry(source, edge).await?);
+                authored_edges.push(self.edge_entry(source, edge, endpoints).await?);
             }
         }
         let mut attestations = Vec::new();
-        for (kind, value) in records {
-            let Ok(record) =
-                serde_json::from_value::<crate::attestation::Attestation>(value.clone())
-            else {
-                continue;
-            };
-            if record.kind.as_str() != kind {
-                continue;
-            }
-            let record_edges = if record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST
+        for (record, value) in decoded {
+            let record_edges = if record.digest_version >= crate::attestation::VISIBLE_GRAPH_DIGEST
             {
                 visible_edges.clone()
             } else {
@@ -11654,12 +11788,13 @@ impl Engine {
                 metadata: described(item).1.clone(),
                 edges: record_edges,
                 landing_edges: None,
+                images: images.clone(),
                 origin,
                 state: AttestationValidity::Valid,
             };
-            if !attestation.value.is_object() {
-                attestation.state = AttestationValidity::Malformed;
-            } else if attestation.digest().as_ref() != Some(&attestation.record.content_digest) {
+            if attestation.unbound()
+                || attestation.digest().as_ref() != Some(&attestation.record.content_digest)
+            {
                 attestation.state = AttestationValidity::Stale;
             }
             if attestation.state == AttestationValidity::Valid

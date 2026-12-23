@@ -64,7 +64,7 @@ fn copies(reviewed: bool, dependent_reviews: bool) -> [BTreeMap<String, usize>; 
         let design = format!("board:{}", landed(&document, "notes:D"));
         let checked = check(&plan, "document", &design, "plan-review", "bar");
         assert_eq!(checked["state"], "valid", "{checked}");
-        assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
+        assert_eq!(checked["record"]["digest_version"], 4, "{checked}");
     }
     let (_, _, unchanged) = plan.copy();
     plan.write_task(2, "The second task, revised.\n", true);
@@ -210,10 +210,10 @@ fn copied_reviews_keep_the_existing_record_and_digest_contract() {
         record["content_digest"] = original["content_digest"].clone();
         record["digest_version"] = original["digest_version"].clone();
         assert_eq!(record, original);
-        assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
+        assert_eq!(checked["record"]["digest_version"], 4, "{checked}");
         if kind == "task" {
             // `task digest` answers the version-1 digest it always has, of the copy as of its
-            // source: the record is a version-3 digest, and the two are not the same key.
+            // source: the record is a version-4 digest, and the two are not the same key.
             let digest = |id: &str| {
                 success(&plan.run(&[
                     "task",
@@ -284,7 +284,7 @@ fn a_legacy_record_is_checkable_before_and_after_github_copy() {
     // Valid where it was written, the record lands re-keyed under the canonical digest of what
     // the board holds, every other member as it was.
     let mut landed = checked["record"].clone();
-    assert_eq!(landed["digest_version"], 3, "{landed}");
+    assert_eq!(landed["digest_version"], 4, "{landed}");
     assert_ne!(landed["content_digest"], record["content_digest"]);
     let landed = landed.as_object_mut().expect("a record");
     landed.remove("digest_version");
@@ -320,7 +320,7 @@ fn reviews_of_tasks_linking_each_others_headings_read_valid_on_the_board() {
             let checked = check(&plan, "task", &copy, "plan-review", "bar");
             if reviewed {
                 assert_eq!(checked["state"], "valid", "{id} at {copy}: {checked}");
-                assert_eq!(checked["record"]["digest_version"], 3, "{checked}");
+                assert_eq!(checked["record"]["digest_version"], 4, "{checked}");
             } else {
                 assert_eq!(checked["state"], "absent");
             }
@@ -341,4 +341,57 @@ fn reviews_of_tasks_linking_each_others_headings_read_valid_on_the_board() {
         copied(false),
         "graph rebinding shares the writes already finishing body references"
     );
+}
+
+#[test]
+fn a_review_binds_its_document_s_image_bytes_at_the_source_and_on_every_copy() {
+    let plan = Plan::new(0, Vec::new());
+    attest(
+        &plan,
+        "document",
+        "notes:D",
+        "plan-review",
+        "reviewer",
+        "bar",
+    );
+    let source = check(&plan, "document", "notes:D", "plan-review", "bar");
+    assert_eq!(source["state"], "valid", "{source}");
+    assert_eq!(source["record"]["digest_version"], 4, "{source}");
+
+    // The unchanged document: the board serves its image at a URL of its own, and the review
+    // lands bound to the uploaded bytes, valid over the body that names that URL.
+    let (_, document, _) = plan.copy();
+    let native = landed(&document, "notes:D");
+    let design = format!("board:{native}");
+    let body = plan.github.body(&native);
+    let body = body.as_str().expect("the issue's body");
+    assert!(
+        body.contains("/user-attachments/assets/") && !body.contains("](./diagram.png)"),
+        "the copy references the uploaded image: {body}"
+    );
+    let landed_review = check(&plan, "document", &design, "plan-review", "bar");
+    assert_eq!(landed_review["state"], "valid", "{landed_review}");
+    assert_eq!(
+        landed_review["record"]["digest_version"], 4,
+        "{landed_review}"
+    );
+    assert_eq!(landed_review["record"]["by"], "reviewer", "{landed_review}");
+
+    // Other pixels under the same name: the body reads as it did, and the review of the image
+    // it approved no longer holds — at the source, and on the copy made afterwards.
+    std::fs::write(
+        plan.root.join("documents/D.assets/diagram.png"),
+        images::png(7, 60_000),
+    )
+    .unwrap();
+    let moved = check(&plan, "document", "notes:D", "plan-review", "bar");
+    assert_eq!(
+        (&moved["state"], &moved["reason"]),
+        (&Value::from("void"), &Value::from("content-moved")),
+        "{moved}"
+    );
+    let (_, document, _) = plan.copy();
+    assert_eq!(landed(&document, "notes:D"), native, "{document:#}");
+    let after = check(&plan, "document", &design, "plan-review", "bar");
+    assert_ne!(after["state"], "valid", "{after}");
 }

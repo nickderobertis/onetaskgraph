@@ -21,7 +21,7 @@ use crate::attestation::approval::{
     DocumentApprovalRequest,
 };
 use crate::attestation::approval_comment::{ApprovalComment, SchemaOne};
-use crate::attestation::{Attestation, AttestationKind, AttestationLabel, CANONICAL_DIGEST, now};
+use crate::attestation::{Attestation, AttestationKind, AttestationLabel, IMAGE_BOUND_DIGEST, now};
 use crate::resolve::ResolvedSource;
 
 /// The most comments one page of a document's comments is asked for.
@@ -45,7 +45,7 @@ impl Engine {
     ) -> Result<ApprovalRecorded, ApprovalError> {
         let id = &request.board_copy;
         let document = self.approved_document(source, id).await?;
-        let content_digest = super::approval::digest(&document);
+        let content_digest = self.approval_digest(source, &document).await?;
         let current = ApprovalKey::of(kind, bar, &content_digest);
         if current != request.key {
             return Ok(ApprovalRecorded::Stale(DocumentApproval {
@@ -68,7 +68,7 @@ impl Engine {
                     .map_err(|error| refused(source, error.to_string()))?,
             },
             content_digest,
-            digest_version: CANONICAL_DIGEST,
+            digest_version: IMAGE_BOUND_DIGEST,
             bar: bar.clone(),
             board_copy: id.clone(),
             actor: request.actor.clone(),
@@ -127,7 +127,7 @@ impl Engine {
         // The body was never written, so a document that reads otherwise now was changed by
         // somebody else while the comment was on its way: the comment stands and checks void.
         let after = self.approved_document(source, id).await?;
-        if super::approval::digest(&after) != record.content_digest {
+        if self.approval_digest(source, &after).await? != record.content_digest {
             return Err(ApprovalError::Overtaken {
                 id: id.clone(),
                 kind: kind.clone(),

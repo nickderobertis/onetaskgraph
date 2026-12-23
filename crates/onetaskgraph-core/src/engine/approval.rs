@@ -15,7 +15,6 @@ use onetaskgraph_plugin_api::{Document, MetadataKey, MetadataRecord};
 use serde_json::Value;
 
 use super::approval_hold::{ApprovalHold, Approving};
-use super::attestation::Read;
 use super::delivery::source_failed;
 use super::metadata::{HeldWrite, WriteHold, unmoved};
 use super::{Engine, EngineError};
@@ -25,7 +24,7 @@ use crate::attestation::approval::{
     DocumentApprovalRequest,
 };
 use crate::attestation::{
-    Attestation, AttestationKind, AttestationLabel, AttestationNote, CANONICAL_DIGEST, now,
+    Attestation, AttestationKind, AttestationLabel, AttestationNote, IMAGE_BOUND_DIGEST, now,
     record_of, records,
 };
 use crate::resolve::ResolvedSource;
@@ -56,7 +55,7 @@ impl Engine {
         let document = self.approved_document(source, id).await?;
         Ok(DocumentApproval {
             board_copy: id.clone(),
-            key: key_of(&document, kind, bar),
+            key: ApprovalKey::of(kind, bar, &self.approval_digest(source, &document).await?),
         })
     }
 
@@ -108,7 +107,7 @@ impl Engine {
             }
         };
         let document = self.approved_document(source, id).await?;
-        let current = key_of(&document, kind, bar);
+        let current = ApprovalKey::of(kind, bar, &self.approval_digest(source, &document).await?);
         if current != request.key {
             return Ok(ApprovalRecorded::Stale(DocumentApproval {
                 board_copy: id.clone(),
@@ -123,8 +122,8 @@ impl Engine {
             kind: kind.clone(),
             by: request.actor.clone(),
             at: now(),
-            content_digest: digest(&document),
-            digest_version: CANONICAL_DIGEST,
+            content_digest: self.approval_digest(source, &document).await?,
+            digest_version: IMAGE_BOUND_DIGEST,
             bar: bar.clone(),
             // An actor is never blank, so neither is the note naming them.
             note: AttestationNote::new(note.text()).ok(),
@@ -151,7 +150,7 @@ impl Engine {
                 what: ApprovalWrite::Recorded,
             });
         }
-        if digest(&left) != attestation.content_digest {
+        if self.approval_digest(source, &left).await? != attestation.content_digest {
             return Err(ApprovalError::Overtaken {
                 id: id.clone(),
                 kind: kind.clone(),
@@ -282,14 +281,21 @@ impl Engine {
             .map_err(|error| source_failed(source, error))?
             .ok_or_else(|| EngineError::NoSuchDocument { id: id.to_string() })
     }
-}
 
-/// The digest an approval records for `document`, with no key excluded: the version-2 digest,
-/// over its body's canonical form.
-pub(super) fn digest(document: &Document) -> crate::template::Sha256Digest {
-    Read::Document(document.clone()).canonical_digest(&[])
-}
-
-fn key_of(document: &Document, kind: &AttestationKind, bar: &AttestationLabel) -> ApprovalKey {
-    ApprovalKey::of(kind, bar, &digest(document))
+    /// The digest an approval records for `document`, with no key excluded: the version-4
+    /// digest, over its body's canonical form and the bytes of every local image it references.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::SourceFailed`] when the source could not list the document's assets.
+    pub(super) async fn approval_digest(
+        &self,
+        source: &ResolvedSource,
+        document: &Document,
+    ) -> Result<crate::template::Sha256Digest, EngineError> {
+        let read = self.document_read(source, document.clone()).await?;
+        Ok(read
+            .digest_at(IMAGE_BOUND_DIGEST, &[])
+            .expect("a document has no edges, so its version-4 digest is always taken"))
+    }
 }

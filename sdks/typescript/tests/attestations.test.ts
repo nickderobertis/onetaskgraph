@@ -1,6 +1,6 @@
 import "./ambient.ts";
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { OnetaskgraphClient, OnetaskgraphExecutionError } from "../src/index.ts";
@@ -190,4 +190,30 @@ test("whole-project checks retain each kind's bar and absent answers", async () 
     ["task", "batch-a", "absent", null],
     ["task", "batch-b", "void", "bar-moved"],
   ]);
+});
+
+test("a review binds its document's images, and an earlier one decodes as images-unbound", async () => {
+  const image = resolve(root, "diagram.png");
+  writeFileSync(
+    image,
+    Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.from("first")]),
+  );
+  const created = await client.documentCreate("notes", "P-1", "Design", {
+    body: "The design.\n\n![The flow](./diagram.png)\n",
+    assets: [image],
+  });
+  const document = created.items[0]?.id ?? "";
+  const attested = await client.documentAttest(document, "plan-review", "ada", "bar-1");
+  expect(attested.record.digest_version).toBe(4);
+  const valid = await client.documentAttestationCheck(document, "plan-review", { bar: "bar-1" });
+  expect([valid.state, valid.reason]).toEqual(["valid", null]);
+
+  // The same record restated as version 3, which read an image's reference and never its bytes.
+  const path = resolve(root, "notes", "documents", `${document.split(":")[1]}.md`);
+  const text = readFileSync(path, "utf8");
+  expect(text).toContain('"digest_version":4');
+  writeFileSync(path, text.replace('"digest_version":4', '"digest_version":3'));
+  const unbound = await client.documentAttestationCheck(document, "plan-review", { bar: "bar-1" });
+  expect([unbound.state, unbound.reason]).toEqual(["void", "images-unbound"]);
+  expect(unbound.record?.digest_version).toBe(3);
 });

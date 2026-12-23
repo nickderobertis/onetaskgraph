@@ -24,9 +24,9 @@ use super::{Engine, EngineError, Filters, Paging, ProjectRequest, ProjectSelecto
 use crate::GlobalId;
 use crate::attestation::{
     Attestation, AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, Attested,
-    Authored, AuthoredEdge, FarEnd, ProjectAttestationCheck, TaskAttestationCheck, TaskCheckFilter,
-    TaskContentDigest, VISIBLE_GRAPH_DIGEST, canonical_content_digest, check, content_digest,
-    digest_at, now, record_of, records,
+    Authored, AuthoredEdge, FarEnd, IMAGE_BOUND_DIGEST, Images, ProjectAttestationCheck,
+    TaskAttestationCheck, TaskCheckFilter, TaskContentDigest, VISIBLE_GRAPH_DIGEST,
+    bound_digest_at, check_bound, content_digest, now, record_of, records,
 };
 use crate::config::SourceVisibility;
 use crate::resolve::ResolvedSource;
@@ -75,6 +75,60 @@ pub(super) enum GraphEdges {
     Ambiguous,
 }
 
+/// What one check or one copy holds of the far ends its reviews' dependency edges name: every
+/// item the operation has already read, seeded as it reads them, and every endpoint it has
+/// fetched since — each by its source, its kind and its id there, so one is reused only as
+/// exactly that item. A miss is fetched once, in a batch where the source reads several tasks
+/// together, and held for the rest of the operation; nothing outlives it.
+#[derive(Default)]
+pub(super) struct Endpoints {
+    held: HashMap<(ItemKind, GlobalId), Endpoint>,
+}
+
+/// One far end, as the operation found it.
+#[derive(Clone)]
+enum Endpoint {
+    /// No configured source is named by its id.
+    Unconfigured,
+    /// Its source holds no such item.
+    Missing,
+    /// Its metadata, as read.
+    Held(std::collections::BTreeMap<String, Value>),
+}
+
+impl Endpoints {
+    /// Hold `metadata` as what the item `id` of `kind` was read with.
+    pub(super) fn seed(
+        &mut self,
+        kind: ItemKind,
+        id: &GlobalId,
+        metadata: &std::collections::BTreeMap<String, Value>,
+    ) {
+        self.held
+            .insert((kind, id.clone()), Endpoint::Held(metadata.clone()));
+    }
+}
+
+/// Whether digest `version` names dependency endpoints by their destination-local graph
+/// identities: version 3, and version 4, which is version 3 binding images too.
+fn visible_graph(version: u32) -> bool {
+    version == VISIBLE_GRAPH_DIGEST || version == IMAGE_BOUND_DIGEST
+}
+
+/// The qualified id an edge out of `near` names its far end by, when it names a configured
+/// item at all: an opaque far end, or one spelled with no source, names none.
+fn far_id(near: &SourceName, edge: &DependencyEdge) -> Option<GlobalId> {
+    if edge.to.designator().is_some() {
+        return None;
+    }
+    let spelled = if edge.to.is_native() {
+        format!("{near}:{}", edge.to.id())
+    } else {
+        edge.to.id().to_owned()
+    };
+    spelled.parse().ok()
+}
+
 /// One item as the digest needs it: a task or a project with its own forward edges, or a
 /// document — which has none, and whose write takes this read rather than reading again.
 pub(super) enum Read {
@@ -83,23 +137,24 @@ pub(super) enum Read {
         held: Held,
         edges: GraphEdges,
         legacy_edges: Vec<AuthoredEdge>,
+        images: Images,
     },
-    /// A document, as it was read.
-    Document(Document),
+    /// A document, as it was read, with the images it holds.
+    Document(Document, Images),
 }
 
 impl Read {
     pub(super) fn metadata(&self) -> &std::collections::BTreeMap<String, Value> {
         match self {
             Self::Work { held, .. } => &held.metadata,
-            Self::Document(document) => &document.metadata,
+            Self::Document(document, _) => &document.metadata,
         }
     }
 
     fn version(&self) -> Option<&str> {
         match self {
             Self::Work { held, .. } => held.version.as_deref(),
-            Self::Document(document) => document.version.as_deref(),
+            Self::Document(document, _) => document.version.as_deref(),
         }
     }
 
@@ -108,31 +163,30 @@ impl Read {
         content_digest(&self.authored_at(crate::attestation::RAW_DIGEST), excludes)
     }
 
-    /// Canonical Markdown under the frozen version-2 algorithm, used by document approval.
-    pub(super) fn canonical_digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
-        canonical_content_digest(
-            &self.authored_at(crate::attestation::CANONICAL_DIGEST),
-            excludes,
-        )
-    }
-
-    fn visible_digest(&self, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
-        if self.ambiguous() {
-            return None;
-        }
-        Some(crate::attestation::visible_content_digest_reusing(
-            &self.authored_at(VISIBLE_GRAPH_DIGEST),
-            excludes,
-            &mut None,
-        ))
-    }
-
-    /// The digest under `version`, or `None` for one this release does not implement.
+    /// The digest under `version`, or `None` for one this release does not implement — and for
+    /// a graph-identity version over endpoints two of which carry one identity.
     pub(super) fn digest_at(&self, version: u32, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
-        if version == VISIBLE_GRAPH_DIGEST && self.ambiguous() {
+        if visible_graph(version) && self.ambiguous() {
             return None;
         }
-        digest_at(version, &self.authored_at(version), excludes)
+        bound_digest_at(version, &self.authored_at(version), excludes, self.images())
+    }
+
+    /// The images the item holds, and where it serves them.
+    fn images(&self) -> &Images {
+        match self {
+            Self::Work { images, .. } | Self::Document(_, images) => images,
+        }
+    }
+
+    /// Whether the item's content references a local image, which a record predating image
+    /// binding cannot speak for.
+    pub(super) fn references_images(&self) -> bool {
+        let content = match self {
+            Self::Work { held, .. } => held.content.as_deref(),
+            Self::Document(document, _) => document.content.as_deref(),
+        };
+        !self.images().references(content).is_empty()
     }
 
     fn ambiguous(&self) -> bool {
@@ -157,7 +211,7 @@ impl Read {
                 content: held.content.as_deref(),
                 repositories: &held.repositories,
                 metadata: &held.metadata,
-                depends_on: if version == VISIBLE_GRAPH_DIGEST {
+                depends_on: if visible_graph(version) {
                     match edges {
                         GraphEdges::Resolved(edges) => edges.clone(),
                         GraphEdges::Ambiguous => Vec::new(),
@@ -166,7 +220,7 @@ impl Read {
                     legacy_edges.clone()
                 },
             },
-            Self::Document(document) => Authored {
+            Self::Document(document, _) => Authored {
                 title: &document.title,
                 content: document.content.as_deref(),
                 repositories: &document.repositories,
@@ -231,25 +285,18 @@ impl Engine {
             kind: request.kind.clone(),
             by: request.by.clone(),
             at: now(),
-            content_digest: if record == MetadataRecord::Document {
-                Some(read.canonical_digest(&excludes))
-            } else {
-                read.visible_digest(&excludes)
-            }
-            .ok_or_else(|| {
-                source_failed(
-                    source,
-                    onetaskgraph_plugin_api::SourceError::Malformed {
-                        message: "multiple dependency endpoints carry one graph identity"
-                            .to_owned(),
-                    },
-                )
-            })?,
-            digest_version: if record == MetadataRecord::Document {
-                crate::attestation::CANONICAL_DIGEST
-            } else {
-                VISIBLE_GRAPH_DIGEST
-            },
+            content_digest: read
+                .digest_at(IMAGE_BOUND_DIGEST, &excludes)
+                .ok_or_else(|| {
+                    source_failed(
+                        source,
+                        onetaskgraph_plugin_api::SourceError::Malformed {
+                            message: "multiple dependency endpoints carry one graph identity"
+                                .to_owned(),
+                        },
+                    )
+                })?,
+            digest_version: IMAGE_BOUND_DIGEST,
             bar: request.bar.clone(),
             note: request.note.clone(),
             excludes,
@@ -260,7 +307,7 @@ impl Engine {
         let key = MetadataKey::attestations();
         let value = Value::Object(entries);
         let set = match read {
-            Read::Document(document) => {
+            Read::Document(document, _) => {
                 self.set_read_document_metadata(source, id, &key, &value, &document)
                     .await?
             }
@@ -367,10 +414,11 @@ impl Engine {
             } else {
                 None
             };
-        Ok(check(
+        Ok(check_bound(
             kind,
             commented.or_else(|| record_of(read.metadata(), kind)),
             |version, excludes| read.digest_at(version, excludes),
+            read.references_images(),
             bar,
         ))
     }
@@ -407,7 +455,7 @@ impl Engine {
         filter: &TaskCheckFilter,
     ) -> Result<ProjectAttestationCheck, EngineError> {
         let source = self.built(&project.source)?;
-        source
+        let held = source
             .source()
             .get_project(&project.native)
             .await
@@ -422,7 +470,7 @@ impl Engine {
         let needs_identities = listed.iter().any(|task| {
             filter.keeps_status(task.item.status.category)
                 && record_of(&task.item.metadata, kind)
-                    .is_some_and(|record| record.digest_version == VISIBLE_GRAPH_DIGEST)
+                    .is_some_and(|record| visible_graph(record.digest_version))
         });
         if needs_identities {
             for task in &listed {
@@ -436,6 +484,11 @@ impl Engine {
                     })?,
                 );
             }
+        }
+        let mut endpoints = Endpoints::default();
+        endpoints.seed(ItemKind::Project, project, &held.metadata);
+        for task in &listed {
+            endpoints.seed(ItemKind::Task, &task.id, &task.item.metadata);
         }
         let mut tasks = Vec::with_capacity(listed.len());
         for task in listed {
@@ -455,13 +508,14 @@ impl Engine {
                         version: task.item.version,
                     },
                     Identity::Recorded(kind.clone()),
-                    &mut identities,
+                    (&mut identities, &mut endpoints),
                 )
                 .await?;
-            let checked = check(
+            let checked = check_bound(
                 kind,
                 record_of(read.metadata(), kind),
                 |version, excludes| read.digest_at(version, excludes),
+                read.references_images(),
                 bar,
             );
             if filter.keeps_state(checked.state) {
@@ -519,7 +573,7 @@ impl Engine {
             .any(|metadata| {
                 requirements.iter().any(|requirement| {
                     record_of(metadata, &requirement.kind)
-                        .is_some_and(|record| record.digest_version == VISIBLE_GRAPH_DIGEST)
+                        .is_some_and(|record| visible_graph(record.digest_version))
                 })
             });
         if needs_identities {
@@ -534,6 +588,11 @@ impl Engine {
                     })?,
                 );
             }
+        }
+        let mut endpoints = Endpoints::default();
+        endpoints.seed(ItemKind::Project, project, &item.metadata);
+        for task in &listed {
+            endpoints.seed(ItemKind::Task, &task.id, &task.item.metadata);
         }
         let identity = Identity::RecordedMany(
             requirements
@@ -565,17 +624,18 @@ impl Engine {
                     version: item.version,
                 },
                 identity.clone(),
-                &mut identities,
+                (&mut identities, &mut endpoints),
             )
             .await?;
         for requirement in requirements {
             entries.push(ProjectRecordCheck::new(
                 project.clone(),
                 MetadataRecord::Project,
-                check(
+                check_bound(
                     &requirement.kind,
                     record_of(read.metadata(), &requirement.kind),
                     |version, excludes| read.digest_at(version, excludes),
+                    read.references_images(),
                     requirement.bar.as_ref(),
                 ),
             ));
@@ -597,14 +657,15 @@ impl Engine {
                         version: task.item.version,
                     },
                     identity.clone(),
-                    &mut identities,
+                    (&mut identities, &mut endpoints),
                 )
                 .await?;
             for requirement in requirements {
-                let checked = check(
+                let checked = check_bound(
                     &requirement.kind,
                     record_of(read.metadata(), &requirement.kind),
                     |version, excludes| read.digest_at(version, excludes),
+                    read.references_images(),
                     requirement.bar.as_ref(),
                 );
                 if tasks.keeps_state(checked.state) {
@@ -690,17 +751,18 @@ impl Engine {
             }
         }
         for (document, comments) in documents.into_iter().zip(comments) {
-            let read = Read::Document(document.item);
+            let read = self.document_read(source, document.item).await?;
             for requirement in requirements {
                 let commented =
                     Self::read_comment_record(&document.id, &requirement.kind, &comments)?;
                 entries.push(ProjectRecordCheck::new(
                     document.id.clone(),
                     MetadataRecord::Document,
-                    check(
+                    check_bound(
                         &requirement.kind,
                         commented.or_else(|| record_of(read.metadata(), &requirement.kind)),
                         |version, excludes| read.digest_at(version, excludes),
+                        read.references_images(),
                         requirement.bar.as_ref(),
                     ),
                 ));
@@ -710,6 +772,62 @@ impl Engine {
             project: project.clone(),
             entries,
         })
+    }
+
+    /// `document` as the digest reads it, with the images it holds.
+    pub(super) async fn document_read(
+        &self,
+        source: &ResolvedSource,
+        document: Document,
+    ) -> Result<Read, EngineError> {
+        let images = self
+            .images_of(
+                source,
+                &document.id,
+                Some(MetadataRecord::Document),
+                document.content.as_deref(),
+                &document.metadata,
+            )
+            .await?;
+        Ok(Read::Document(document, images))
+    }
+
+    /// The images the item `id` of `source` holds, as a version-4 digest binds them: what its
+    /// metadata records it serves, and — only when its content references a local image that
+    /// record does not name — what the source holds of it, by its own asset read. An item
+    /// referencing none, and a project (`record` `None`), which holds no assets, cost no read.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::SourceFailed`] when the source could not list the item's assets.
+    pub(super) async fn images_of(
+        &self,
+        source: &ResolvedSource,
+        id: &onetaskgraph_plugin_api::NativeId,
+        record: Option<MetadataRecord>,
+        content: Option<&str>,
+        metadata: &std::collections::BTreeMap<String, Value>,
+    ) -> Result<Images, EngineError> {
+        let recorded = Images::of(metadata, []);
+        let unrecorded = content.is_some_and(|content| {
+            onetaskgraph_plugin_api::asset_references(content)
+                .iter()
+                .any(|name| name.is_image() && recorded.sha256(name.as_str()).is_none())
+        });
+        let listed = match record {
+            Some(MetadataRecord::Task) if unrecorded => source.source().task_assets(id).await,
+            Some(MetadataRecord::Document) if unrecorded => {
+                source.source().document_assets(id).await
+            }
+            _ => return Ok(recorded),
+        }
+        .map_err(|error| source_failed(source, error))?;
+        Ok(Images::of(
+            metadata,
+            listed
+                .iter()
+                .map(|asset| (asset.name.as_str(), asset.sha256.as_str())),
+        ))
     }
 
     /// Read the item `id` names and its own forward edges, as the digest reads them.
@@ -769,11 +887,18 @@ impl Engine {
                     .await
                     .map_err(|error| source_failed(source, error))?
                     .ok_or_else(missing)?;
-                return Ok(Read::Document(document));
+                return self.document_read(source, document).await;
             }
         };
-        self.authored_from(source, id, kind, authoring, identity, &mut HashMap::new())
-            .await
+        self.authored_from(
+            source,
+            id,
+            kind,
+            authoring,
+            identity,
+            (&mut HashMap::new(), &mut Endpoints::default()),
+        )
+        .await
     }
 
     /// `authoring`, with its forward edges read and each far end named.
@@ -784,14 +909,17 @@ impl Engine {
         kind: ItemKind,
         authoring: Held,
         identity: Identity,
-        identities: &mut HashMap<(ItemKind, GlobalId), Option<GraphIdentity>>,
+        (identities, endpoints): (
+            &mut HashMap<(ItemKind, GlobalId), Option<GraphIdentity>>,
+            &mut Endpoints,
+        ),
     ) -> Result<Read, EngineError> {
         let level = match kind {
             ItemKind::Task => Level::Task,
             ItemKind::Project => Level::Project,
         };
         let versions = match &identity {
-            Identity::Visible => vec![VISIBLE_GRAPH_DIGEST],
+            Identity::Visible => vec![IMAGE_BOUND_DIGEST],
             Identity::Legacy => vec![crate::attestation::RAW_DIGEST],
             Identity::Recorded(kind) => {
                 vec![record_of(&authoring.metadata, kind).map_or(0, |record| record.digest_version)]
@@ -809,15 +937,23 @@ impl Engine {
                 crate::attestation::RAW_DIGEST | crate::attestation::CANONICAL_DIGEST
             )
         });
-        let visible = versions.contains(&VISIBLE_GRAPH_DIGEST);
+        let visible = versions.iter().any(|version| visible_graph(*version));
         let mut edges = Vec::new();
         let mut legacy_edges = Vec::new();
-        for edge in forward_edges(source, &id.native, level).await? {
+        let forward = forward_edges(source, &id.native, level).await?;
+        if visible || legacy {
+            self.fetch_endpoints(source.name(), &forward, endpoints)
+                .await;
+        }
+        for edge in forward {
             if visible {
-                edges.push(self.graph_edge(source.name(), &edge, identities).await?);
+                edges.push(
+                    self.graph_edge(source.name(), &edge, identities, endpoints)
+                        .await?,
+                );
             }
             if legacy {
-                legacy_edges.push(self.edge_entry(source.name(), &edge).await?);
+                legacy_edges.push(self.edge_entry(source.name(), &edge, endpoints).await?);
             }
         }
         let mut seen = BTreeSet::new();
@@ -832,7 +968,17 @@ impl Engine {
                 .iter()
                 .any(|edge| crate::attestation::names_identity(edge, *identity))
         });
+        let images = self
+            .images_of(
+                source,
+                &id.native,
+                (kind == ItemKind::Task).then_some(MetadataRecord::Task),
+                authoring.content.as_deref(),
+                &authoring.metadata,
+            )
+            .await?;
         Ok(Read::Work {
+            images,
             held: authoring,
             edges: if ambiguous {
                 GraphEdges::Ambiguous
@@ -849,39 +995,18 @@ impl Engine {
         near: &SourceName,
         edge: &DependencyEdge,
         identities: &mut HashMap<(ItemKind, GlobalId), Option<GraphIdentity>>,
+        endpoints: &mut Endpoints,
     ) -> Result<AuthoredEdge, EngineError> {
-        if edge.to.designator().is_some() {
-            return Ok(crate::attestation::visible_edge(near, edge));
-        }
-        let spelled = if edge.to.is_native() {
-            format!("{near}:{}", edge.to.id())
-        } else {
-            edge.to.id().to_owned()
-        };
-        let Ok(id) = spelled.parse::<GlobalId>() else {
+        let Some(id) = far_id(near, edge) else {
             return Ok(crate::attestation::visible_edge(near, edge));
         };
         let key = (edge.to.kind, id.clone());
         let identity = if let Some(identity) = identities.get(&key) {
             *identity
         } else {
-            let metadata = match self.built(&id.source) {
-                Ok(source) => match edge.to.kind {
-                    ItemKind::Task => source
-                        .source()
-                        .get_task(&id.native)
-                        .await
-                        .map_err(|error| source_failed(source, error))?
-                        .map(|item| item.metadata),
-                    ItemKind::Project => source
-                        .source()
-                        .get_project(&id.native)
-                        .await
-                        .map_err(|error| source_failed(source, error))?
-                        .map(|item| item.metadata),
-                },
-                Err(EngineError::UnknownSource { .. }) => None,
-                Err(error) => return Err(error),
+            let metadata = match self.endpoint(edge.to.kind, &id, endpoints).await? {
+                Endpoint::Held(metadata) => Some(metadata),
+                Endpoint::Unconfigured | Endpoint::Missing => None,
             };
             let identity = metadata
                 .as_ref()
@@ -904,6 +1029,7 @@ impl Engine {
         &self,
         near: &SourceName,
         edge: &DependencyEdge,
+        endpoints: &mut Endpoints,
     ) -> Result<AuthoredEdge, EngineError> {
         let entry = |end: FarEnd| AuthoredEdge {
             kind: edge.kind,
@@ -923,7 +1049,9 @@ impl Engine {
         } else {
             edge.to.id().to_owned()
         };
-        Ok(entry(self.lineage_root(&start, edge.to.kind).await?))
+        Ok(entry(
+            self.lineage_root(&start, edge.to.kind, endpoints).await?,
+        ))
     }
 
     /// The item `start` names, by the root of the chain of copies it is one of — what it
@@ -942,42 +1070,125 @@ impl Engine {
     /// that is not a qualified id — it has no root every copy would agree on, so none is
     /// guessed — and for a far end's source failing to answer; and the refusal a configured
     /// source that cannot be built answers with.
-    async fn lineage_root(&self, start: &str, kind: ItemKind) -> Result<FarEnd, EngineError> {
+    async fn lineage_root(
+        &self,
+        start: &str,
+        kind: ItemKind,
+        endpoints: &mut Endpoints,
+    ) -> Result<FarEnd, EngineError> {
         let Ok(id) = start.parse::<GlobalId>() else {
             // An edge spelled with no source is named as it is spelled.
             return Ok(FarEnd::Id(start.to_owned()));
         };
-        let far = match self.built(&id.source) {
-            Ok(far) => far,
-            Err(EngineError::UnknownSource { .. }) => return Ok(FarEnd::Lineage(id)),
-            Err(error) => return Err(error),
-        };
-        let metadata = match kind {
-            ItemKind::Task => far
-                .source()
-                .get_task(&id.native)
-                .await
-                .map_err(|error| source_failed(far, error))?
-                .map(|task| task.metadata),
-            ItemKind::Project => far
-                .source()
-                .get_project(&id.native)
-                .await
-                .map_err(|error| source_failed(far, error))?
-                .map(|project| project.metadata),
-        };
-        let Some(metadata) = metadata else {
-            return Ok(FarEnd::Lineage(id));
+        let metadata = match self.endpoint(kind, &id, endpoints).await? {
+            Endpoint::Held(metadata) => metadata,
+            Endpoint::Unconfigured | Endpoint::Missing => return Ok(FarEnd::Lineage(id)),
         };
         let root = match recorded_root(&metadata, start) {
             Some(Ok(root)) => Root::Recorded(root),
-            Some(Err(error)) => return Err(source_failed(far, error)),
+            Some(Err(error)) => return Err(source_failed(self.built(&id.source)?, error)),
             None => Root::Read(id),
         };
         let fallback = root.id().clone();
         Ok(FarEnd::Lineage(
-            self.withheld_root(root, kind).await?.unwrap_or(fallback),
+            self.withheld_root(root, kind, endpoints)
+                .await?
+                .unwrap_or(fallback),
         ))
+    }
+
+    /// The far end `id` of `kind` as this operation holds it, fetched by itself on a miss — once:
+    /// what it found is held for the rest of the operation, a source holding no such item and
+    /// an id no configured source is named by included.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::SourceFailed`] for the far end's source failing to answer, and the
+    /// refusal a configured source that cannot be built answers with.
+    async fn endpoint(
+        &self,
+        kind: ItemKind,
+        id: &GlobalId,
+        endpoints: &mut Endpoints,
+    ) -> Result<Endpoint, EngineError> {
+        let key = (kind, id.clone());
+        if let Some(held) = endpoints.held.get(&key) {
+            return Ok(held.clone());
+        }
+        let found = match self.built(&id.source) {
+            Ok(far) => match kind {
+                ItemKind::Task => far
+                    .source()
+                    .get_task(&id.native)
+                    .await
+                    .map_err(|error| source_failed(far, error))?
+                    .map(|task| task.metadata),
+                ItemKind::Project => far
+                    .source()
+                    .get_project(&id.native)
+                    .await
+                    .map_err(|error| source_failed(far, error))?
+                    .map(|project| project.metadata),
+            }
+            .map_or(Endpoint::Missing, Endpoint::Held),
+            Err(EngineError::UnknownSource { .. }) => Endpoint::Unconfigured,
+            Err(error) => return Err(error),
+        };
+        endpoints.held.insert(key, found.clone());
+        Ok(found)
+    }
+
+    /// Fetch, together, every task far end of `edges` out of `near` this operation does not
+    /// hold yet, where its source holds two or more of them: one
+    /// [`get_task_details`](onetaskgraph_plugin_api::TaskSource::get_task_details) per source,
+    /// which a source that can read several tasks in one request answers in one. A lone miss,
+    /// a project far end, and a task whose batched answer failed are left to
+    /// [`endpoint`](Self::endpoint), which reads it by itself and reports its own failure.
+    pub(super) async fn fetch_endpoints(
+        &self,
+        near: &SourceName,
+        edges: &[DependencyEdge],
+        endpoints: &mut Endpoints,
+    ) {
+        let mut wanted: Vec<(SourceName, Vec<onetaskgraph_plugin_api::NativeId>)> = Vec::new();
+        for edge in edges {
+            if edge.to.kind != ItemKind::Task {
+                continue;
+            }
+            let Some(id) = far_id(near, edge) else {
+                continue;
+            };
+            if endpoints.held.contains_key(&(ItemKind::Task, id.clone())) {
+                continue;
+            }
+            match wanted.iter_mut().find(|(source, _)| *source == id.source) {
+                Some((_, ids)) if !ids.contains(&id.native) => ids.push(id.native),
+                Some(_) => {}
+                None => wanted.push((id.source, vec![id.native])),
+            }
+        }
+        for (name, ids) in wanted {
+            if ids.len() < 2 {
+                continue;
+            }
+            let Ok(far) = self.built(&name) else {
+                continue;
+            };
+            let answers = far.source().get_task_details(&ids, None).await;
+            if answers.len() != ids.len() {
+                continue;
+            }
+            for (native, answer) in ids.into_iter().zip(answers) {
+                let found = match answer {
+                    Ok(Some(read)) => Endpoint::Held(read.task.metadata),
+                    Ok(None) => Endpoint::Missing,
+                    Err(_) => continue,
+                };
+                endpoints
+                    .held
+                    .insert((ItemKind::Task, GlobalId::new(name.clone(), native)), found);
+            }
+        }
     }
 
     /// The root of the chain of copies a copy out of a source declared private leads back to,
@@ -1011,6 +1222,7 @@ impl Engine {
         &self,
         root: Root,
         kind: ItemKind,
+        endpoints: &mut Endpoints,
     ) -> Result<Option<GlobalId>, EngineError> {
         let (root, read) = match root {
             Root::Read(id) => (id, true),
@@ -1038,19 +1250,9 @@ impl Engine {
             // item that was itself copied out of a source declared private hands on no
             // lineage naming that source, so its copy records this item as its root.
             let far = self.built(&root.source)?;
-            let metadata = match kind {
-                ItemKind::Task => far
-                    .source()
-                    .get_task(&root.native)
-                    .await
-                    .map_err(|error| source_failed(far, error))?
-                    .map(|task| task.metadata),
-                ItemKind::Project => far
-                    .source()
-                    .get_project(&root.native)
-                    .await
-                    .map_err(|error| source_failed(far, error))?
-                    .map(|project| project.metadata),
+            let metadata = match self.endpoint(kind, &root, endpoints).await? {
+                Endpoint::Held(metadata) => Some(metadata),
+                Endpoint::Unconfigured | Endpoint::Missing => None,
             };
             match metadata
                 .as_ref()

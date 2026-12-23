@@ -293,7 +293,10 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 83
+    assert emitted_bundle["version"] == 84
+    # Version 84: a review binds the image content it approved — `digest_version` 4 — and a
+    # record predating that over a document referencing a local image is void, `images-unbound`.
+    assert "images-unbound" in json.dumps(emitted_bundle["roots"]["VoidReason"])
     # Version 83: a Linear source may hold a plan as an issue and limit what it writes, and
     # its status report names the team that owns its statuses.
     linear = emitted_bundle["roots"]["LinearConfig"]["properties"]
