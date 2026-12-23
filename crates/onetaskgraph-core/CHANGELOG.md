@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.21.1...onetaskgraph-core-v0.22.0) - 2026-12-23
+
+### Added
+
+- *(attestations)* [**breaking**] bind reviews to their images' content, decode stored reviews one way, and reuse endpoints read ([#4257](https://github.com/nickderobertis/onetaskgraph/pull/4257))
+
 ## [0.21.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-core-v0.20.4...onetaskgraph-core-v0.21.0) - 2026-12-21
 
 ### Added
