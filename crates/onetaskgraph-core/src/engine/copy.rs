@@ -2211,6 +2211,23 @@ fn here<'a>(
     }
 }
 
+/// What aiming one item reads and adds to of the copy's running state.
+struct Aiming<'a> {
+    /// The member projects each home this copy read names.
+    home_members: &'a mut HashMap<String, Vec<GlobalId>>,
+    /// What the copy holds of its reviews' dependency endpoints.
+    endpoints: &'a mut super::attestation::Endpoints,
+}
+
+/// One item whose attestation records a copy reads: the item, its own forward edges, the source
+/// they name their far ends out of, and the images it holds.
+struct Reviewed<'a> {
+    item: &'a Item,
+    edges: &'a [DependencyEdge],
+    source: &'a SourceName,
+    images: &'a crate::attestation::Images,
+}
+
 /// Hold `item`, read as `id`, as a dependency endpoint the copy's reviews may name: a task or a
 /// project, never a document, which no edge names.
 fn seed_endpoint(endpoints: &mut super::attestation::Endpoints, id: &GlobalId, item: &Item) {
@@ -4147,8 +4164,10 @@ impl Engine {
                         home.clone(),
                         classified,
                         None,
-                        &mut running.home_members,
-                        &mut running.endpoints,
+                        Aiming {
+                            home_members: &mut running.home_members,
+                            endpoints: &mut running.endpoints,
+                        },
                     )
                     .await?;
                 let mut tasks = Vec::new();
@@ -4194,8 +4213,10 @@ impl Engine {
                             placement,
                             classification,
                             None,
-                            &mut running.home_members,
-                            &mut running.endpoints,
+                            Aiming {
+                                home_members: &mut running.home_members,
+                                endpoints: &mut running.endpoints,
+                            },
                         )
                         .await?,
                     );
@@ -4479,8 +4500,10 @@ impl Engine {
                         placement,
                         classification,
                         aimed,
-                        &mut running.home_members,
-                        &mut running.endpoints,
+                        Aiming {
+                            home_members: &mut running.home_members,
+                            endpoints: &mut running.endpoints,
+                        },
                     )
                     .await?,
                 );
@@ -7025,8 +7048,10 @@ impl Engine {
             placement,
             classification,
             aimed,
-            &mut running.home_members,
-            &mut running.endpoints,
+            Aiming {
+                home_members: &mut running.home_members,
+                endpoints: &mut running.endpoints,
+            },
         )
         .await
     }
@@ -8305,9 +8330,12 @@ impl Engine {
         placement: Placement,
         classification: Classified,
         aimed: Option<(Target, Option<Prior>)>,
-        home_members: &mut HashMap<String, Vec<GlobalId>>,
-        endpoints: &mut super::attestation::Endpoints,
+        aiming: Aiming<'_>,
     ) -> Result<Planned, EngineError> {
+        let Aiming {
+            home_members,
+            endpoints,
+        } = aiming;
         let Read {
             source: id,
             item,
@@ -8422,18 +8450,20 @@ impl Engine {
         }
         let mut attestations = self
             .copy_attestations(
-                &item,
-                &edges,
-                source.name(),
+                Reviewed {
+                    item: &item,
+                    edges: &edges,
+                    source: source.name(),
+                    images: &crate::attestation::Images::of(
+                        described(&item).1,
+                        assets
+                            .iter()
+                            .map(|asset| (asset.name.as_str(), asset.sha256.as_str())),
+                    ),
+                },
                 AttestationOrigin::Source,
                 &BTreeMap::new(),
                 endpoints,
-                &crate::attestation::Images::of(
-                    described(&item).1,
-                    assets
-                        .iter()
-                        .map(|asset| (asset.name.as_str(), asset.sha256.as_str())),
-                ),
             )
             .await?;
         if let Some(prior) = &held {
@@ -8463,13 +8493,15 @@ impl Engine {
             };
             attestations.extend(
                 self.copy_attestations(
-                    &prior.item,
-                    &prior.edges,
-                    destination.name(),
+                    Reviewed {
+                        item: &prior.item,
+                        edges: &prior.edges,
+                        source: destination.name(),
+                        images: &prior_images,
+                    },
                     AttestationOrigin::Destination,
                     &crate::attestation::records(described(&item).1),
                     endpoints,
-                    &prior_images,
                 )
                 .await?,
             );
@@ -11678,14 +11710,17 @@ impl Engine {
     /// so naming the far ends of `item`'s edges costs nothing for a record the copy replaces.
     async fn copy_attestations(
         &self,
-        item: &Item,
-        edges: &[DependencyEdge],
-        source: &SourceName,
+        reviewed: Reviewed<'_>,
         origin: AttestationOrigin,
         superseded: &BTreeMap<String, Value>,
         endpoints: &mut super::attestation::Endpoints,
-        images: &crate::attestation::Images,
     ) -> Result<Vec<CopyAttestation>, EngineError> {
+        let Reviewed {
+            item,
+            edges,
+            source,
+            images,
+        } = reviewed;
         let mut records = crate::attestation::records(described(item).1);
         records.retain(|kind, _| !superseded.contains_key(kind));
         if records.is_empty() {

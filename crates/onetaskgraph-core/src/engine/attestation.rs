@@ -508,8 +508,7 @@ impl Engine {
                         version: task.item.version,
                     },
                     Identity::Recorded(kind.clone()),
-                    &mut identities,
-                    &mut endpoints,
+                    (&mut identities, &mut endpoints),
                 )
                 .await?;
             let checked = check_bound(
@@ -625,8 +624,7 @@ impl Engine {
                     version: item.version,
                 },
                 identity.clone(),
-                &mut identities,
-                &mut endpoints,
+                (&mut identities, &mut endpoints),
             )
             .await?;
         for requirement in requirements {
@@ -659,8 +657,7 @@ impl Engine {
                         version: task.item.version,
                     },
                     identity.clone(),
-                    &mut identities,
-                    &mut endpoints,
+                    (&mut identities, &mut endpoints),
                 )
                 .await?;
             for requirement in requirements {
@@ -899,8 +896,7 @@ impl Engine {
             kind,
             authoring,
             identity,
-            &mut HashMap::new(),
-            &mut Endpoints::default(),
+            (&mut HashMap::new(), &mut Endpoints::default()),
         )
         .await
     }
@@ -913,8 +909,10 @@ impl Engine {
         kind: ItemKind,
         authoring: Held,
         identity: Identity,
-        identities: &mut HashMap<(ItemKind, GlobalId), Option<GraphIdentity>>,
-        endpoints: &mut Endpoints,
+        (identities, endpoints): (
+            &mut HashMap<(ItemKind, GlobalId), Option<GraphIdentity>>,
+            &mut Endpoints,
+        ),
     ) -> Result<Read, EngineError> {
         let level = match kind {
             ItemKind::Task => Level::Task,
