@@ -1024,7 +1024,7 @@ const MARKDOWN_PROBE: &str = "- bullet\n| a | b |\n| --- | --- |\nsee https://ex
 /// write's own answer.
 const MARKDOWN_PROBE_STORED: &str = "* bullet\n  | a | b |\n  | --- | --- |\n  see [https://example.com/a](<https://example.com/a>).\n  [example.com](<http://example.com>) and \"[caller.live](<http://caller.live>)\"\n  \\[x\\] done \\~5 *y*\n  say \"hi\" a \\\\d b\n  \\-->\n\n```\n- [x] _y_ example.com ~\n```\n\nkept `- [x] _y_ example.com ~` span\n\n| a | b |\n| -- | -- |\n";
 
-/// An input whose structure a rewrite of its text could lose, and what Linear stores it as.
+/// An input whose stored form turns on its Markdown structure, and what Linear stores it as.
 struct StructureProbe {
     name: &'static str,
     sent: &'static str,
@@ -1061,10 +1061,7 @@ const STRUCTURE_PROBES: [StructureProbe; 2] = [
 /// Writes each of [`STRUCTURE_PROBES`] to the issue `id`'s description and holds what Linear
 /// stored to its pinned form. Both are written before either is judged, so one run reports every
 /// form Linear stores otherwise, verbatim.
-async fn structure_survives_a_description_write(
-    run: &LiveRun,
-    id: &NativeId,
-) -> Result<(), String> {
+async fn structure_probes_are_stored_as_pinned(run: &LiveRun, id: &NativeId) -> Result<(), String> {
     let mut diverged = Vec::new();
     for probe in STRUCTURE_PROBES {
         let stored = stored_description(run, id, probe.sent).await?;
@@ -1297,7 +1294,7 @@ async fn drive_follow_ups(
         read.as_deref() == Some(MARKDOWN_PROBE_STORED),
         "a read of the Markdown probe's issue handed back {read:?}, not its stored form"
     );
-    structure_survives_a_description_write(run, &probe_id).await?;
+    structure_probes_are_stored_as_pinned(run, &probe_id).await?;
     let updated = run.linear(
         "mutation($id:String!,$input:DocumentUpdateInput!){ documentUpdate(id:$id,input:$input){success document{content}} }",
         json!({"id":document_id.0,"input":{"content":MARKDOWN_PROBE}}),

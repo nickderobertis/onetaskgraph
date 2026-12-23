@@ -2719,9 +2719,9 @@ const CANONICAL_FIXTURES: &str = "../onetaskgraph-core/src/attestation/fixtures"
 /// The fixtures `onetaskgraph-core`'s attestation tests hold the version-2 digest to are the
 /// loopback Linear's own stored forms: each corpus body's `.linear.md` and each sample's
 /// `stored` are what [`linear_markdown::stored`](onetaskgraph_e2e_support::linear_markdown::stored)
-/// answers, the samples one per rewrite and then all of them together — so a rewrite added to
-/// the double, or a fixture edited by hand, fails here until the two agree. With
-/// `ONETASKGRAPH_BLESS_CANONICAL_FIXTURES=1` it writes them instead.
+/// answers, the samples one per rewrite and then together, but for those marked `voids_review` —
+/// so a rewrite added to the double, or a fixture edited by hand, fails here until the two agree.
+/// With `ONETASKGRAPH_BLESS_CANONICAL_FIXTURES=1` it writes them instead.
 #[test]
 fn the_canonical_digest_fixtures_are_what_the_linear_double_stores() {
     use onetaskgraph_e2e_support::linear_markdown::stored;
@@ -2752,6 +2752,7 @@ fn the_canonical_digest_fixtures_are_what_the_linear_double_stores() {
         .collect();
     let together = samples
         .iter()
+        .filter(|sample| sample["voids_review"] != true)
         .map(|sample| sample["sent"].as_str().expect("a sample").to_owned())
         .collect::<Vec<_>>()
         .join("\n\n");
@@ -3096,6 +3097,34 @@ fn a_record_the_release_before_digest_versions_wrote_checks_under_version_one() 
     );
 }
 
+/// A task of `launch` holding the canonical fixtures' sample of `form`: its id, and what Linear
+/// stores its content as.
+fn sampled_task(plan: &Plan, form: &str) -> (String, String) {
+    let samples: Vec<Value> = serde_json::from_str(include_str!(
+        "../../../onetaskgraph-core/src/attestation/fixtures/linear_rewrites.json"
+    ))
+    .expect("the samples");
+    let sample = samples
+        .into_iter()
+        .find(|sample| {
+            sample["rewrite"]
+                .as_str()
+                .is_some_and(|name| name.contains(form))
+        })
+        .unwrap_or_else(|| panic!("a sample of a {form}"));
+    let text = |key: &str| sample[key].as_str().expect("a string").to_owned();
+    let name = form.replace(' ', "-");
+    std::fs::write(
+        plan.notes.join(format!("tasks/{name}.md")),
+        format!(
+            "---\ntitle: A {form}\nstatus: todo\nproject: launch\n---\n{}\n",
+            text("sent")
+        ),
+    )
+    .expect("a task file");
+    (format!("notes:{name}"), text("stored"))
+}
+
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's re-key of a review in `transfer_attestations` — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
 #[test]
 fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid() {
@@ -3143,40 +3172,9 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         "The earlier draft, revised.",
     );
 
-    // A task per form a tracker could change the meaning of: what it holds, and what Linear stores.
-    let forms = ["titled link", "ordered list"].map(|form| {
-        let samples: Vec<Value> = serde_json::from_str(include_str!(
-            "../../../onetaskgraph-core/src/attestation/fixtures/linear_rewrites.json"
-        ))
-        .expect("the samples");
-        let sample = samples
-            .into_iter()
-            .find(|sample| {
-                sample["rewrite"]
-                    .as_str()
-                    .is_some_and(|name| name.contains(form))
-            })
-            .unwrap_or_else(|| panic!("a sample of a {form}"));
-        let text = |key: &str| sample[key].as_str().expect("a string").to_owned();
-        let name = form.replace(' ', "-");
-        std::fs::write(
-            plan.notes.join(format!("tasks/{name}.md")),
-            format!(
-                "---\ntitle: A {form}\nstatus: todo\nproject: launch\n---\n{}\n",
-                text("sent")
-            ),
-        )
-        .expect("a task file");
-        (format!("notes:{name}"), text("stored"))
-    });
-    let [(titled_link, _), (ordered_list, _)] = &forms;
+    let (ordered_list, stored_list) = sampled_task(&plan, "ordered list");
 
-    for id in [
-        "notes:follow-up",
-        "notes:launch-it",
-        titled_link,
-        ordered_list,
-    ] {
+    for id in ["notes:follow-up", "notes:launch-it", &ordered_list] {
         assert_eq!(plan.attest("task", id)["digest_version"], 4, "{id}");
     }
     plan.approve("notes:design");
@@ -3186,8 +3184,7 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         "notes:carry-reviews",
         "notes:follow-up",
         "notes:launch-it",
-        titled_link,
-        ordered_list,
+        ordered_list.as_str(),
     ];
     assert_eq!(
         task_states(&plan, "notes:launch"),
@@ -3233,9 +3230,10 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         stored_carried.contains("```sh") && !stored_carried.contains("~~~"),
         "the tilde fence is stored as backticks: {stored_carried}"
     );
-    for (id, stored) in &forms {
-        assert_eq!(plan.content("task", &landed(&copied, id)), *stored, "{id}");
-    }
+    assert_eq!(
+        plan.content("task", &landed(&copied, &ordered_list)),
+        stored_list
+    );
 
     // On the copy every record is valid, under the canonical digest.
     let copies: Vec<String> = tasks.iter().map(|id| landed(&copied, id)).collect();
@@ -3312,6 +3310,34 @@ fn a_record_void_where_it_was_written_is_still_void_on_a_rewriting_linear() {
         record.get("digest_version"),
         None,
         "a void record is carried as it was, never re-keyed: {record}"
+    );
+}
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — that a review the engine carried there answers void once Linear drops what it covered — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
+#[test]
+fn a_review_of_a_titled_link_is_void_on_the_linear_copy_that_lost_the_title() {
+    let plan = the_plan_v0_19_2_wrote();
+    plan.linear
+        .as_ref()
+        .expect("the loopback Linear")
+        .rewrite_markdown_on_write(crate::fixtures::LinearMarkdown::Measured);
+    let (titled_link, stored) = sampled_task(&plan, "titled link");
+    for id in ["notes:launch-it", &titled_link] {
+        plan.attest("task", id);
+    }
+    let copied = copy_plan(&plan, "notes:launch", "linear");
+    let copy = landed(&copied, &titled_link);
+    assert_eq!(plan.content("task", &copy), stored);
+    plan.checked_record("task", &copy, KIND, "void", json!("content-moved"));
+
+    // The review it was copied from stands, and so does its neighbour's on the same copy.
+    plan.checked_record("task", &titled_link, KIND, "valid", Value::Null);
+    plan.checked_record(
+        "task",
+        &landed(&copied, "notes:launch-it"),
+        KIND,
+        "valid",
+        Value::Null,
     );
 }
 

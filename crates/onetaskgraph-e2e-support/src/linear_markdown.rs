@@ -23,9 +23,11 @@
 //!   gives a code span no other style. A bold span wrapped in a list item is split per line as
 //!   one in a paragraph is, and `[` in an HTML comment is escaped as everywhere outside code.
 //!
-//! Where a link or a list item begins and ends is read off a Markdown parser, so a link keeps its
-//! title and an ordered item after a nested bullet stays its list's own. Those two stored forms
-//! are pinned beside the samples below and held to real Linear by the live lane's probes.
+//! Where a link or a list item begins and ends is read off a Markdown parser, so a link written
+//! with a title is stored as a link without it, as Linear stores one, and an ordered item after a
+//! nested bullet stays its list's own. Those two stored forms are pinned beside the samples below
+//! and held to real Linear by the live lane's probes. An image is read off its line's own text:
+//! what Linear does to an image's title is unmeasured.
 //!
 //! Applying it to its own output changes nothing, which is what the spike measured of Linear: a
 //! follow-up write of what Linear stored is stored as it was sent. The samples each rewrite is
@@ -111,7 +113,7 @@ pub fn stored(content: &str) -> String {
         }
         blank_run = false;
         let opens = fence_mark(body);
-        let image = lone_image(body, body_end - body.len(), &structure);
+        let image = lone_image(body);
         if !after_blank && (apart || opens.is_some() || image) {
             stored.push('\n');
         }
@@ -244,20 +246,20 @@ const ENTITIES: [(&str, char); 3] = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>'
 /// What a Markdown parser reads in the content that a line's own text does not say.
 #[derive(Default)]
 struct Structure {
-    /// Each inline link and image written on one line, by where its `[` is.
+    /// Each inline link written on one line, by where its `[` is.
     links: BTreeMap<usize, Link>,
     /// Each list item, by where its marker is.
     items: BTreeMap<usize, Item>,
 }
 
-/// An inline link or image, each position a byte offset from its `[`.
+/// An inline link, each position a byte offset from its `[`.
 struct Link {
     /// Where the `]` ending its label is.
     label_end: usize,
     /// Just past its closing `)`.
     end: usize,
-    /// Its destination and title, when it has a title.
-    titled: Option<(String, String)>,
+    /// Its destination, when it has a title too.
+    titled_destination: Option<String>,
 }
 
 /// A list item's place in its list.
@@ -271,14 +273,14 @@ impl Structure {
     fn of(content: &str) -> Self {
         let mut structure = Self::default();
         let mut lists: Vec<(usize, bool)> = Vec::new();
-        // The links and images open, each by where its `[` is and where its label ends so far.
+        // The links open, each by where its `[` is and where its label ends so far.
         let mut open: Vec<(usize, usize)> = Vec::new();
         let parser = Parser::new_ext(
             content,
             Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
         );
         for (event, range) in parser.into_offset_iter() {
-            if let Event::End(TagEnd::Link | TagEnd::Image) = event {
+            if let Event::End(TagEnd::Link) = event {
                 if let Some((at, label_end)) = open.pop()
                     && let Some(link) = structure.links.get_mut(&at)
                 {
@@ -309,28 +311,19 @@ impl Structure {
                         structure.items.insert(range.start, item);
                     }
                 }
-                Event::Start(
-                    ref tag @ (Tag::Link {
-                        link_type,
-                        ref dest_url,
-                        ref title,
-                        ..
-                    }
-                    | Tag::Image {
-                        link_type,
-                        ref dest_url,
-                        ref title,
-                        ..
-                    }),
-                ) => {
-                    let at = range.start + usize::from(matches!(tag, Tag::Image { .. }));
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    ..
+                }) => {
+                    let at = range.start;
                     open.push((at, at + 1));
                     if link_type == LinkType::Inline {
                         let link = Link {
                             label_end: 1,
                             end: range.end - at,
-                            titled: (!title.is_empty())
-                                .then(|| (dest_url.to_string(), title.to_string())),
+                            titled_destination: (!title.is_empty()).then(|| dest_url.to_string()),
                         };
                         structure.links.insert(at, link);
                     }
@@ -341,8 +334,8 @@ impl Structure {
         structure
     }
 
-    /// The end in `text`, which opens at `text_at` of the content, of the link or image whose
-    /// `[` is at `at` in it.
+    /// The end in `text`, which opens at `text_at` of the content, of the link whose `[` is at
+    /// `at` in it.
     fn link_end(&self, text: &str, text_at: usize, at: usize) -> Option<usize> {
         self.links
             .get(&(text_at + at))
@@ -400,11 +393,10 @@ pub fn ends_in_table_row(text: &str) -> bool {
 }
 
 /// Whether `line`, its indentation taken off, holds one image and nothing else:
-/// `![alt](target)`. `line` opens at `line_at` of the content `structure` was read from.
-fn lone_image(line: &str, line_at: usize, structure: &Structure) -> bool {
+/// `![alt](target)`.
+fn lone_image(line: &str) -> bool {
     let text = line.trim();
-    let text_at = line_at + line.len() - line.trim_start().len();
-    text.starts_with("![") && structure.link_end(text, text_at, 1) == Some(text.len())
+    text.starts_with("![") && link_end(text, 1) == Some(text.len())
 }
 
 /// Whether `text`, a line with its indentation taken off, opens a block of its own that a list
@@ -486,12 +478,8 @@ fn inline(text: &str, text_at: usize, structure: &Structure) -> String {
                     1 + escaped
                 }
             },
-            '!' if text[at + 1..].starts_with('[')
-                && structure.link_end(text, text_at, at + 1).is_some() =>
-            {
-                let end = structure
-                    .link_end(text, text_at, at + 1)
-                    .expect("checked just now");
+            '!' if text[at + 1..].starts_with('[') && link_end(text, at + 1).is_some() => {
+                let end = link_end(text, at + 1).expect("checked just now");
                 stored.push_str(&text[at..end]);
                 end - at
             }
@@ -562,21 +550,20 @@ fn inline(text: &str, text_at: usize, structure: &Structure) -> String {
 }
 
 /// The Markdown link `link`, read as `parsed` when a parser read it, as Linear stores it: its
-/// destination in angle brackets and its title, if it has one, in double quotes — but for a link
-/// to a Linear issue under its identifier, which it keeps as it stored it.
+/// destination in angle brackets and its title, if it has one, dropped — but for a link to a
+/// Linear issue under its identifier, whose destination it keeps bare.
 fn linked(link: &str, parsed: Option<&Link>) -> String {
     if let Some(Link {
         label_end,
-        titled: Some((destination, title)),
+        titled_destination: Some(destination),
         ..
     }) = parsed
     {
-        return format!(
-            "{}](<{}> \"{}\")",
-            &link[..*label_end],
-            escaped(destination, &['\\', '<', '>']),
-            escaped(title, &['\\', '"'])
-        );
+        let text = &link[..*label_end];
+        if issue_identifier(destination) == Some(text.trim_start_matches('[')) {
+            return format!("{text}]({destination})");
+        }
+        return format!("{text}](<{}>)", escaped_destination(destination));
     }
     let Some(label_end) = parsed
         .map(|parsed| parsed.label_end)
@@ -593,10 +580,11 @@ fn linked(link: &str, parsed: Option<&Link>) -> String {
     format!("{text}](<{target}>)")
 }
 
-fn escaped(text: &str, marks: &[char]) -> String {
-    let mut escaped = String::with_capacity(text.len());
-    for character in text.chars() {
-        if marks.contains(&character) {
+/// `destination` as it is written between angle brackets.
+fn escaped_destination(destination: &str) -> String {
+    let mut escaped = String::with_capacity(destination.len());
+    for character in destination.chars() {
+        if matches!(character, '\\' | '<' | '>') {
             escaped.push('\\');
         }
         escaped.push(character);
@@ -1159,12 +1147,14 @@ mod tests {
             // already ran on from the item before it.
             (
                 "See [the notes](https://example.com/n 'Its \"own\" title').",
-                "See [the notes](<https://example.com/n> \"Its \\\"own\\\" title\").",
+                "See [the notes](<https://example.com/n>).",
             ),
             (
-                "![a](https://example.com/a.png \"A\")\n[`b` \\[c\\]](d.md)",
-                "![a](https://example.com/a.png \"A\")\n\n[`b` \\[c\\]](<d.md>)",
+                "[TES2-1](https://linear.app/w/issue/TES2-1 \"An issue\")",
+                "[TES2-1](https://linear.app/w/issue/TES2-1)",
             ),
+            ("[a](<b\\<c> 'd')", "[a](<b\\<c>)"),
+            ("[`b` \\[c\\]](d.md)", "[`b` \\[c\\]](<d.md>)"),
             (
                 "- a\n  1. one\n     - nested\n  2. two\n- b",
                 "* a\n  1. one\n     * nested\n  2. two\n* b",

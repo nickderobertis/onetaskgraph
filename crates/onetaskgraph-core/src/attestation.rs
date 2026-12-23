@@ -1420,9 +1420,18 @@ mod tests {
         )
     }
 
-    /// Each sample of `fixtures/linear_rewrites.json` is one rewrite the loopback Linear applies,
-    /// as it stores it: the engine's e2e suite holds the file to the double, both ways.
-    fn linear_rewrites() -> Vec<(String, String, String)> {
+    /// A sample of `fixtures/linear_rewrites.json`: one rewrite the loopback Linear applies.
+    struct LinearRewrite {
+        name: String,
+        sent: String,
+        stored: String,
+        /// Whether the rewrite loses something the digest covers, so a review rightly ends.
+        voids_review: bool,
+    }
+
+    /// Every sample as the loopback stores it: the engine's e2e suite holds the file to the
+    /// double, both ways.
+    fn linear_rewrites() -> Vec<LinearRewrite> {
         let cases: Vec<Value> =
             serde_json::from_str(include_str!("attestation/fixtures/linear_rewrites.json"))
                 .expect("the rewrites fixture is JSON");
@@ -1430,7 +1439,14 @@ mod tests {
             .into_iter()
             .map(|case| {
                 let text = |key: &str| case[key].as_str().expect("a string").to_owned();
-                (text("rewrite"), text("sent"), text("stored"))
+                LinearRewrite {
+                    name: text("rewrite"),
+                    sent: text("sent"),
+                    stored: text("stored"),
+                    voids_review: case
+                        .get("voids_review")
+                        .is_some_and(|voids| voids.as_bool().expect("`voids_review` is a boolean")),
+                }
             })
             .collect()
     }
@@ -1460,21 +1476,30 @@ mod tests {
     ];
 
     #[test]
-    fn a_record_stays_valid_across_every_rewrite_the_linear_double_applies() {
-        let rewrites = linear_rewrites();
+    fn a_record_stays_valid_across_every_rewrite_that_keeps_what_the_digest_covers() {
+        let rewrites: Vec<LinearRewrite> = linear_rewrites()
+            .into_iter()
+            .filter(|rewrite| !rewrite.voids_review)
+            .collect();
         let measured = rewrites
             .iter()
-            .filter(|(name, ..)| name.starts_with("measured "))
+            .filter(|rewrite| rewrite.name.starts_with("measured "))
             .count();
         assert_eq!(measured, 7, "the seven measured rewrites are each a sample");
         assert!(
             rewrites
                 .iter()
-                .any(|(name, ..)| name == "all of them together")
+                .any(|rewrite| rewrite.name == "all of them together")
         );
         let cases = rewrites
             .iter()
-            .map(|(name, sent, stored)| (name.as_str(), sent.as_str(), stored.as_str()))
+            .map(|rewrite| {
+                (
+                    rewrite.name.as_str(),
+                    rewrite.sent.as_str(),
+                    rewrite.stored.as_str(),
+                )
+            })
             .chain(CORPUS);
         for (name, sent, stored) in cases {
             assert_ne!(sent, stored, "{name}: the sample is rewritten");
@@ -1492,6 +1517,29 @@ mod tests {
                     content_digest(&item(kind, sent, &metadata), &[]),
                     content_digest(&item(kind, stored, &metadata), &[]),
                     "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_is_void_after_a_rewrite_that_drops_a_links_title() {
+        let lossy: Vec<LinearRewrite> = linear_rewrites()
+            .into_iter()
+            .filter(|rewrite| rewrite.voids_review)
+            .collect();
+        let names: Vec<&str> = lossy.iter().map(|rewrite| rewrite.name.as_str()).collect();
+        assert_eq!(names, ["a titled link's title dropped"]);
+        for LinearRewrite {
+            name, sent, stored, ..
+        } in &lossy
+        {
+            for kind in KINDS {
+                let held = checked(kind, sent, stored);
+                assert_eq!(
+                    (held.state, held.reason),
+                    (AttestationState::Void, Some(VoidReason::ContentMoved)),
+                    "{kind:?} {name}: {sent:?} against {stored:?}"
                 );
             }
         }
@@ -1841,7 +1889,7 @@ https://linear.app/w/issue/TES2-1 and https://linear.app/w/document/design-abc
             ),
             (
                 "runbook",
-                "sha256:1fd12321ac35592c805eeb037b8ce67b5c9ae4c2def8ae2eed8d0ca628522bb8",
+                "sha256:9fdb17b0ee73354b6238e04e43dd82fa243c72cfb6cbb14de1ade7f755eeb011",
             ),
         ];
         for ((name, sent, stored), (pinned_name, digest)) in CORPUS.into_iter().zip(pinned) {
