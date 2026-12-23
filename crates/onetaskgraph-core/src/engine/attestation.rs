@@ -24,9 +24,9 @@ use super::{Engine, EngineError, Filters, Paging, ProjectRequest, ProjectSelecto
 use crate::GlobalId;
 use crate::attestation::{
     Attestation, AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, Attested,
-    Authored, AuthoredEdge, FarEnd, ProjectAttestationCheck, TaskAttestationCheck, TaskCheckFilter,
-    TaskContentDigest, VISIBLE_GRAPH_DIGEST, canonical_content_digest, check, content_digest,
-    digest_at, now, record_of, records,
+    Authored, AuthoredEdge, FarEnd, IMAGE_BOUND_DIGEST, Images, ProjectAttestationCheck,
+    TaskAttestationCheck, TaskCheckFilter, TaskContentDigest, VISIBLE_GRAPH_DIGEST,
+    bound_digest_at, check_bound, content_digest, now, record_of, records,
 };
 use crate::config::SourceVisibility;
 use crate::resolve::ResolvedSource;
@@ -109,6 +109,12 @@ impl Endpoints {
     }
 }
 
+/// Whether digest `version` names dependency endpoints by their destination-local graph
+/// identities: version 3, and version 4, which is version 3 binding images too.
+fn visible_graph(version: u32) -> bool {
+    version == VISIBLE_GRAPH_DIGEST || version == IMAGE_BOUND_DIGEST
+}
+
 /// The qualified id an edge out of `near` names its far end by, when it names a configured
 /// item at all: an opaque far end, or one spelled with no source, names none.
 fn far_id(near: &SourceName, edge: &DependencyEdge) -> Option<GlobalId> {
@@ -131,23 +137,24 @@ pub(super) enum Read {
         held: Held,
         edges: GraphEdges,
         legacy_edges: Vec<AuthoredEdge>,
+        images: Images,
     },
-    /// A document, as it was read.
-    Document(Document),
+    /// A document, as it was read, with the images it holds.
+    Document(Document, Images),
 }
 
 impl Read {
     pub(super) fn metadata(&self) -> &std::collections::BTreeMap<String, Value> {
         match self {
             Self::Work { held, .. } => &held.metadata,
-            Self::Document(document) => &document.metadata,
+            Self::Document(document, _) => &document.metadata,
         }
     }
 
     fn version(&self) -> Option<&str> {
         match self {
             Self::Work { held, .. } => held.version.as_deref(),
-            Self::Document(document) => document.version.as_deref(),
+            Self::Document(document, _) => document.version.as_deref(),
         }
     }
 
@@ -156,31 +163,30 @@ impl Read {
         content_digest(&self.authored_at(crate::attestation::RAW_DIGEST), excludes)
     }
 
-    /// Canonical Markdown under the frozen version-2 algorithm, used by document approval.
-    pub(super) fn canonical_digest(&self, excludes: &[MetadataKey]) -> Sha256Digest {
-        canonical_content_digest(
-            &self.authored_at(crate::attestation::CANONICAL_DIGEST),
-            excludes,
-        )
-    }
-
-    fn visible_digest(&self, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
-        if self.ambiguous() {
-            return None;
-        }
-        Some(crate::attestation::visible_content_digest_reusing(
-            &self.authored_at(VISIBLE_GRAPH_DIGEST),
-            excludes,
-            &mut None,
-        ))
-    }
-
-    /// The digest under `version`, or `None` for one this release does not implement.
+    /// The digest under `version`, or `None` for one this release does not implement — and for
+    /// a graph-identity version over endpoints two of which carry one identity.
     pub(super) fn digest_at(&self, version: u32, excludes: &[MetadataKey]) -> Option<Sha256Digest> {
-        if version == VISIBLE_GRAPH_DIGEST && self.ambiguous() {
+        if visible_graph(version) && self.ambiguous() {
             return None;
         }
-        digest_at(version, &self.authored_at(version), excludes)
+        bound_digest_at(version, &self.authored_at(version), excludes, self.images())
+    }
+
+    /// The images the item holds, and where it serves them.
+    fn images(&self) -> &Images {
+        match self {
+            Self::Work { images, .. } | Self::Document(_, images) => images,
+        }
+    }
+
+    /// Whether the item's content references a local image, which a record predating image
+    /// binding cannot speak for.
+    pub(super) fn references_images(&self) -> bool {
+        let content = match self {
+            Self::Work { held, .. } => held.content.as_deref(),
+            Self::Document(document, _) => document.content.as_deref(),
+        };
+        !self.images().references(content).is_empty()
     }
 
     fn ambiguous(&self) -> bool {
@@ -205,7 +211,7 @@ impl Read {
                 content: held.content.as_deref(),
                 repositories: &held.repositories,
                 metadata: &held.metadata,
-                depends_on: if version == VISIBLE_GRAPH_DIGEST {
+                depends_on: if visible_graph(version) {
                     match edges {
                         GraphEdges::Resolved(edges) => edges.clone(),
                         GraphEdges::Ambiguous => Vec::new(),
@@ -214,7 +220,7 @@ impl Read {
                     legacy_edges.clone()
                 },
             },
-            Self::Document(document) => Authored {
+            Self::Document(document, _) => Authored {
                 title: &document.title,
                 content: document.content.as_deref(),
                 repositories: &document.repositories,
@@ -279,25 +285,18 @@ impl Engine {
             kind: request.kind.clone(),
             by: request.by.clone(),
             at: now(),
-            content_digest: if record == MetadataRecord::Document {
-                Some(read.canonical_digest(&excludes))
-            } else {
-                read.visible_digest(&excludes)
-            }
-            .ok_or_else(|| {
-                source_failed(
-                    source,
-                    onetaskgraph_plugin_api::SourceError::Malformed {
-                        message: "multiple dependency endpoints carry one graph identity"
-                            .to_owned(),
-                    },
-                )
-            })?,
-            digest_version: if record == MetadataRecord::Document {
-                crate::attestation::CANONICAL_DIGEST
-            } else {
-                VISIBLE_GRAPH_DIGEST
-            },
+            content_digest: read
+                .digest_at(IMAGE_BOUND_DIGEST, &excludes)
+                .ok_or_else(|| {
+                    source_failed(
+                        source,
+                        onetaskgraph_plugin_api::SourceError::Malformed {
+                            message: "multiple dependency endpoints carry one graph identity"
+                                .to_owned(),
+                        },
+                    )
+                })?,
+            digest_version: IMAGE_BOUND_DIGEST,
             bar: request.bar.clone(),
             note: request.note.clone(),
             excludes,
@@ -308,7 +307,7 @@ impl Engine {
         let key = MetadataKey::attestations();
         let value = Value::Object(entries);
         let set = match read {
-            Read::Document(document) => {
+            Read::Document(document, _) => {
                 self.set_read_document_metadata(source, id, &key, &value, &document)
                     .await?
             }
@@ -415,10 +414,11 @@ impl Engine {
             } else {
                 None
             };
-        Ok(check(
+        Ok(check_bound(
             kind,
             commented.or_else(|| record_of(read.metadata(), kind)),
             |version, excludes| read.digest_at(version, excludes),
+            read.references_images(),
             bar,
         ))
     }
@@ -470,7 +470,7 @@ impl Engine {
         let needs_identities = listed.iter().any(|task| {
             filter.keeps_status(task.item.status.category)
                 && record_of(&task.item.metadata, kind)
-                    .is_some_and(|record| record.digest_version == VISIBLE_GRAPH_DIGEST)
+                    .is_some_and(|record| visible_graph(record.digest_version))
         });
         if needs_identities {
             for task in &listed {
@@ -512,10 +512,11 @@ impl Engine {
                     &mut endpoints,
                 )
                 .await?;
-            let checked = check(
+            let checked = check_bound(
                 kind,
                 record_of(read.metadata(), kind),
                 |version, excludes| read.digest_at(version, excludes),
+                read.references_images(),
                 bar,
             );
             if filter.keeps_state(checked.state) {
@@ -573,7 +574,7 @@ impl Engine {
             .any(|metadata| {
                 requirements.iter().any(|requirement| {
                     record_of(metadata, &requirement.kind)
-                        .is_some_and(|record| record.digest_version == VISIBLE_GRAPH_DIGEST)
+                        .is_some_and(|record| visible_graph(record.digest_version))
                 })
             });
         if needs_identities {
@@ -632,10 +633,11 @@ impl Engine {
             entries.push(ProjectRecordCheck::new(
                 project.clone(),
                 MetadataRecord::Project,
-                check(
+                check_bound(
                     &requirement.kind,
                     record_of(read.metadata(), &requirement.kind),
                     |version, excludes| read.digest_at(version, excludes),
+                    read.references_images(),
                     requirement.bar.as_ref(),
                 ),
             ));
@@ -662,10 +664,11 @@ impl Engine {
                 )
                 .await?;
             for requirement in requirements {
-                let checked = check(
+                let checked = check_bound(
                     &requirement.kind,
                     record_of(read.metadata(), &requirement.kind),
                     |version, excludes| read.digest_at(version, excludes),
+                    read.references_images(),
                     requirement.bar.as_ref(),
                 );
                 if tasks.keeps_state(checked.state) {
@@ -751,17 +754,18 @@ impl Engine {
             }
         }
         for (document, comments) in documents.into_iter().zip(comments) {
-            let read = Read::Document(document.item);
+            let read = self.document_read(source, document.item).await?;
             for requirement in requirements {
                 let commented =
                     Self::read_comment_record(&document.id, &requirement.kind, &comments)?;
                 entries.push(ProjectRecordCheck::new(
                     document.id.clone(),
                     MetadataRecord::Document,
-                    check(
+                    check_bound(
                         &requirement.kind,
                         commented.or_else(|| record_of(read.metadata(), &requirement.kind)),
                         |version, excludes| read.digest_at(version, excludes),
+                        read.references_images(),
                         requirement.bar.as_ref(),
                     ),
                 ));
@@ -771,6 +775,62 @@ impl Engine {
             project: project.clone(),
             entries,
         })
+    }
+
+    /// `document` as the digest reads it, with the images it holds.
+    pub(super) async fn document_read(
+        &self,
+        source: &ResolvedSource,
+        document: Document,
+    ) -> Result<Read, EngineError> {
+        let images = self
+            .images_of(
+                source,
+                &document.id,
+                Some(MetadataRecord::Document),
+                document.content.as_deref(),
+                &document.metadata,
+            )
+            .await?;
+        Ok(Read::Document(document, images))
+    }
+
+    /// The images the item `id` of `source` holds, as a version-4 digest binds them: what its
+    /// metadata records it serves, and — only when its content references a local image that
+    /// record does not name — what the source holds of it, by its own asset read. An item
+    /// referencing none, and a project (`record` `None`), which holds no assets, cost no read.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::SourceFailed`] when the source could not list the item's assets.
+    pub(super) async fn images_of(
+        &self,
+        source: &ResolvedSource,
+        id: &onetaskgraph_plugin_api::NativeId,
+        record: Option<MetadataRecord>,
+        content: Option<&str>,
+        metadata: &std::collections::BTreeMap<String, Value>,
+    ) -> Result<Images, EngineError> {
+        let recorded = Images::of(metadata, []);
+        let unrecorded = content.is_some_and(|content| {
+            onetaskgraph_plugin_api::asset_references(content)
+                .iter()
+                .any(|name| name.is_image() && recorded.sha256(name.as_str()).is_none())
+        });
+        let listed = match record {
+            Some(MetadataRecord::Task) if unrecorded => source.source().task_assets(id).await,
+            Some(MetadataRecord::Document) if unrecorded => {
+                source.source().document_assets(id).await
+            }
+            _ => return Ok(recorded),
+        }
+        .map_err(|error| source_failed(source, error))?;
+        Ok(Images::of(
+            metadata,
+            listed
+                .iter()
+                .map(|asset| (asset.name.as_str(), asset.sha256.as_str())),
+        ))
     }
 
     /// Read the item `id` names and its own forward edges, as the digest reads them.
@@ -830,7 +890,7 @@ impl Engine {
                     .await
                     .map_err(|error| source_failed(source, error))?
                     .ok_or_else(missing)?;
-                return Ok(Read::Document(document));
+                return self.document_read(source, document).await;
             }
         };
         self.authored_from(
@@ -861,7 +921,7 @@ impl Engine {
             ItemKind::Project => Level::Project,
         };
         let versions = match &identity {
-            Identity::Visible => vec![VISIBLE_GRAPH_DIGEST],
+            Identity::Visible => vec![IMAGE_BOUND_DIGEST],
             Identity::Legacy => vec![crate::attestation::RAW_DIGEST],
             Identity::Recorded(kind) => {
                 vec![record_of(&authoring.metadata, kind).map_or(0, |record| record.digest_version)]
@@ -879,7 +939,7 @@ impl Engine {
                 crate::attestation::RAW_DIGEST | crate::attestation::CANONICAL_DIGEST
             )
         });
-        let visible = versions.contains(&VISIBLE_GRAPH_DIGEST);
+        let visible = versions.iter().any(|version| visible_graph(*version));
         let mut edges = Vec::new();
         let mut legacy_edges = Vec::new();
         let forward = forward_edges(source, &id.native, level).await?;
@@ -910,7 +970,17 @@ impl Engine {
                 .iter()
                 .any(|edge| crate::attestation::names_identity(edge, *identity))
         });
+        let images = self
+            .images_of(
+                source,
+                &id.native,
+                (kind == ItemKind::Task).then_some(MetadataRecord::Task),
+                authoring.content.as_deref(),
+                &authoring.metadata,
+            )
+            .await?;
         Ok(Read::Work {
+            images,
             held: authoring,
             edges: if ambiguous {
                 GraphEdges::Ambiguous

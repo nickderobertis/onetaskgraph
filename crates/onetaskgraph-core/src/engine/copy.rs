@@ -2134,6 +2134,9 @@ struct CopyAttestation {
     metadata: BTreeMap<String, Value>,
     edges: Vec<crate::attestation::AuthoredEdge>,
     landing_edges: Option<Vec<crate::attestation::AuthoredEdge>>,
+    /// The images the item the record was read on holds, and where it serves them: what a
+    /// version-4 record binds, and what a copy's uploaded images are held to.
+    images: crate::attestation::Images,
     origin: AttestationOrigin,
     state: AttestationValidity,
 }
@@ -2154,7 +2157,15 @@ impl CopyAttestation {
             &self.record.excludes,
             &mut (self.record.digest_version >= crate::attestation::CANONICAL_DIGEST)
                 .then(|| self.canonical().clone()),
+            &self.images,
         )
+    }
+
+    /// Whether the record predates image binding while what it is read on references a local
+    /// image: it then cannot say which image was reviewed, and clears nothing.
+    fn unbound(&self) -> bool {
+        crate::attestation::predates_images(self.record.digest_version)
+            && !self.images.references(self.content.as_deref()).is_empty()
     }
 
     /// Fill `canonical`, the canonical form of `landing`, from this record's own when it is read
@@ -2233,14 +2244,21 @@ fn transfer_attestations(
         if attestation.record.digest_version >= crate::attestation::CANONICAL_DIGEST {
             attestation.lend_canonical(content, &mut canonical);
         }
+        // What lands serves the images its own record of what it uploaded names, and holds
+        // every other one as the very bytes the copy carries.
+        let landing_images =
+            crate::attestation::Images::of(described(item).1, []).or(&attestation.images);
         // What the record would read as, left as it came, on what lands.
         let current = crate::attestation::digest_at_reusing(
             attestation.record.digest_version,
             &here(item, content, edges),
             &attestation.record.excludes,
             &mut canonical,
+            &landing_images,
         );
-        let clears = current.as_ref() == Some(&attestation.record.content_digest);
+        let unbound = crate::attestation::predates_images(attestation.record.digest_version)
+            && !landing_images.references(content).is_empty();
+        let clears = !unbound && current.as_ref() == Some(&attestation.record.content_digest);
         entries.remove(attestation.record.kind.as_str());
         let carried = |entries: &mut BTreeMap<String, Value>| {
             // Carry an ineligible record verbatim, unless destination formatting would
@@ -2285,7 +2303,9 @@ fn transfer_attestations(
             (None, None) => true,
             _ => false,
         } || stored::equivalent_with_titles(source_content, content, titles);
-        if !says_the_same {
+        // A review binds the images it was taken over: one lands only on the very bytes it
+        // reviewed, as the destination's own record of what it uploaded says.
+        if !says_the_same || !landing_images.agree(&attestation.images, content) {
             carried(&mut entries);
             continue;
         }
@@ -2312,14 +2332,15 @@ fn transfer_attestations(
             continue;
         }
         attestation.lend_canonical(content, &mut canonical);
-        let rekeyed = crate::attestation::visible_content_digest_reusing(
+        let rekeyed = crate::attestation::image_bound_digest_reusing(
             &here(item, content, edges),
             &attestation.record.excludes,
+            &landing_images,
             &mut canonical,
         );
         let mut value = attestation.value.clone();
         value["content_digest"] = Value::String(rekeyed.as_str().to_owned());
-        value["digest_version"] = Value::from(crate::attestation::VISIBLE_GRAPH_DIGEST);
+        value["digest_version"] = Value::from(crate::attestation::IMAGE_BOUND_DIGEST);
         entries.insert(attestation.record.kind.to_string(), value);
     }
     let metadata = metadata_of(item);
@@ -8407,11 +8428,39 @@ impl Engine {
                 AttestationOrigin::Source,
                 &BTreeMap::new(),
                 endpoints,
+                &crate::attestation::Images::of(
+                    described(&item).1,
+                    assets
+                        .iter()
+                        .map(|asset| (asset.name.as_str(), asset.sha256.as_str())),
+                ),
             )
             .await?;
         if let Some(prior) = &held {
             // A record of a kind the source holds is replaced by the source's, so only the
             // destination's others are read — and only they cost a read of their far ends.
+            let source_kinds = crate::attestation::records(described(&item).1);
+            let destination_only = crate::attestation::records(described(&prior.item).1)
+                .keys()
+                .any(|kind| !source_kinds.contains_key(kind));
+            // Its images are listed only where a record the copy keeps needs them.
+            let prior_images = match (&target, destination_only) {
+                (Target::Update { id: native, .. }, true) => {
+                    self.images_of(
+                        destination,
+                        native,
+                        match prior.item.level() {
+                            Level::Task => Some(MetadataRecord::Task),
+                            Level::Document => Some(MetadataRecord::Document),
+                            Level::Project => None,
+                        },
+                        content_of(&prior.item),
+                        described(&prior.item).1,
+                    )
+                    .await?
+                }
+                _ => crate::attestation::Images::of(described(&prior.item).1, []),
+            };
             attestations.extend(
                 self.copy_attestations(
                     &prior.item,
@@ -8420,6 +8469,7 @@ impl Engine {
                     AttestationOrigin::Destination,
                     &crate::attestation::records(described(&item).1),
                     endpoints,
+                    &prior_images,
                 )
                 .await?,
             );
@@ -11634,6 +11684,7 @@ impl Engine {
         origin: AttestationOrigin,
         superseded: &BTreeMap<String, Value>,
         endpoints: &mut super::attestation::Endpoints,
+        images: &crate::attestation::Images,
     ) -> Result<Vec<CopyAttestation>, EngineError> {
         let mut records = crate::attestation::records(described(item).1);
         records.retain(|kind, _| !superseded.contains_key(kind));
@@ -11654,7 +11705,7 @@ impl Engine {
         let mut visible_edges = Vec::new();
         if decoded
             .iter()
-            .any(|(record, _)| record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST)
+            .any(|(record, _)| record.digest_version >= crate::attestation::VISIBLE_GRAPH_DIGEST)
         {
             let mut known = HashMap::new();
             for edge in edges {
@@ -11686,7 +11737,7 @@ impl Engine {
         }
         let mut attestations = Vec::new();
         for (record, value) in decoded {
-            let record_edges = if record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST
+            let record_edges = if record.digest_version >= crate::attestation::VISIBLE_GRAPH_DIGEST
             {
                 visible_edges.clone()
             } else {
@@ -11702,10 +11753,13 @@ impl Engine {
                 metadata: described(item).1.clone(),
                 edges: record_edges,
                 landing_edges: None,
+                images: images.clone(),
                 origin,
                 state: AttestationValidity::Valid,
             };
-            if attestation.digest().as_ref() != Some(&attestation.record.content_digest) {
+            if attestation.unbound()
+                || attestation.digest().as_ref() != Some(&attestation.record.content_digest)
+            {
                 attestation.state = AttestationValidity::Stale;
             }
             if attestation.state == AttestationValidity::Valid

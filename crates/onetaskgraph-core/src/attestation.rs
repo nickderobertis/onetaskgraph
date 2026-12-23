@@ -15,7 +15,7 @@
 //!
 //! ```json
 //! {"design-approval": {"kind": "design-approval", "by": "<attester label>",
-//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "digest_version": 3,
+//!   "at": "<RFC 3339>", "content_digest": "sha256:<hex>", "digest_version": 4,
 //!   "bar": "<fingerprint>", "note": "<optional text>", "excludes": ["<caller key>", "…"]}}
 //! ```
 //!
@@ -43,10 +43,23 @@
 //!   endpoint metadata is read, reusing a project check's member listing; no lineage or private
 //!   correspondence is consulted. The document adds `digest_version: 3`; an identity is
 //!   spelled `id:<NUL>graph:<UUID>` (NUL is U+0000) at the released `AuthoredEdge` boundary,
-//!   a spelling no valid destination ID can carry. New
-//!   attestations and copies rebinding valid reviews write this version. A copy first checks
-//!   its source record under that record's version, then binds it to the actual destination
-//!   content and remapped graph. Absent and void reviews never gain clearance.
+//!   a spelling no valid destination ID can carry.
+//! - **Version 4** ([`IMAGE_BOUND_DIGEST`]): version 3's document, binding every local image
+//!   the body references (`![alt](./<name>)`) by its content. The document adds
+//!   `digest_version: 4` and `assets: {"<name>": "sha256:<hex>"}`, each referenced image's
+//!   SHA-256 — `null` for one the item holds no bytes of — taken from the local bytes, or on a
+//!   hosted copy from its `onetaskgraph.assets` record (`{name: {sha256, url}}`), whose served
+//!   URLs the canonical content reads as the `./<name>` each serves, so a source and its copy
+//!   digest alike ([`Images`]). New attestations, document approvals and copies rebinding valid
+//!   reviews write this version. A copy first checks its source record under that record's
+//!   version, then binds it to the actual destination content, remapped graph and uploaded
+//!   images — only where every uploaded image's SHA-256 is the one reviewed. Absent and void
+//!   reviews never gain clearance.
+//!
+//! A record of version 1, 2 or 3 over an item whose content references a local image checks
+//! `void`, `images-unbound` ([`VoidReason::ImagesUnbound`]), whatever its digest says: none of
+//! them read an image's bytes, so the item must be reviewed again. Over an item referencing no
+//! local image each checks exactly as it always did.
 //!
 //! A record naming any other version checks `void`, `content-moved`; a release predating the
 //! field reads a version-2 record as version 1 and answers the same, so neither ever reads valid
@@ -114,7 +127,8 @@
 //! - `metadata`: every caller-owned metadata key and its value, but those the record
 //!   `excludes`.
 //!
-//! Nothing else is in it: not the status, priority, labels, assets, location, id or version,
+//! Nothing else is in it: not the status, priority, labels, location, id or version — nor, before
+//! version 4, any asset —
 //! not any key of the reserved `onetaskgraph.` namespace — the attestations included — so an
 //! item's attestation is not voided by recording another, and a copy, which carries every
 //! member above and re-keys only what is left out, carries a record that stays true of its
@@ -151,6 +165,127 @@ pub const CANONICAL_DIGEST: u32 = 2;
 /// Canonical content with dependency endpoints named by destination-local graph identities.
 /// No lineage or private-source lookup participates in this version.
 pub const VISIBLE_GRAPH_DIGEST: u32 = 3;
+
+/// Version 3's document with every local image its body references bound by content: the
+/// document adds `assets`, each referenced image's name to `sha256:<hex>` of its bytes, and a
+/// body's served image URLs are read as the `./<name>` each serves. What this release records.
+pub const IMAGE_BOUND_DIGEST: u32 = 4;
+
+/// What a version-4 digest reads of an item's images beside its body: where a hosted copy serves
+/// each one — so a served URL reads as the `./<name>` reference it was copied from, and a source
+/// and its copy digest alike — and the content digest of each image the item holds.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Images {
+    /// Each served URL, to the name of the image served there.
+    served: BTreeMap<String, String>,
+    /// Each image the item holds, by name, to the lowercase hex SHA-256 of its bytes.
+    held: BTreeMap<String, String>,
+}
+
+impl Images {
+    /// The images an item recording `metadata` holds: what its
+    /// [`MetadataKey::ASSETS_KEY`] records it serves, then `listed` — what its source holds of
+    /// it, by name and SHA-256 — over that. A record whose assets entry is not the shape the
+    /// contract states records nothing served.
+    #[must_use]
+    pub fn of<'a>(
+        metadata: &BTreeMap<String, Value>,
+        listed: impl IntoIterator<Item = (&'a str, &'a str)>,
+    ) -> Self {
+        let mut images = Self::default();
+        if let Ok(Some(uploads)) = onetaskgraph_plugin_api::AssetUploads::read(metadata) {
+            for (name, upload) in uploads.0 {
+                images
+                    .served
+                    .insert(upload.url.clone(), name.as_str().to_owned());
+                images
+                    .held
+                    .insert(name.as_str().to_owned(), upload.sha256.clone());
+            }
+        }
+        for (name, sha256) in listed {
+            images.held.insert(name.to_owned(), sha256.to_owned());
+        }
+        images
+    }
+
+    /// These images, with every one `other` holds and these do not: what a copy lands, whose
+    /// own record of what it uploaded says which bytes it serves, and whose every other image is
+    /// the very bytes the copy carries.
+    #[must_use]
+    pub fn or(mut self, other: &Self) -> Self {
+        for (name, sha256) in &other.held {
+            self.held
+                .entry(name.clone())
+                .or_insert_with(|| sha256.clone());
+        }
+        self
+    }
+
+    /// The SHA-256 held for the image `name`, when one is.
+    #[must_use]
+    pub fn sha256(&self, name: &str) -> Option<&str> {
+        self.held.get(name).map(String::as_str)
+    }
+
+    /// `canonical`, a body's canonical form, with each image served at a URL these images
+    /// record read as the `./<name>` it serves.
+    fn bound(&self, canonical: &Value) -> Value {
+        let mut bound = canonical.clone();
+        if self.served.is_empty() {
+            return bound;
+        }
+        if let Value::Array(tokens) = &mut bound {
+            for token in tokens {
+                if let Value::Array(parts) = token
+                    && parts.first().and_then(Value::as_str) == Some("image")
+                    && let Some(Value::String(destination)) = parts.get_mut(1)
+                    && let Some(name) = self.served.get(destination.as_str())
+                {
+                    *destination = format!("./{name}");
+                }
+            }
+        }
+        bound
+    }
+
+    /// The local images `bound` — a canonical form read through [`Images::bound`] — references,
+    /// each once, by name.
+    fn referenced(bound: &Value) -> Vec<String> {
+        let mut names = Vec::new();
+        for token in bound.as_array().into_iter().flatten() {
+            if token.get(0).and_then(Value::as_str) == Some("image")
+                && let Some(name) = token
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .and_then(|destination| destination.strip_prefix("./"))
+                && onetaskgraph_plugin_api::AssetName::new(name).is_ok_and(|name| name.is_image())
+                && !names.iter().any(|held: &String| held == name)
+            {
+                names.push(name.to_owned());
+            }
+        }
+        names
+    }
+
+    /// The local images `content` references, read through these images: what a version-4
+    /// digest binds, and what a record of an earlier version cannot speak for.
+    #[must_use]
+    pub fn references(&self, content: Option<&str>) -> Vec<String> {
+        content.map_or_else(Vec::new, |content| {
+            Self::referenced(&self.bound(&canonical::canonical_markdown(content)))
+        })
+    }
+
+    /// Whether every image `content` references holds the same bytes here as in `other`: the
+    /// one condition under which a review of one is a review of the other's images.
+    #[must_use]
+    pub fn agree(&self, other: &Self, content: Option<&str>) -> bool {
+        self.references(content)
+            .iter()
+            .all(|name| self.sha256(name).is_some() && self.sha256(name) == other.sha256(name))
+    }
+}
 
 /// The visible-ID fallback for a version-3 endpoint carrying no graph identity.
 #[must_use]
@@ -456,8 +591,10 @@ pub struct Attestation {
     /// (see the module's documentation).
     pub content_digest: Sha256Digest,
     /// Which digest `content_digest` is: `1` over the raw body, the version a record naming none
-    /// is; `2` over canonical Markdown with lineage-root edges; or `3` over canonical Markdown
-    /// with destination-visible endpoint IDs, without private-source reads. Left out when it is `1`.
+    /// is; `2` over canonical Markdown with lineage-root edges; `3` over canonical Markdown
+    /// with destination-visible endpoint IDs, without private-source reads; or `4`, what this
+    /// release records: version 3 with every local image the body references bound by the
+    /// SHA-256 of its bytes. Left out when it is `1`.
     #[serde(default = "raw_digest", skip_serializing_if = "is_raw_digest")]
     #[schemars(!skip_serializing_if)]
     pub digest_version: u32,
@@ -494,6 +631,28 @@ pub enum VoidReason {
     ContentMoved,
     /// The bar asked about is not the bar the record cleared the content against.
     BarMoved,
+    /// The record predates image binding — its digest version is 1, 2 or 3, which read an
+    /// image's reference and never its bytes — and the item's content references a local
+    /// image: the record cannot say which image was reviewed, so the item must be reviewed
+    /// again.
+    ImagesUnbound,
+}
+
+impl VoidReason {
+    /// What the reason means, and what to do about it, for a person reading a check.
+    #[must_use]
+    pub const fn message(self) -> &'static str {
+        match self {
+            Self::ContentMoved => {
+                "the content is not the content the review cleared; review it again"
+            }
+            Self::BarMoved => "the bar is not the bar the review cleared the content against",
+            Self::ImagesUnbound => {
+                "the review predates image binding and cannot say which image it approved; \
+                 the document must be reviewed again"
+            }
+        }
+    }
 }
 
 /// What `attestation check` answers: one kind on one item.
@@ -700,7 +859,7 @@ impl TaskCheckFilter {
 
 /// What `task digest` answers: the version-1 digest of one task's authored content, the one a
 /// `digest_version` 1 attestation records as its `content_digest` for the same content and the
-/// same `excludes`, the same bytes in every release; a record this release writes is version 3.
+/// same `excludes`, the same bytes in every release; a record this release writes is version 4.
 ///
 /// A caller holding a settlement, a review or any other decision taken against a task's
 /// content records this, and a later read of it says whether the content is still the one the
@@ -827,8 +986,26 @@ pub fn digest_at(
         VISIBLE_GRAPH_DIGEST => Some(visible_content_digest_reusing(
             authored, excludes, &mut None,
         )),
+        IMAGE_BOUND_DIGEST => Some(image_bound_digest_reusing(
+            authored,
+            excludes,
+            &Images::default(),
+            &mut None,
+        )),
         _ => None,
     }
+}
+
+/// [`digest_at`], binding `images` — the images the item holds, and where a copy serves them —
+/// under version 4, which [`digest_at`] reads as an item holding none.
+#[must_use]
+pub fn bound_digest_at(
+    version: u32,
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    images: &Images,
+) -> Option<Sha256Digest> {
+    digest_at_reusing(version, authored, excludes, &mut None, images)
 }
 
 /// [`digest_at`], taking the body's canonical form from `canonical` when it holds one and
@@ -839,6 +1016,7 @@ pub(crate) fn digest_at_reusing(
     authored: &Authored<'_>,
     excludes: &[MetadataKey],
     canonical: &mut Option<Value>,
+    images: &Images,
 ) -> Option<Sha256Digest> {
     match version {
         CANONICAL_DIGEST => Some(canonical_content_digest_reusing(
@@ -847,8 +1025,43 @@ pub(crate) fn digest_at_reusing(
         VISIBLE_GRAPH_DIGEST => Some(visible_content_digest_reusing(
             authored, excludes, canonical,
         )),
+        IMAGE_BOUND_DIGEST => Some(image_bound_digest_reusing(
+            authored, excludes, images, canonical,
+        )),
         _ => digest_at(version, authored, excludes),
     }
+}
+
+/// The version-4 digest of `authored` holding `images`, reusing `canonical` as
+/// [`digest_at_reusing`] does: version 3's document, its content read through
+/// [`Images::bound`], with `assets` naming each local image it references by the SHA-256 of
+/// its bytes — `null` for one the item holds no bytes for — and `digest_version: 4`.
+pub(crate) fn image_bound_digest_reusing(
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    images: &Images,
+    canonical: &mut Option<Value>,
+) -> Sha256Digest {
+    let content = images.bound(canonical.get_or_insert_with(|| {
+        authored
+            .content
+            .map_or(Value::Null, canonical::canonical_markdown)
+    }));
+    let assets: Map<String, Value> = Images::referenced(&content)
+        .into_iter()
+        .map(|name| {
+            let held = images.sha256(&name).map_or(Value::Null, |sha256| {
+                Value::String(format!("sha256:{sha256}"))
+            });
+            (name, held)
+        })
+        .collect();
+    digest_over(
+        authored,
+        excludes,
+        content,
+        DigestDocument::ImageBound(assets),
+    )
 }
 
 /// [`canonical_content_digest`], reusing `canonical` as [`digest_at_reusing`] does.
@@ -886,6 +1099,7 @@ pub(crate) fn visible_content_digest_reusing(
 enum DigestDocument {
     Legacy,
     VisibleGraph,
+    ImageBound(Map<String, Value>),
 }
 
 /// The authored document, with a discriminator only for version 3. Legacy documents are frozen.
@@ -933,8 +1147,15 @@ fn digest_over(
         "depends_on": edges,
         "metadata": metadata,
     });
-    if matches!(document_kind, DigestDocument::VisibleGraph) {
-        document["digest_version"] = json!(VISIBLE_GRAPH_DIGEST);
+    match document_kind {
+        DigestDocument::Legacy => {}
+        DigestDocument::VisibleGraph => {
+            document["digest_version"] = json!(VISIBLE_GRAPH_DIGEST);
+        }
+        DigestDocument::ImageBound(assets) => {
+            document["digest_version"] = json!(IMAGE_BOUND_DIGEST);
+            document["assets"] = Value::Object(assets);
+        }
     }
     Sha256Digest::of(canonical(&document).as_bytes())
 }
@@ -1006,6 +1227,20 @@ pub fn check(
     digest: impl FnOnce(u32, &[MetadataKey]) -> Option<Sha256Digest>,
     bar: Option<&AttestationLabel>,
 ) -> AttestationCheck {
+    check_bound(kind, record, digest, false, bar)
+}
+
+/// [`check`], of an item whose content references a local image when `images` is: a record of
+/// digest version 1, 2 or 3 then checks `void`, `images-unbound`, whatever its digest says,
+/// because none of them read an image's bytes.
+#[must_use]
+pub fn check_bound(
+    kind: &AttestationKind,
+    record: Option<Attestation>,
+    digest: impl FnOnce(u32, &[MetadataKey]) -> Option<Sha256Digest>,
+    images: bool,
+    bar: Option<&AttestationLabel>,
+) -> AttestationCheck {
     let Some(record) = record else {
         return AttestationCheck {
             kind: kind.clone(),
@@ -1014,7 +1249,9 @@ pub fn check(
             record: None,
         };
     };
-    let reason = if digest(record.digest_version, &record.excludes).as_ref()
+    let reason = if images && predates_images(record.digest_version) {
+        Some(VoidReason::ImagesUnbound)
+    } else if digest(record.digest_version, &record.excludes).as_ref()
         != Some(&record.content_digest)
     {
         Some(VoidReason::ContentMoved)
@@ -1033,6 +1270,12 @@ pub fn check(
         reason,
         record: Some(record),
     }
+}
+
+/// Whether a record of digest `version` predates image binding: versions 1 to 3.
+#[must_use]
+pub const fn predates_images(version: u32) -> bool {
+    version >= RAW_DIGEST && version <= VISIBLE_GRAPH_DIGEST
 }
 
 /// The instant a record is recorded at: now, to the second.
