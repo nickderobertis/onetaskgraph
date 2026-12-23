@@ -1152,11 +1152,7 @@ impl Plan {
                         .await
                         .unwrap_or_else(|error| panic!("attesting {id}: {error}"));
                     let attested = serde_json::to_value(attested).expect("a record serializes");
-                    assert_eq!(
-                        attested["record"]["digest_version"],
-                        if noun == "document" { 2 } else { 3 },
-                        "{id}: {attested}"
-                    );
+                    assert_eq!(attested["record"]["digest_version"], 4, "{id}: {attested}");
                     digests.insert(id, attested["record"]["content_digest"].clone());
                 }
                 digests
@@ -1177,18 +1173,14 @@ impl Plan {
                     REVIEW_BAR,
                     "--json",
                 ]);
-                assert_eq!(
-                    attested["record"]["digest_version"],
-                    if noun == "document" { 2 } else { 3 },
-                    "{id}: {attested}"
-                );
+                assert_eq!(attested["record"]["digest_version"], 4, "{id}: {attested}");
                 (id, attested["record"]["content_digest"].clone())
             })
             .collect()
     }
 
     /// Check every record's copy at `at` on the board, holding each to
-    /// `valid` under `digest_version` 3 but the task `void` names, which is to be `void` with
+    /// `valid` under `digest_version` 4 but the task `void` names, which is to be `void` with
     /// `content-moved`; answering, by the command that wrote each, how many were checked and how
     /// many the copy re-keyed — carry a digest other than the one `attested` holds for its source.
     ///
@@ -1298,7 +1290,7 @@ impl Plan {
             );
             if void != Some(id.as_str()) {
                 assert_eq!(
-                    checked["record"]["digest_version"], 3,
+                    checked["record"]["digest_version"], 4,
                     "{what}: {id}'s review, copied to {copy}: {checked}"
                 );
             }
@@ -4205,9 +4197,10 @@ const SHARED: &str = "SHARED-1";
 
 /// Every record of the plan, attested as this release attests, then restated in its folder as a
 /// record of digest `version` — `1` writing no `digest_version` at all, as releases before the
-/// field did — and the plan copied onto a board also holding [`SHARED`], an issue of no project.
-/// A record of an earlier version no longer clears what it is held over, so the copy carries it
-/// as it came, and the board holds a stored review of `version` on every record of the plan.
+/// field did; `4` the very record this release attests — and the plan copied onto a board also
+/// holding [`SHARED`], an issue of no project. A record of an earlier version no longer clears
+/// what it is held over, so the copy carries it as it came; a version-4 record is valid and the
+/// copy re-keys it. Either way the board holds a stored review of `version` on every record.
 fn reviewed_at(version: u32) -> (Plan, Counterparts) {
     let shared = json!({"item":"ITEM-SHARED-1","id":SHARED,"type":"Issue",
         "title":"A dependency of no project","body":"Outside the plan.","state":"OPEN",

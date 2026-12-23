@@ -79,12 +79,12 @@ test("a review's open tasks, a not-status list and a task's digest", async () =>
       [ids.open ?? "", ids.reviewed ?? ""].sort(),
     );
 
-    // A review this release records is taken under `digest_version` 3, the body's canonical
-    // Markdown, while `taskDigest` answers the version-1 digest every release answers, so the
+    // A review this release records is taken under `digest_version` 4, the body's canonical
+    // Markdown and its images' bytes, while `taskDigest` answers the version-1 digest every release answers, so the
     // two name different bytes for the same task.
     const digest = await client.taskDigest(ids.reviewed ?? "", { exclude: ["myapp.x"] });
     expect(digest.excludes).toEqual(["myapp.x"]);
-    expect("record" in attested && attested.record.digest_version).toBe(3);
+    expect("record" in attested && attested.record.digest_version).toBe(4);
     expect("record" in attested && attested.record.content_digest).not.toBe(digest.content_digest);
     const again = await client.taskDigest(ids.reviewed ?? "", { exclude: ["myapp.x"] });
     expect(again.content_digest).toBe(digest.content_digest);

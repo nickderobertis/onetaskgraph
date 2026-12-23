@@ -2271,11 +2271,11 @@ fn an_approval_survives_a_reformat_of_its_document_and_not_a_changed_word_on_eve
         let unchanged = store.held(name, id);
         store.record(&request(&store.snapshot(id, BAR), "ada", None), BAR);
         let record = store.holds(id, "valid", Value::Null, "freshly approved");
-        assert_eq!(record["digest_version"], 2, "{name}: {record}");
+        assert_eq!(record["digest_version"], 4, "{name}: {record}");
         // Where the record is held says so too: the folder's front matter, a hosted comment.
         if *name == "notes" {
             assert!(
-                store.held(name, id).contains("\"digest_version\":2"),
+                store.held(name, id).contains("\"digest_version\":4"),
                 "{}",
                 store.held(name, id)
             );
@@ -2286,7 +2286,7 @@ fn an_approval_survives_a_reformat_of_its_document_and_not_a_changed_word_on_eve
                 ApprovalComment::read(&comments[0].1)
                     .expect("a record")
                     .digest_version,
-                2,
+                4,
                 "{name}"
             );
         }

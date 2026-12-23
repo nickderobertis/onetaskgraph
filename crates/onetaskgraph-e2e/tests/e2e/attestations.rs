@@ -2921,7 +2921,7 @@ fn released_board_reviews_keep_legacy_identity_and_allow_board_only_recovery() {
             .unwrap()
             .remove("authoring");
         plan.sandbox.project_document(&board_only.to_string());
-        assert_eq!(plan.attest("task", copy)["digest_version"], 3);
+        assert_eq!(plan.attest("task", copy)["digest_version"], 4);
         check_hosts(false, true, false);
         board.edit_body(
             "ISSUE-3",
@@ -3144,7 +3144,7 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     );
 
     for id in ["notes:follow-up", "notes:launch-it"] {
-        assert_eq!(plan.attest("task", id)["digest_version"], 3, "{id}");
+        assert_eq!(plan.attest("task", id)["digest_version"], 4, "{id}");
     }
     plan.approve("notes:design");
 
@@ -3156,8 +3156,8 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     );
     for (id, version) in [
         ("notes:carry-reviews", Value::Null),
-        ("notes:follow-up", json!(3)),
-        ("notes:launch-it", json!(3)),
+        ("notes:follow-up", json!(4)),
+        ("notes:launch-it", json!(4)),
     ] {
         let record = plan.checked_record("task", id, KIND, "valid", Value::Null);
         assert_eq!(
@@ -3168,8 +3168,8 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     }
     let design = plan.checked_record("document", "notes:design", APPROVAL, "valid", Value::Null);
     assert_eq!(
-        design["digest_version"], 2,
-        "an approval records the canonical digest"
+        design["digest_version"], 4,
+        "an approval records the image-bound digest"
     );
 
     batch_matches_single_checks(&plan, "notes:launch");
@@ -3205,8 +3205,8 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
     for id in &copies {
         let record = plan.checked_record("task", id, KIND, "valid", Value::Null);
         assert_eq!(
-            record["digest_version"], 3,
-            "{id}: re-keyed under version 2"
+            record["digest_version"], 4,
+            "{id}: re-keyed under version 4"
         );
     }
     let project = plan.checked_record(
@@ -3216,9 +3216,9 @@ fn a_plan_of_both_versions_copied_to_a_rewriting_linear_keeps_every_record_valid
         "valid",
         Value::Null,
     );
-    assert_eq!(project["digest_version"], 3);
+    assert_eq!(project["digest_version"], 4);
     let design = plan.checked_record("document", &landed_design, APPROVAL, "valid", Value::Null);
-    assert_eq!(design["digest_version"], 3);
+    assert_eq!(design["digest_version"], 4);
 
     // A word changed on the copy voids that copy's record and no other.
     let native = follow_up.split_once(':').expect("qualified").1;
@@ -3359,4 +3359,131 @@ fn several_kind_checks_share_visible_graph_semantics_with_single_checks() {
             .any(|entry| entry["id"] == seeded.ship && entry["state"] == "void"),
         "{answer}"
     );
+}
+
+/// The released v0.19.2 record of `notes:carry-reviews`, restated under each digest version
+/// that predates image binding, each held under a kind of its own: version 1 with no
+/// `digest_version` at all, as that release wrote it, and versions 1, 2 and 3 naming theirs.
+fn released_versions() -> Vec<(&'static str, Value)> {
+    let released = V0_19_2[1]
+        .2
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("\"onetaskgraph.attestations\": "))
+        .expect("the released record's line");
+    let released: Value = serde_json::from_str(released).expect("the released record");
+    let released = released["plan-review"].clone();
+    assert!(released.get("digest_version").is_none(), "{released}");
+    [
+        ("unwritten-v1", None),
+        ("named-v1", Some(1)),
+        ("named-v2", Some(2)),
+        ("named-v3", Some(3)),
+    ]
+    .into_iter()
+    .map(|(kind, version)| {
+        let mut record = released.clone();
+        record["kind"] = json!(kind);
+        if let Some(version) = version {
+            record["digest_version"] = json!(version);
+        }
+        (kind, record)
+    })
+    .collect()
+}
+
+#[test]
+fn a_record_predating_image_binding_is_void_images_unbound_over_a_local_image_only() {
+    let plan = the_plan_v0_19_2_wrote();
+    // On items referencing no image the released records read exactly as they always have.
+    for (noun, id) in [("project", "notes:launch"), ("task", "notes:carry-reviews")] {
+        plan.checked_record(noun, id, KIND, "valid", Value::Null);
+    }
+    let versions = released_versions();
+    let path = plan.notes.join("documents/design.md");
+    let released = std::fs::read_to_string(&path).expect("the released document");
+    let entries: serde_json::Map<String, Value> = versions
+        .iter()
+        .map(|(kind, record)| ((*kind).to_owned(), record.clone()))
+        .collect();
+    let held = released.replacen(
+        "\n---\n",
+        &format!(
+            "\nmetadata:\n  \"onetaskgraph.attestations\": {}\n---\n",
+            Value::Object(entries)
+        ),
+        1,
+    );
+    assert_ne!(held, released);
+    std::fs::write(&path, &held).expect("the records on the document");
+    // Over a document referencing no image each is read as before: its digest is another
+    // item's, so its content moved — never that it predates image binding.
+    for (kind, _) in &versions {
+        plan.checked_record(
+            "document",
+            "notes:design",
+            kind,
+            "void",
+            json!("content-moved"),
+        );
+    }
+
+    // The same document, referencing a local image.
+    let assets = plan.notes.join("documents/design.assets");
+    std::fs::create_dir_all(&assets).expect("the document's asset directory");
+    std::fs::write(
+        assets.join("diagram.png"),
+        b"\x89PNG\r\n\x1a\nsynthetic diagram",
+    )
+    .expect("the image");
+    std::fs::write(&path, format!("{held}\n![The flow](./diagram.png)\n"))
+        .expect("the document referencing it");
+    for (kind, record) in &versions {
+        let checked = plan.checked_record(
+            "document",
+            "notes:design",
+            kind,
+            "void",
+            json!("images-unbound"),
+        );
+        assert_eq!(
+            (&checked["kind"], &checked["content_digest"]),
+            (&record["kind"], &record["content_digest"]),
+            "{kind}: the record is answered as it is held"
+        );
+        let told = plan.exits(
+            &[
+                "document",
+                "attestation",
+                "check",
+                "notes:design",
+                "--kind",
+                kind,
+                "--output",
+                "text",
+            ],
+            3,
+        );
+        let told = stdout(&told);
+        assert!(
+            told.contains("images-unbound")
+                && told.contains("predates image binding")
+                && told.contains("must be reviewed again"),
+            "{kind}: {told}"
+        );
+    }
+
+    // A review recorded now binds the image, and holds.
+    plan.json(&[
+        "document",
+        "attest",
+        "notes:design",
+        "--kind",
+        KIND,
+        "--by",
+        "ada",
+        "--bar",
+        BAR,
+    ]);
+    let fresh = plan.checked_record("document", "notes:design", KIND, "valid", Value::Null);
+    assert_eq!(fresh["digest_version"], 4, "{fresh}");
 }

@@ -110,16 +110,19 @@ standard error, rather than being read as no filter.
 
 Copy validates each source record against the actual source authored inputs, under the digest
 version the record names, before transferring it. It preserves kind, attester, timestamp, bar, note
-and exclusions, and writes the record as `digest_version` 3: the digest taken over the canonical
-Markdown form of the content the destination reports storing, by the dependency lineage rules
-as before. It does so wherever that content is canonically equal to the source's or equivalent
+and exclusions, and writes the record as `digest_version` 4: the digest taken over the canonical
+Markdown form of the content the destination reports storing, its dependency endpoints by their
+graph identities, and the content digest of every local image that content references, as the
+destination's own `onetaskgraph.assets` record of what it uploaded states it. It does so wherever that content is canonically equal to the source's or equivalent
 under the comparison below — or equal once each link Linear made of an address the source held
 bare is read as that address: an issue's under its identifier, and a document's or a project's
 under the title the copy wrote it with — a document or project the copy did not write is not read
 for its title, so its address relabelled is a change of wording — so a record from any release, version 1 included, is rebound onto a
 copy that checks valid under its tracker's later rewrites. Invalid source records are carried unchanged and cannot
 acquire clearance through copying; if destination formatting would accidentally validate a stale record, it is
-omitted instead. Malformed records stay malformed; only JSON objects are eligible for re-keying.
+omitted instead. A stored record is a JSON object of its named members, and nothing else: a
+positional array holding every member checks non-valid on its source, exactly as the check reads
+it, and is never re-keyed into a valid record on the copy.
 A check against a different bar still refuses clearance.
 
 The store's Markdown comparison in `engine/stored.rs` accepts equivalent bullet markers,
@@ -162,6 +165,34 @@ origin and exactly one authoring-side correspondence, the dependent review is va
 authoring configured and void (`content-moved`) when authoring is absent or empty; changes
 to body, repositories, quote metadata or dependencies leave it void on both hosts.
 No legacy review is upgraded merely by checking it.
+
+## Reviews bind the image content they approved
+
+A record of `digest_version` 4 binds every local image its item's body references
+(`![alt](./<name>)`): its digest document adds `assets: {"<name>": "sha256:<hex>"}`, each from the
+image's bytes as the source holds them, or on a hosted copy from that record's
+`onetaskgraph.assets` (`{name: {sha256, url}}`), whose served URLs the canonical content reads back
+as `./<name>` — so a source and its copy digest alike. A version-4 review checks `valid` only while
+every referenced image's content digest matches; replacing an image's bytes under the same name
+voids it (`content-moved`) at the source and on every later copy. A copy re-keys a review valid on
+its source only where each uploaded image's SHA-256, as the destination records it, is the one
+reviewed; otherwise the review is carried as it came and checks void where it lands.
+
+Versions 1 to 3 keep their frozen algorithms, which read an image's reference and never its
+bytes. On an item whose body references no local image they check exactly as before. On one that
+does, each checks `void` with the reason `images-unbound`, whatever its digest says: the review
+predates image binding, so the item must be reviewed again. The state is still one of `valid`,
+`void` and `absent`.
+
+## Endpoints a check or a copy already holds
+
+Each check and each copy resolves its reviews' dependency endpoints through one resolver for the
+whole operation, seeded with every item that operation has already read — a project check's
+member listing and the project, a copy's every read of its source items and of their counterparts
+— and reused only as the same source, item kind and id. A missing task endpoint is fetched once,
+in one batched read per source where two or more are missing, and held for the rest of the
+operation; nothing outlives it. The private-origin and missing-endpoint rules of each version are
+unchanged.
 Record one fresh attestation directly on the board copy to bind its visible graph under
 version 3: no authoring record is needed, and that review checks on either host. A changed
 body, repository, quote metadata or dependency never becomes valid through that compatibility
