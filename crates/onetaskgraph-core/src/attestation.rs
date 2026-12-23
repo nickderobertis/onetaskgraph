@@ -980,8 +980,20 @@ pub fn record_of(
 ) -> Option<Attestation> {
     records(metadata)
         .get(kind.as_str())
-        .and_then(|record| serde_json::from_value::<Attestation>(record.clone()).ok())
-        .filter(|record| record.kind == *kind)
+        .and_then(|record| decoded(kind.as_str(), record))
+}
+
+/// The one reading of a stored record held under `kind`: a JSON object of the record's named
+/// members whose own `kind` is `kind`, and nothing else. Serde would also read a positional
+/// array as the struct; a stored record is an object, so an array is no record — it checks
+/// non-valid wherever it is checked, and a copy never re-keys it into a valid one.
+pub(crate) fn decoded(kind: &str, value: &Value) -> Option<Attestation> {
+    if !value.is_object() {
+        return None;
+    }
+    serde_json::from_value::<Attestation>(value.clone())
+        .ok()
+        .filter(|record| record.kind.as_str() == kind)
 }
 
 /// Hold `record` to the item's current `digest` under the digest version the record names and,

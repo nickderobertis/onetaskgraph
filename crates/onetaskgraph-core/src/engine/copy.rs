@@ -2113,7 +2113,6 @@ enum AttestationOrigin {
 enum AttestationValidity {
     Valid,
     Stale,
-    Malformed,
 }
 
 #[derive(Clone)]
@@ -11593,11 +11592,17 @@ impl Engine {
         if records.is_empty() {
             return Ok(Vec::new());
         }
+        // Each record read once, by the one decoder a check reads it with: a value that is not
+        // a record of its kind is not one here either, and is left where it is.
+        let decoded: Vec<(crate::attestation::Attestation, Value)> = records
+            .into_iter()
+            .filter_map(|(kind, value)| {
+                crate::attestation::decoded(&kind, &value).map(|record| (record, value))
+            })
+            .collect();
         let mut visible_edges = Vec::new();
-        if records.values().any(|value| {
-            serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
-                |record| record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST,
-            )
+        if decoded.iter().any(|(record, _)| {
+            record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST
         }) {
             let mut known = HashMap::new();
             for edge in edges {
@@ -11619,25 +11624,15 @@ impl Engine {
             }
         }
         let mut authored_edges = Vec::new();
-        if records.values().any(|value| {
-            serde_json::from_value::<crate::attestation::Attestation>(value.clone()).is_ok_and(
-                |record| record.digest_version < crate::attestation::VISIBLE_GRAPH_DIGEST,
-            )
+        if decoded.iter().any(|(record, _)| {
+            record.digest_version < crate::attestation::VISIBLE_GRAPH_DIGEST
         }) {
             for edge in edges {
                 authored_edges.push(self.edge_entry(source, edge).await?);
             }
         }
         let mut attestations = Vec::new();
-        for (kind, value) in records {
-            let Ok(record) =
-                serde_json::from_value::<crate::attestation::Attestation>(value.clone())
-            else {
-                continue;
-            };
-            if record.kind.as_str() != kind {
-                continue;
-            }
+        for (record, value) in decoded {
             let record_edges = if record.digest_version == crate::attestation::VISIBLE_GRAPH_DIGEST
             {
                 visible_edges.clone()
@@ -11657,9 +11652,7 @@ impl Engine {
                 origin,
                 state: AttestationValidity::Valid,
             };
-            if !attestation.value.is_object() {
-                attestation.state = AttestationValidity::Malformed;
-            } else if attestation.digest().as_ref() != Some(&attestation.record.content_digest) {
+            if attestation.digest().as_ref() != Some(&attestation.record.content_digest) {
                 attestation.state = AttestationValidity::Stale;
             }
             if attestation.state == AttestationValidity::Valid

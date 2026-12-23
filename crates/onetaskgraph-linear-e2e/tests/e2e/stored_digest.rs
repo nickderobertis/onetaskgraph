@@ -1874,13 +1874,25 @@ fn positional_sequences_are_never_rekeyed_as_attestation_records() {
             .map(|field| record[field].clone())
             .collect(),
         );
+        // Every member of the record is there, in order: serde alone would read it as the
+        // record, which is exactly what the store's one decoder refuses.
         let decoded: onetaskgraph_core::attestation::Attestation =
-            serde_json::from_value(sequence.clone())
-                .expect("the positional fixture reaches the authoritative record decoder");
+            serde_json::from_value(sequence.clone()).expect("the sequence holds every member");
         assert_eq!(
             serde_json::to_value(decoded).expect("a record serializes"),
             *record,
-            "the positional fixture still decodes to the same record"
+            "the positional fixture encodes the same record"
+        );
+        let held = std::collections::BTreeMap::from([(
+            "onetaskgraph.attestations".to_owned(),
+            serde_json::json!({ "plan-review": sequence.clone() }),
+        )]);
+        let kind = onetaskgraph_core::attestation::AttestationKind::new("plan-review")
+            .expect("a kind");
+        assert_eq!(
+            onetaskgraph_core::attestation::record_of(&held, &kind),
+            None,
+            "a stored record is a named object, never a sequence"
         );
         sequence
     };
@@ -1951,16 +1963,18 @@ fn positional_sequences_are_never_rekeyed_as_attestation_records() {
     let destination = copied["items"][0]["destination"]
         .as_str()
         .expect("plain task");
-    // The sequence reads as a record that clears where it was written, over a body Linear
-    // stores as it was sent: it would validate here if it were carried.
-    check_approval(&plan, "task", &plain, "plan-review", true);
+    // The sequence holds every member of a record that would clear where it was written, over a
+    // body Linear stores as it was sent — and it is no record there or here: the source checks it
+    // non-valid, and the copy never re-keys it into a record that reads valid.
+    check_approval(&plan, "task", &plain, "plan-review", false);
     assert_eq!(
         plan.show("task", destination)["content"],
         plan.show("task", &plain)["content"]
     );
     assert!(
-        plan.show("task", destination)["metadata"]["onetaskgraph.attestations"]["plan-review"]
-            .is_null()
+        !plan.show("task", destination)["metadata"]["onetaskgraph.attestations"]["plan-review"]
+            .is_object(),
+        "a sequence is never re-keyed into a record"
     );
     check_approval(&plan, "task", destination, "plan-review", false);
 
