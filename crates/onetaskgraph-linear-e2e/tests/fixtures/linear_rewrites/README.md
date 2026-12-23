@@ -21,10 +21,21 @@ sample is one Linear rewrote:
 | `list-after-paragraph.md` | line 2: `- first item` → a blank line set before the list |
 | `adjacent-images.md` | line 2: the second image → a blank line set between the two |
 
+Two more inputs are no probe of that spike. Each has the form real Linear stored it in beside it,
+in `<input>.linear.md`, as the live lane's own probe of it (`STRUCTURE_PROBES` in
+`crates/onetaskgraph-linear/tests/live.rs`) first measured on 2026-12-23
+([the run](https://github.com/nickderobertis/onetaskgraph/actions/runs/51415099058)). That probe
+holds the form to Linear on every live run, and its failure prints what Linear stored:
+
+| Input | Stored form |
+| --- | --- |
+| `titled-link.md` | the link's destination in angle brackets, its title dropped |
+| `nested-bullet-in-ordered-list.md` | `- ` as `* `, the second ordered item still its list's own |
+
 The loopback Linear of the shared e2e harness stores what it is written as
 `onetaskgraph_e2e_support::linear_markdown::stored` gives it, and
-`linear_rewrites.rs` in this suite holds that stand-in to every row above. The journeys compose
-a realistic plan task and design document from these samples at test time, so no large body is
-committed: the 43 KB rendered plan task the spike also probed is exercised against real Linear by
+`linear_rewrites.rs` in this suite holds that stand-in to every row of both tables. The journeys
+compose a realistic plan task and design document from the spike's samples at test time, so no
+large body is committed: the 43 KB rendered plan task the spike also probed is exercised against real Linear by
 the spike's own harness and by the host's routed-plan journey, which renders the host's
 templates when it runs.

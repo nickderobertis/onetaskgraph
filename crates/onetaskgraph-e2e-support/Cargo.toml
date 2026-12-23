@@ -24,6 +24,8 @@ graphql-parser.workspace = true
 onetaskgraph-github-projects.workspace = true
 onetaskgraph-linear.workspace = true
 onetaskgraph-plugin-api.workspace = true
+# The loopback Linear's Markdown serializer reads links and list items off a parser.
+pulldown-cmark.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tempfile.workspace = true

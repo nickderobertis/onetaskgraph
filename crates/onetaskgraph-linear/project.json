@@ -83,6 +83,10 @@
           "env": "ONETASKGRAPH_LIVE_REQUIRED"
         },
         "{workspaceRoot}/scripts/live-crate-test.sh",
+        "{workspaceRoot}/crates/onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/nested-bullet-in-ordered-list.md",
+        "{workspaceRoot}/crates/onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/nested-bullet-in-ordered-list.linear.md",
+        "{workspaceRoot}/crates/onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/titled-link.md",
+        "{workspaceRoot}/crates/onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/titled-link.linear.md",
         {
           "env": "ONETASKGRAPH_TESTS_UNDER_COVERAGE"
         },

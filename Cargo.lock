@@ -1427,6 +1427,7 @@ dependencies = [
  "onetaskgraph-github-projects",
  "onetaskgraph-linear",
  "onetaskgraph-plugin-api",
+ "pulldown-cmark",
  "serde",
  "serde_json",
  "tempfile",

@@ -23,6 +23,12 @@
 //!   gives a code span no other style. A bold span wrapped in a list item is split per line as
 //!   one in a paragraph is, and `[` in an HTML comment is escaped as everywhere outside code.
 //!
+//! Where a link or a list item begins and ends is read off a Markdown parser, so a link written
+//! with a title is stored as a link without it, as Linear stores one, and an ordered item after a
+//! nested bullet stays its list's own. Those two stored forms are pinned beside the samples below
+//! and held to real Linear by the live lane's probes. An image is read off its line's own text:
+//! what Linear does to an image's title is unmeasured.
+//!
 //! Applying it to its own output changes nothing, which is what the spike measured of Linear: a
 //! follow-up write of what Linear stored is stored as it was sent. The samples each rewrite is
 //! held to are `crates/onetaskgraph-linear-e2e/tests/fixtures/linear_rewrites/`, whose README
@@ -37,6 +43,10 @@
 //! alone, so the store's follow-up path runs on every gate at no Linear quota.
 
 // llmlint: ignore-file[code_lands_in_the_domain_that_owns_it] This is the loopback Linear's own store: the loopback lives in this shared e2e harness because more than one suite drives it — the engine's own `onetaskgraph-e2e` and the Linear suite both copy into it — and its write handlers in `fixtures.rs` are what apply this rewrite, as the standing suppression on `LinearMarkdown` there records. A copy of it in one suite would leave the other's loopback storing what it is sent.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 /// The top-level domains a bare domain-like token is autolinked under — the last label of its
 /// host, compared without regard to case.
@@ -58,6 +68,10 @@ pub fn stored(content: &str) -> String {
         &arrow_sections(&tilde_fences(content)),
     ))));
     let content = content.as_str();
+    let structure = Structure::of(content);
+    // The lists whose first item was stored as the text of the item before it, by where each opens.
+    let mut run_on_lists = BTreeSet::new();
+    let mut line_at = 0;
     let mut stored = String::with_capacity(content.len());
     let mut fence: Option<(char, usize)> = None;
     // The column a list item's text starts at, while the lines that follow continue it.
@@ -77,6 +91,8 @@ pub fn stored(content: &str) -> String {
     for line in content.split_inclusive('\n') {
         let body = line.trim_end_matches(['\n', '\r']);
         let end = &line[body.len()..];
+        let body_end = line_at + body.len();
+        line_at += line.len();
         if let Some((mark, length)) = fence {
             if fence_mark(body).is_some_and(|(closing, run, rest)| {
                 closing == mark && run >= length && rest.trim().is_empty()
@@ -111,7 +127,14 @@ pub fn stored(content: &str) -> String {
         let indent = &body[..body.len() - body.trim_start_matches([' ', '\t']).len()];
         let rest = &body[indent.len()..];
         let bullet = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("* "));
-        let continued = item.filter(|_| bullet.is_none() && !image && !opens_block(rest));
+        let numbered = structure.items.get(&(body_end - rest.len()));
+        let sibling =
+            numbered.is_some_and(|item| !item.first && !run_on_lists.contains(&item.list));
+        let continued =
+            item.filter(|_| bullet.is_none() && !image && !opens_block(rest) && !sibling);
+        if let Some(run_on) = numbered.filter(|_| continued.is_some()) {
+            run_on_lists.insert(run_on.list);
+        }
         let listed = bullet.is_some() || ordered(rest).is_some();
         let marker = listed.then_some(if bullet.is_some() {
             ListKind::Bullet
@@ -188,7 +211,7 @@ pub fn stored(content: &str) -> String {
             }
             _ => rest,
         };
-        stored.push_str(&inline(rest));
+        stored.push_str(&inline(rest, body_end - rest.len(), &structure));
         stored.push_str(end);
     }
     if fence.is_none() {
@@ -219,6 +242,107 @@ pub fn stored(content: &str) -> String {
 /// `spike-expandable-blocks` recorded `&amp; &lt;tag&gt;` stored as `& <tag>`, in a paragraph and in
 /// a collapsible section's summary alike.
 const ENTITIES: [(&str, char); 3] = [("&amp;", '&'), ("&lt;", '<'), ("&gt;", '>')];
+
+/// What a Markdown parser reads in the content that a line's own text does not say.
+#[derive(Default)]
+struct Structure {
+    /// Each inline link written on one line, by where its `[` is.
+    links: BTreeMap<usize, Link>,
+    /// Each list item, by where its marker is.
+    items: BTreeMap<usize, Item>,
+}
+
+/// An inline link, each position a byte offset from its `[`.
+struct Link {
+    /// Where the `]` ending its label is.
+    label_end: usize,
+    /// Just past its closing `)`.
+    end: usize,
+    /// Its destination, when it has a title too.
+    titled_destination: Option<String>,
+}
+
+/// A list item's place in its list.
+struct Item {
+    /// Where its list opens.
+    list: usize,
+    first: bool,
+}
+
+impl Structure {
+    fn of(content: &str) -> Self {
+        let mut structure = Self::default();
+        let mut lists: Vec<(usize, bool)> = Vec::new();
+        // The links open, each by where its `[` is and where its label ends so far.
+        let mut open: Vec<(usize, usize)> = Vec::new();
+        let parser = Parser::new_ext(
+            content,
+            Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+        );
+        for (event, range) in parser.into_offset_iter() {
+            if let Event::End(TagEnd::Link) = event {
+                if let Some((at, label_end)) = open.pop()
+                    && let Some(link) = structure.links.get_mut(&at)
+                {
+                    link.label_end = label_end - at;
+                    // A label over several lines is left to the line's own reading.
+                    if !content[label_end..].starts_with("](")
+                        || content[at..range.end].contains('\n')
+                    {
+                        structure.links.remove(&at);
+                    }
+                }
+                continue;
+            }
+            for (_, label_end) in &mut open {
+                *label_end = range.end.max(*label_end);
+            }
+            match event {
+                Event::Start(Tag::List(_)) => lists.push((range.start, true)),
+                Event::End(TagEnd::List(_)) => {
+                    lists.pop();
+                }
+                Event::Start(Tag::Item) => {
+                    if let Some((list, first)) = lists.last_mut() {
+                        let item = Item {
+                            list: *list,
+                            first: std::mem::take(first),
+                        };
+                        structure.items.insert(range.start, item);
+                    }
+                }
+                Event::Start(Tag::Link {
+                    link_type,
+                    dest_url,
+                    title,
+                    ..
+                }) => {
+                    let at = range.start;
+                    open.push((at, at + 1));
+                    if link_type == LinkType::Inline {
+                        let link = Link {
+                            label_end: 1,
+                            end: range.end - at,
+                            titled_destination: (!title.is_empty()).then(|| dest_url.to_string()),
+                        };
+                        structure.links.insert(at, link);
+                    }
+                }
+                _ => {}
+            }
+        }
+        structure
+    }
+
+    /// The end in `text`, which opens at `text_at` of the content, of the link whose `[` is at
+    /// `at` in it.
+    fn link_end(&self, text: &str, text_at: usize, at: usize) -> Option<usize> {
+        self.links
+            .get(&(text_at + at))
+            .map(|link| at + link.end)
+            .or_else(|| link_end(text, at))
+    }
+}
 
 /// The two kinds of list the loopback tells apart when it joins a list's items.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -324,8 +448,9 @@ fn delimiter_row(line: &str) -> Option<String> {
     Some(format!("{indent}| {} |", cells.join(" | ")))
 }
 
-/// One line's text outside a fence, its prose rewritten and its code spans and links kept.
-fn inline(text: &str) -> String {
+/// One line's text outside a fence, its prose rewritten and its code spans and links kept: `text`
+/// opens at `text_at` of the content `structure` was read from.
+fn inline(text: &str, text_at: usize, structure: &Structure) -> String {
     let mut stored = String::with_capacity(text.len());
     let mut previous: Option<char> = None;
     let mut at = 0;
@@ -359,8 +484,11 @@ fn inline(text: &str) -> String {
                 end - at
             }
             '[' => {
-                if let Some(end) = link_end(text, at) {
-                    stored.push_str(&linked(&text[at..end]));
+                if let Some(end) = structure.link_end(text, text_at, at) {
+                    stored.push_str(&linked(
+                        &text[at..end],
+                        structure.links.get(&(text_at + at)),
+                    ));
                     end - at
                 } else {
                     stored.push_str("\\[");
@@ -421,17 +549,47 @@ fn inline(text: &str) -> String {
     stored
 }
 
-/// The Markdown link `link` as Linear stores it: its destination in angle brackets, but for a link
-/// to a Linear issue under its identifier, which it keeps as it stored it.
-fn linked(link: &str) -> String {
-    let Some((text, target)) = link.split_once("](") else {
+/// The Markdown link `link`, read as `parsed` when a parser read it, as Linear stores it: its
+/// destination in angle brackets and its title, if it has one, dropped — but for a link to a
+/// Linear issue under its identifier, whose destination it keeps bare.
+fn linked(link: &str, parsed: Option<&Link>) -> String {
+    if let Some(Link {
+        label_end,
+        titled_destination: Some(destination),
+        ..
+    }) = parsed
+    {
+        let text = &link[..*label_end];
+        if issue_identifier(destination) == Some(text.trim_start_matches('[')) {
+            return format!("{text}]({destination})");
+        }
+        return format!("{text}](<{}>)", escaped_destination(destination));
+    }
+    let Some(label_end) = parsed
+        .map(|parsed| parsed.label_end)
+        .or_else(|| link.find("]("))
+    else {
         return link.to_owned();
     };
+    let text = &link[..label_end];
+    let target = &link[label_end + 2..];
     let target = target.strip_suffix(')').unwrap_or(target);
     if target.starts_with('<') || issue_identifier(target) == Some(text.trim_start_matches('[')) {
         return link.to_owned();
     }
     format!("{text}](<{target}>)")
+}
+
+/// `destination` as it is written between angle brackets.
+fn escaped_destination(destination: &str) -> String {
+    let mut escaped = String::with_capacity(destination.len());
+    for character in destination.chars() {
+        if matches!(character, '\\' | '<' | '>') {
+            escaped.push('\\');
+        }
+        escaped.push(character);
+    }
+    escaped
 }
 
 /// Where the code span opened by the `run` backticks at `at` ends — just past the next run of
@@ -983,6 +1141,27 @@ mod tests {
             (
                 "<!-- a [bracket] in a comment -->",
                 "<!-- a \\[bracket\\] in a comment -->",
+            ),
+            // Structure a line's own text does not show: a title, a label holding code or an escape,
+            // and an ordered item after a nested bullet — but for one of a list whose first item
+            // already ran on from the item before it.
+            (
+                "See [the notes](https://example.com/n 'Its \"own\" title').",
+                "See [the notes](<https://example.com/n>).",
+            ),
+            (
+                "[TES2-1](https://linear.app/w/issue/TES2-1 \"An issue\")",
+                "[TES2-1](https://linear.app/w/issue/TES2-1)",
+            ),
+            ("[a](<b\\<c> 'd')", "[a](<b\\<c>)"),
+            ("[`b` \\[c\\]](d.md)", "[`b` \\[c\\]](<d.md>)"),
+            (
+                "- a\n  1. one\n     - nested\n  2. two\n- b",
+                "* a\n  1. one\n     * nested\n  2. two\n* b",
+            ),
+            (
+                "- wraps onto\n3. lazy\n4. lazier",
+                "* wraps onto\n  3\\. lazy\n  4\\. lazier",
             ),
             // A `Fields` section's `- ` bullets stored as `* `, which is why the source writes `* `.
             (
