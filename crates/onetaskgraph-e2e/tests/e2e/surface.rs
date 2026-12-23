@@ -339,7 +339,9 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     // Version 84: a review binds the image content it approved, and a record that predates
     // that is void `images-unbound` over a local image.
     assert!(
-        bundle["roots"]["VoidReason"].to_string().contains("images-unbound"),
+        bundle["roots"]["VoidReason"]
+            .to_string()
+            .contains("images-unbound"),
         "{}",
         bundle["roots"]["VoidReason"]
     );

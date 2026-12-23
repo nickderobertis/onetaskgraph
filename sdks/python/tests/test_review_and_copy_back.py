@@ -67,8 +67,8 @@ def test_a_review_s_open_tasks_and_a_task_s_digest(binary: Path, tmp_path: Path)
     """The filters keep exactly the open tasks owing a review; the digest is version 1's.
 
     A review this release records is taken under `digest_version` 4, the body's canonical
-    Markdown and its images' bytes, while `task digest` answers the version-1 digest every release answers, so the
-    two name different bytes for the same task.
+    Markdown and its images' bytes, while `task digest` answers the version-1 digest every
+    release answers, so the two name different bytes for the same task.
     """
     (tmp_path / "notes").mkdir()
     (tmp_path / "onetaskgraph.yaml").write_text(
