@@ -264,7 +264,6 @@ struct Link {
 struct Item {
     /// Where its list opens.
     list: usize,
-    /// Whether it is its list's first.
     first: bool,
 }
 
@@ -594,7 +593,6 @@ fn linked(link: &str, parsed: Option<&Link>) -> String {
     format!("{text}](<{target}>)")
 }
 
-/// `text` with a backslash before each of `marks` in it.
 fn escaped(text: &str, marks: &[char]) -> String {
     let mut escaped = String::with_capacity(text.len());
     for character in text.chars() {
