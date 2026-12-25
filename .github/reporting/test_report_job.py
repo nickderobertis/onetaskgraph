@@ -17,6 +17,8 @@ real Nx, a replayed cache hit included, ci.yml's real upload steps, the action's
 comment and the base push's history. `recorded_figures()` stands in for the workloads alone, replacing
 each command with one that reports a recorded figure.
 """
+import atexit
+import functools
 import hashlib
 import importlib.util
 import io
@@ -455,6 +457,29 @@ def replay(directory, longest_seconds):
     return onevcs
 
 
+@functools.cache
+def committed_tree():
+    """This tree as one commit, which every journey copies: hashing it once is what a journey costs most to start."""
+    repository = harness.Repository()
+    atexit.register(repository.close)
+    # A copy's files keep their size and time under new inodes, which alone would have git hash each again.
+    repository.git('config', 'core.checkStat', 'minimal')
+    repository.git('config', 'core.trustctime', 'false')
+    listed = subprocess.run(['git', 'ls-files', '-z', '-co', '--exclude-standard'], cwd=ROOT,
+                            capture_output=True, check=True).stdout.decode().split('\0')
+    for name in filter(None, listed):
+        source = ROOT / name
+        if source.is_file():
+            target = repository.path / name
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, target)
+    # These journeys record what the job cost; report-job:budgets alone judges it.
+    own = repository.path / '.github/reporting/budgets.yaml'
+    own.write_text(own.read_text().replace('threshold: 120', f'threshold: {UNJUDGED}'))
+    repository.commit('the tree')
+    return repository.path
+
+
 class Journey:
     """A copy of this tree and one host double, driven through ci.yml's job."""
 
@@ -467,14 +492,7 @@ class Journey:
         test.addCleanup(self.host.close)
         self.repository = harness.Repository()
         test.addCleanup(self.repository.close)
-        listed = subprocess.run(['git', 'ls-files', '-z', '-co', '--exclude-standard'], cwd=ROOT,
-                                capture_output=True, check=True).stdout.decode().split('\0')
-        for name in filter(None, listed):
-            source = ROOT / name
-            if source.is_file():
-                target = self.repository.path / name
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
+        shutil.copytree(committed_tree(), self.repository.path, symlinks=True, dirs_exist_ok=True)
         self.cargo_started = self.root / 'cargo-started'
         self.bus_requests = self.root / 'session-bus-requests'
         test.addCleanup(lambda: test.assertFalse(self.bus_requests.exists(), 'a real gh asked for a session bus'))
@@ -484,10 +502,7 @@ class Journey:
         self.release_environment = {}
         self.longest_seconds = LONGEST_JOB_SECONDS
         self.serve_own_run()
-        # This test records what the job cost; report-job:budgets alone judges it.
-        own = self.repository.path / '.github/reporting/budgets.yaml'
-        own.write_text(own.read_text().replace('threshold: 120', f'threshold: {UNJUDGED}'))
-        self.base = self.repository.commit('the tree')
+        self.base = self.repository.git('rev-parse', 'HEAD')
 
     def serve_own_run(self):
         """GitHub's job listing of a run, which the harness the action ships has no need of."""
@@ -773,8 +788,10 @@ class SessionBus(unittest.TestCase):
 class ProductionCatalog(unittest.TestCase):
     def test_every_budget_a_pull_request_can_read_has_one_row_the_job_stays_green_and_nothing_builds(self):
         journey = Journey(self)
+        journey.host.clear_requests()
         job = journey.pull_request()
         self.assertEqual(job.exit_code, 0, job.stdout)
+        self.assertEqual(job.outcomes['saved-results'], 'success', 'finding no saved results fails nothing')
         rows = job.rows()
         self.assertEqual(set(rows), shown())
         self.assertEqual(len(rows) + len(OMITTED), len(catalog()))
@@ -799,31 +816,22 @@ class ProductionCatalog(unittest.TestCase):
         self.assertEqual({places[identifier].section for identifier in verdicts}, {'within'})
         assert_left_out_and_counted(self, job)
 
-    def test_a_pull_request_reports_its_own_runs_jobs_with_one_read_per_figure(self):
-        journey = Journey(self)
-        journey.host.clear_requests()
-        job = journey.pull_request()
-        self.assertEqual(job.exit_code, 0, job.stdout)
-        rows = job.rows()
+        # Its own run's jobs, with one read per figure.
         self.assertEqual(rows[CHECK_TIME]['current'], LONGEST_JOB_SECONDS, 'the job still running has no time yet')
         self.assertEqual(rows[JOB_COUNT]['current'], len(recorded_jobs(LONGEST_JOB_SECONDS)), 'and still counts')
         self.assertEqual(rows[JOB_COUNT]['current'], 5)
         self.assertEqual(journey.host.count(fr'/runs/{job.run_id}/jobs'), 2, 'one read per figure')
         self.assertEqual(journey.host.count(r'/releases/tags|/compare'), 0, 'no release is read')
 
-    def test_a_base_push_with_no_pull_request_says_why_the_ci_time_rows_have_no_figure(self):
-        journey = Journey(self)
-        base = journey.push()
-        self.assertEqual(base.exit_code, 0, base.stdout)
-        reasons = {entry['id']: entry['reason'] for entry in base.saved('budget-run.json')['unavailable']}
-        for identifier in (CHECK_TIME, JOB_COUNT):
-            self.assertIn(FIGURES_NEED_ONEVCS, reasons[identifier])
-        self.assertEqual(journey.host.count(r'/runs/\d+/jobs'), 0)
-
     def test_a_second_head_updates_the_one_comment_and_a_base_push_saves_the_same_results(self):
         journey = Journey(self)
         base = journey.push()
         self.assertEqual(base.exit_code, 0, base.stdout)
+        # No pull request was merged, so the CI-time rows say why they have no figure.
+        reasons = {entry['id']: entry['reason'] for entry in base.saved('budget-run.json')['unavailable']}
+        for identifier in (CHECK_TIME, JOB_COUNT):
+            self.assertIn(FIGURES_NEED_ONEVCS, reasons[identifier])
+        self.assertEqual(journey.host.count(r'/runs/\d+/jobs'), 0)
         self.assertEqual(journey.host.comments, [], 'a base push posts nothing')
         saved = journey.host.artifact_files(base.run_id)
         self.assertIn('budget-run.json', saved)
@@ -906,13 +914,16 @@ class Replayed(unittest.TestCase):
         command = ('bash', '-c', 'echo "{\\"value\\": 5}" > "$ONEBUDGETSPEC_RESULT"')
         journey.add_budgets('demo/budgets.yaml', [FixtureBudget(BudgetId('demo-enforced'), command, threshold=1)])
 
-    def test_check_time_over_its_line_is_report_only_with_its_flag_and_an_enforced_overrun_is_not(self):
+    def test_against_five_pushes_an_improvement_is_not_flagged_and_an_overrun_is_report_only_unless_enforced(self):
         journey = Journey(self)
         for longest in (1000, 1100, 1200, 1300, 1400):
             journey.replaying(longest)
             push = journey.push()
             self.assertEqual(push.exit_code, 0, push.stdout)
         self.assertEqual(len(rolled_runs(push)), 5, 'one rolling entry, read and extended by each base push')
+        journey.replaying(400)
+        row = journey.pull_request().rows()[CHECK_TIME]
+        self.assertEqual((row['verdict'], row['current'], row['flag']), ('within', 400, False), row)
         journey.replaying(2400)
         over = journey.pull_request()
         self.assertEqual(over.exit_code, 0, over.stdout)
@@ -933,15 +944,6 @@ class Replayed(unittest.TestCase):
         self.assertEqual(red.exit_code, 1, red.stdout)
         self.assertEqual(red.rows()['demo-enforced']['verdict'], 'over')
         self.assertEqual(red.rows()[CHECK_TIME]['verdict'], 'over')
-
-    def test_a_within_figure_is_not_flagged_and_an_improvement_keeps_its_number_without_one(self):
-        journey = Journey(self)
-        for longest in (1000, 1100, 1200, 1300, 1400):
-            journey.replaying(longest)
-            journey.push()
-        journey.replaying(400)
-        row = journey.pull_request().rows()[CHECK_TIME]
-        self.assertEqual((row['verdict'], row['current'], row['flag']), ('within', 400, False), row)
 
     def test_removing_the_label_enforces_the_overrun_through_the_generic_input(self):
         journey = Journey(self)
@@ -1338,13 +1340,6 @@ class SavedResults(unittest.TestCase):
         self.assertEqual((row['verdict'], row['current']), ('over', figures[janitor]))
         self.assertIn('saved results file', job.markdown() + job.stdout)
         self.assertIn('broken.json', job.markdown() + job.stdout)
-
-    def test_no_saved_results_artifact_leaves_each_row_saying_so_and_fails_nothing(self):
-        journey = Journey(self)
-        job = journey.pull_request()
-        self.assertEqual(job.exit_code, 0, job.stdout)
-        self.assertEqual(job.outcomes['saved-results'], 'success', job.stdout)
-        self.assertEqual(job.rows()[BudgetId('live-janitor-requests-per-run')]['unavailable'], NO_SAVED_RESULT)
 
 
 class Enforcement(unittest.TestCase):
