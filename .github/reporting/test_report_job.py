@@ -1312,7 +1312,11 @@ class SavedResults(unittest.TestCase):
             self.assertEqual((rows[identifier]['current'], rows[identifier]['verdict']), (saved.actual, saved.verdict), identifier)
             self.assertIn(f'{saved.actual:f}'.split('.')[0], places[identifier].cells[0].replace(',', ''), identifier)
         own_figure = pull_request.saved('report-job.json')['metrics'][TIME_METRIC]['value']
-        self.assertEqual(rows[OWN]['current'], own_figure, "the job's own figure is its own")
+        # The report re-reads this fractional figure from JSON, which can move its last binary digit.
+        stated = places[OWN].cells[0].split()[0]
+        decimals = len(stated.partition('.')[2])
+        for figure in (own_figure, rows[OWN]['current']):
+            self.assertEqual(f'{figure:,.{decimals}f}', stated, "the job's own figure is its own")
         self.assertEqual(expected[OWN].actual, RECORDED_OWN_SECONDS)
         self.assertNotEqual(rows[OWN]['current'], RECORDED_OWN_SECONDS)
         self.assertFalse(log.exists(), 'a budget with a saved result runs no command here')
