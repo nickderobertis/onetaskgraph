@@ -1963,8 +1963,8 @@ of up to 200. A group by branch would let a waiting push be replaced and lose it
 groups by pull request number or commit, and `ci.yml` has no workflow-level group, which would also
 serialise the live suites. `.github/tests/ci-events.test.mjs` holds both. `.github/reporting/action-v1.yml`
 is the copy of the action's definition the tests read; when `v1` moves to a release that changes it,
-`report-job:test` fails and prints the command that refreshes it. A cached pass is not re-run when the
-tag moves.
+`report-job:release-copy` fails and prints the command that refreshes it. That target is uncached and
+`report-job:test` depends on it, so a cached pass of the journeys never hides a moved tag.
 
 **A budget labelled `not-measured-on-pr` has no row and runs no command here, and one line counts
 them.** A pull request can neither measure nor move it, and its check elsewhere is unchanged: the
