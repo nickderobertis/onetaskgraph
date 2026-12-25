@@ -47,6 +47,7 @@ STATE = ROOT / 'target' / 'report-job'
 ACTION = 'nickderobertis/onebudgetspec-github-action'
 RECORDINGS = ROOT / '.github/policy/tests/fixtures/release-tail/recordings-v0.13.0'
 BudgetId = NewType('BudgetId', str)
+CommitSha = NewType('CommitSha', str)
 MetricName = NewType('MetricName', str)
 Unit = Literal['count', 'seconds', 'percent', 'requests', 'bytes', 'jobs']
 Direction = Literal['max', 'min']
@@ -198,7 +199,7 @@ class SavingTree(NamedTuple):
 class RolledRun(NamedTuple):
     """One base push's run in a saved rolling entry, with each budget's figure."""
 
-    head_sha: str
+    head_sha: CommitSha
     figures: dict[BudgetId, float]
 
 
@@ -714,7 +715,7 @@ def rolled_runs(job):
     """The base runs in the rolling entry `job` saved, oldest first."""
     rolled = json.loads(saved_history(job)['history-update.json'])['rolled']
     runs = [commit['push']['run'] for commit in rolled['commits'] if (commit['push'] or {}).get('saved') == 'run']
-    return [RolledRun(run['head_sha'], {BudgetId(result['id']): result['actual'] for result in run['results']['results']})
+    return [RolledRun(CommitSha(run['head_sha']), {BudgetId(result['id']): result['actual'] for result in run['results']['results']})
             for run in runs]
 
 
@@ -816,7 +817,6 @@ class ProductionCatalog(unittest.TestCase):
         self.assertEqual({places[identifier].section for identifier in verdicts}, {'within'})
         assert_left_out_and_counted(self, job)
 
-        # Its own run's jobs, with one read per figure.
         self.assertEqual(rows[CHECK_TIME]['current'], LONGEST_JOB_SECONDS, 'the job still running has no time yet')
         self.assertEqual(rows[JOB_COUNT]['current'], len(recorded_jobs(LONGEST_JOB_SECONDS)), 'and still counts')
         self.assertEqual(rows[JOB_COUNT]['current'], 5)
