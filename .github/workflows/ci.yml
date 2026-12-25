@@ -853,8 +853,10 @@ jobs:
   # and reports, or says none was found; on a push to main each takes the merged pull request's
   # figure, so no test job runs there. Budgets labelled not-measured-on-pr have no row, one line
   # counts them, and their checks elsewhere are unchanged. The full history lets local git prove
-  # each saved base commit's ancestry, and the group serializes comment writers. .github/reporting
-  # holds its budget and the journeys that drive it.
+  # each saved base commit's ancestry. The group serializes one pull request's comment writers and
+  # gives each push to main its own, because a push waiting in a shared group is replaced by the
+  # next one and its result is lost from the history. .github/reporting holds its budget and the
+  # journeys that drive it.
   budgets:
     needs: [lint, test-linux, test-windows, test-macos]
     if: always()
@@ -865,14 +867,14 @@ jobs:
       actions: read
       pull-requests: write
     concurrency:
-      group: budget-report-${{ github.event.pull_request.number || github.ref }}
+      group: budget-report-${{ github.event.pull_request.number || github.sha }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: nickderobertis/onebudgetspec-github-action@v0.3.0
+      - uses: nickderobertis/onebudgetspec-github-action@v1
         with:
           token: ${{ github.token }}
           enforcement-exclude-labels: release-tail,report-only

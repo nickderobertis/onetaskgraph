@@ -14,6 +14,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 import { parse } from "yaml";
 import { fixtureEnvironment } from "../../fixture-environment.mjs";
@@ -105,6 +106,45 @@ function actionManifest(text) {
   return manifest;
 }
 
+/** A read of GitHub's public files, asked again after each pause: one 503 there is no defect here. */
+async function retried(read, pauses = [2_000, 8_000, 20_000]) {
+  for (const pause of pauses) {
+    try {
+      return await read();
+    } catch (error) {
+      console.error(`${error.message}; asking again in ${pause / 1000} s`);
+      await sleep(pause);
+    }
+  }
+  return read();
+}
+
+const curl = async (url) =>
+  (
+    await promisify(execFile)("curl", ["--fail", "--silent", "--show-error", "--location", url], {
+      encoding: "utf8",
+    })
+  ).stdout;
+
+test("a public read refused for a moment is asked again, and one refused throughout fails", async () => {
+  const refusals = { "/moment": 2, "/throughout": Number.POSITIVE_INFINITY };
+  const asked = { "/moment": 0, "/throughout": 0 };
+  const server = createServer(({ url }, response) => {
+    asked[url]++;
+    response.writeHead(asked[url] > refusals[url] ? 200 : 503);
+    response.end("the file");
+  });
+  try {
+    await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const from = (path) => () => curl(`http://127.0.0.1:${server.address().port}${path}`);
+    assert.equal(await retried(from("/moment"), [1, 1, 1]), "the file");
+    await assert.rejects(retried(from("/throughout"), [1, 1, 1]), /503/);
+    assert.deepEqual(asked, { "/moment": 3, "/throughout": 4 });
+  } finally {
+    server.close();
+  }
+});
+
 // Run the distributed action unchanged against a loopback cache miss. Rustup and
 // both compilers are real; the remote cache service alone is replaced by a loopback peer.
 test("the real cache action ignores floating stable but tracks the pin and lockfile", async () => {
@@ -119,13 +159,11 @@ test("the real cache action ignores floating stable but tracks the pin and lockf
   try {
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     const setup = actionManifest(
-      command("curl", [
-        "--fail",
-        "--silent",
-        "--show-error",
-        "--location",
-        "https://raw.githubusercontent.com/actions-rust-lang/setup-rust-toolchain/v1/action.yml",
-      ]),
+      await retried(() =>
+        curl(
+          "https://raw.githubusercontent.com/actions-rust-lang/setup-rust-toolchain/v1/action.yml",
+        ),
+      ),
     );
     assert.ok(Array.isArray(setup.runs.steps), "setup action must declare steps");
     for (const step of setup.runs.steps) {
@@ -153,14 +191,16 @@ test("the real cache action ignores floating stable but tracks the pin and lockf
     const revision = cacheStep.uses.split("@")[1];
     const action = join(scratch, "action");
     command("git", ["init", "-q", action]);
-    command("git", [
-      "-C",
-      action,
-      "fetch",
-      "--depth=1",
-      "https://github.com/Swatinem/rust-cache",
-      revision,
-    ]);
+    await retried(() =>
+      command("git", [
+        "-C",
+        action,
+        "fetch",
+        "--depth=1",
+        "https://github.com/Swatinem/rust-cache",
+        revision,
+      ]),
+    );
     command("git", ["-C", action, "checkout", "-q", "FETCH_HEAD"]);
     const manifest = actionManifest(readFileSync(join(action, "action.yml"), "utf8"));
     // The env-var prefixes rust-cache-warm.test.mjs compares a warmer leg and its job on.

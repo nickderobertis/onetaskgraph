@@ -1956,6 +1956,16 @@ platforms run the same targets and upload nothing, so each figure stays a Linux 
 the figures script. **A push to main runs no test job:** each row takes the merged pull request's
 figure, so a pull request's value and its baseline are one measurement.
 
+**The job names the action by its moving `v1` tag, and each push to main has a concurrency group of
+its own.** Each push saves the base history in the artifact `budget-history-rolling`: an entry of
+every commit since the newest checkpoint, and, every 20 commits, a checkpoint `budget-history.json`
+of up to 200. A group by branch would let a waiting push be replaced and lose its result, so the job
+groups by pull request number or commit, and `ci.yml` has no workflow-level group, which would also
+serialise the live suites. `.github/tests/ci-events.test.mjs` holds both. `.github/reporting/action-v1.yml`
+is the copy of the action's definition the tests read; when `v1` moves to a release that changes it,
+`report-job:release-copy` fails and prints the command that refreshes it. That target is uncached and
+`report-job:test` depends on it, so a cached pass of the journeys never hides a moved tag.
+
 **A budget labelled `not-measured-on-pr` has no row and runs no command here, and one line counts
 them.** A pull request can neither measure nor move it, and its check elsewhere is unchanged: the
 release tail, `just gate`, `budgets-host`. Put the label on a budget only once no CI job runs it. A

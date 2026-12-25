@@ -32,8 +32,23 @@
   },
   "// ignored": "llmlint: ignore-block[external_service_suite_stays_out_of_the_affected_tier,projects_stay_in_one_uv_workspace] The task places these journeys in report-job:test. They fetch one pinned action release, its wheel and one npm package once as test inputs, hold no credential and reach no live service, since GitHub's API is doubled. pyyaml is a test tool beside no distribution of this repository, and the shared uv.lock is an input of every project, so adding it there would select every project for one test tool.",
   "targets": {
+    "release-copy": {
+      "//": "Uncached, because what it compares the vendored action definition with is where the moving tag points now, which no input here names: a cached pass of `test` would outlive the tag moving.",
+      "executor": "nx:run-commands",
+      "options": {
+        "command": "uv run --no-project --quiet --with pyyaml python .github/reporting/test_report_job.py Contract.test_the_vendored_definition_is_the_release_itself"
+      },
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
+      "cache": false
+    },
     "test": {
       "executor": "nx:run-commands",
+      "dependsOn": ["release-copy"],
       "options": {
         "command": "uv run --no-project --quiet --with pyyaml python .github/reporting/test_report_job.py"
       },
