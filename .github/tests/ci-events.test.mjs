@@ -6,7 +6,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { parse } from "yaml";
-import { graph } from "../workflow-graph.mjs";
+import { evaluate, graph, resolve } from "../workflow-graph.mjs";
 import { definitions } from "./workflow-definitions.mjs";
 
 // Which jobs run where, as the run graph resolves the workflow files (workflow-graph.mjs). A
@@ -141,11 +141,11 @@ test("the budgets job follows every other job however it ended, unfiltered, unde
     actions: "read",
     "pull-requests": "write",
   });
-  assert.equal(budgets.concurrency["cancel-in-progress"], false);
   assert.equal(budgets.steps[0].with["fetch-depth"], 0);
   const uses = budgets.steps[1].uses;
   const [action, tag] = uses.split("@");
   assert.equal(action, "nickderobertis/onebudgetspec-github-action");
+  assert.equal(tag, "v1", "the moving tag, never one release");
   const declared = parse(
     readFileSync(new URL(`../reporting/action-${tag}.yml`, import.meta.url), "utf8"),
   ).inputs;
@@ -158,6 +158,88 @@ test("the budgets job follows every other job however it ended, unfiltered, unde
     readFileSync(new URL("../governance.json", import.meta.url), "utf8"),
   );
   assert.deepEqual(governance, { required_checks: REQUIRED, strict: false });
+});
+
+const runAt = (event, ref, sha, number) => ({
+  github: {
+    event_name: event,
+    workflow: "ci",
+    ref,
+    ref_name: ref.split("/").slice(2).join("/"),
+    head_ref: number ? "feature" : "",
+    sha,
+    run_id: sha,
+    event: number ? { pull_request: { number, head: { sha } } } : {},
+  },
+});
+
+/** What `ci` would lose of a push's budget results, or of a pull request's one comment. */
+function historyProblems(ci) {
+  const found = [];
+  const { budgets } = ci.jobs;
+  const [first, second] = ["a", "b"].map((sha) => runAt("push", "refs/heads/main", sha));
+  const [early, late] = ["c", "d"].map((sha) => runAt("pull_request", "refs/pull/7/merge", sha, 7));
+  const other = runAt("pull_request", "refs/pull/8/merge", "e", 8);
+  // No workflow-level group: every run is then on its own, so no push to main waits on or replaces
+  // another, and no pull request queues behind a live suite (linear-documents-policy).
+  if (ci.concurrency !== undefined) found.push("ci.yml has a workflow-level concurrency group");
+  const group = (context) => resolve(budgets.concurrency?.group, context);
+  if (group(first) === undefined) found.push("the budgets job has no concurrency group");
+  else if (group(first) === group(second)) found.push("two pushes to main share the budgets group");
+  if (group(early) !== group(late))
+    found.push("two pushes to one pull request do not share a group");
+  if (group(early) === group(other)) found.push("two pull requests share the budgets group");
+  if (budgets.concurrency?.["cancel-in-progress"] !== false)
+    found.push("a budgets job in progress can be cancelled");
+  if (evaluate(budgets.if, first) !== true) found.push("budgets does not run on a push to main");
+  const given = budgets.steps.find((step) =>
+    step.uses?.includes("onebudgetspec-github-action"),
+  ).with;
+  if ("collect-only" in given) found.push("the job collects only");
+  if (given["history-artifact-name"] === "") found.push("the job turns history saving off");
+  return found;
+}
+
+test("each push to main keeps its own budgets run, and a pull request's pushes take turns", () => {
+  assert.deepEqual(historyProblems(definitions()["ci.yml"]), []);
+});
+
+test("a group by branch at either level, or history saving turned off, is refused", () => {
+  const cases = {
+    "ci.yml has a workflow-level concurrency group": (ci) => {
+      ci.concurrency = { group: `ci-\${{ github.ref }}`, "cancel-in-progress": false };
+    },
+    "two pushes to main share the budgets group": (ci) => {
+      ci.jobs.budgets.concurrency.group = `budget-report-\${{ github.event.pull_request.number || github.ref }}`;
+    },
+    "two pushes to one pull request do not share a group": (ci) => {
+      ci.jobs.budgets.concurrency.group = `budget-report-\${{ github.sha }}`;
+    },
+    "two pull requests share the budgets group": (ci) => {
+      ci.jobs.budgets.concurrency.group = "budget-report";
+    },
+    "the budgets job has no concurrency group": (ci) => {
+      delete ci.jobs.budgets.concurrency;
+    },
+    "a budgets job in progress can be cancelled": (ci) => {
+      ci.jobs.budgets.concurrency["cancel-in-progress"] = true;
+    },
+    "budgets does not run on a push to main": (ci) => {
+      ci.jobs.budgets.if = "github.event_name == 'pull_request'";
+    },
+    "the job collects only": (ci) => {
+      ci.jobs.budgets.steps[1].with["collect-only"] = "true";
+    },
+    "the job turns history saving off": (ci) => {
+      ci.jobs.budgets.steps[1].with["history-artifact-name"] = "";
+    },
+  };
+  for (const [expected, change] of Object.entries(cases)) {
+    const ci = definitions()["ci.yml"];
+    change(ci);
+    const found = historyProblems(ci);
+    assert.ok(found.includes(expected), `${expected}: ${JSON.stringify(found)}`);
+  }
 });
 
 test("the release commit runs release-plz and the warmer, and visual-docs skips it", () => {

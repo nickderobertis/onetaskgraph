@@ -51,6 +51,8 @@ Direction = Literal['max', 'min']
 Measure = Literal['reported', 'elapsed']
 Verdict = Literal['within', 'over', 'error']
 RELEASE_TAG = re.compile(r'v\d+\.\d+\.\d+')
+# What ci.yml names: the tag the action moves to each release of one major.
+MAJOR_TAG = re.compile(r'v\d+')
 CHECK_TIME = BudgetId('onetaskgraph-ci-check-time')
 JOB_COUNT = BudgetId('onetaskgraph-ci-job-count')
 CD_JOB_COUNT = BudgetId('onetaskgraph-cd-job-count')
@@ -63,6 +65,9 @@ RUNNER_TARGETS = {'x86_64': 'x86_64-unknown-linux-gnu', 'aarch64': 'aarch64-unkn
 ROWS = 60
 COMMITS = 20
 SAVED_ARTIFACT_BYTES = 50_000
+# Where the released action saves a base push's history: its rolling entry and any checkpoint.
+HISTORY_ARTIFACT = 'budget-history-rolling'
+CHECKPOINT = 'budget-history.json'
 UNJUDGED = 1_000_000
 # Below this many samples the action's report shows a row as having no baseline yet.
 MINIMUM_SAMPLES = 5
@@ -214,7 +219,7 @@ class EnforcingCheck(NamedTuple):
 
 
 class Released(NamedTuple):
-    """The action at ci.yml's pin."""
+    """The action at ci.yml's pin: the moving tag, and the tree of the release it names now."""
 
     tag: str
     tree: Path
@@ -248,29 +253,42 @@ def fetch(url):
         return answer.read()
 
 
+def tagged_commit(tag):
+    """The commit the action's tag names now, as a runner resolves `uses:`."""
+    listed = subprocess.run(['git', 'ls-remote', '--exit-code', f'https://github.com/{ACTION}', f'refs/tags/{tag}'],
+                            capture_output=True, text=True, check=False, timeout=120)
+    if listed.returncode:
+        raise RuntimeError(f'cannot resolve {ACTION}@{tag}, which ci.yml pins: {listed.stderr or "no such tag"}; '
+                           'check the network and the tag, then run this again')
+    return listed.stdout.split()[0]
+
+
 def released_action():
-    """The action at ci.yml's pin: its tree, its harness and its archive, fetched once."""
+    """The action at ci.yml's pin: its tree, its harness and its archive, fetched once per release."""
     tag = action_step()['uses'].split('@', 1)[1]
-    assert RELEASE_TAG.fullmatch(tag), f'ci.yml pins the action at {tag}, which is no release tag'
-    tree = STATE / tag
-    version = tag.removeprefix('v')
-    name = f'onebudgetspec-github-action-{version}-{RUNNER_TARGETS[platform.machine()]}.tar.gz'
-    archive = tree / 'dist' / name
-    if not archive.is_file():
+    assert MAJOR_TAG.fullmatch(tag), f'ci.yml pins the action at {tag}, which is no moving major tag'
+    commit = tagged_commit(tag)
+    tree = STATE / commit
+    # What installs in a job is the release the tree at the tag names, so the archive is that one's.
+    if not (tree / 'release-action.yml').is_file():
         shutil.rmtree(tree, ignore_errors=True)
         tree.mkdir(parents=True)
-        source = fetch(f'https://codeload.github.com/{ACTION}/tar.gz/refs/tags/{tag}')
+        source = fetch(f'https://codeload.github.com/{ACTION}/tar.gz/{commit}')
         with tarfile.open(fileobj=io.BytesIO(source)) as bundle:
             for member in bundle.getmembers():
                 member.name = member.name.split('/', 1)[-1]
                 bundle.extract(member, tree, filter='data')
-        releases = f'https://github.com/{ACTION}/releases/download/{tag}'
-        (tree / 'release-action.yml').write_bytes(fetch(f'{releases}/action.yml'))
+        version = re.search(r'^version = "(.+)"$', (tree / 'Cargo.toml').read_text(), re.MULTILINE)[1]
+        name = f'onebudgetspec-github-action-{version}-{RUNNER_TARGETS[platform.machine()]}.tar.gz'
+        releases = f'https://github.com/{ACTION}/releases/download/v{version}'
         payload = fetch(f'{releases}/{name}')
         listed = f'{hashlib.sha256(payload).hexdigest()}  {name}'
         assert listed in fetch(f'{releases}/SHA256SUMS').decode().splitlines(), name
-        archive.parent.mkdir()
-        archive.write_bytes(payload)
+        (tree / 'dist').mkdir()
+        (tree / 'dist' / name).write_bytes(payload)
+        # Last, so a fetch cut short is never read as a whole release.
+        (tree / 'release-action.yml').write_bytes(fetch(f'{releases}/action.yml'))
+    archive = next((tree / 'dist').glob('*.tar.gz'))
     spec = importlib.util.spec_from_file_location('released_action_harness', tree / 'tests/action-harness/harness.py')
     harness = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(harness)
@@ -500,7 +518,7 @@ class Journey:
         self.repository.git('checkout', '--quiet', '-B', branch, self.base)
         head = self.repository.commit('change')
         self.host.head = head
-        job = self.run('pull_request', head, inputs=inputs, base_ref='main', register=False,
+        job = self.run('pull_request', head, inputs=inputs, base_ref='main',
                        event=harness.event_pull_request(1, head, self.base, **event))
         # Every comment a journey posts is held to the core's layout over its own run's saved rows.
         if any(f'head: {head} ' in comment['body'] for comment in self.host.comments):
@@ -592,12 +610,6 @@ def missing_reasons(job):
     return {names[name]: said for name, said in listed(section(comment_body(job), 'details'), MISSING_FIGURES)}
 
 
-def signed(value):
-    """A change as the core's layout writes it: signed, to one decimal, with no negative zero."""
-    rounded = f'{value:+.1f}'
-    return '+0.0' if rounded == '-0.0' else rounded
-
-
 def report_only_ids(report):
     excluded = set(report['current']['enforcement_exclude_labels'])
     return {(budget['file'], budget['id']) for budget in report['current']['catalog'] if excluded & set(budget['labels'])}
@@ -608,13 +620,11 @@ def expected_placement(row, report_only):
     verdict = row.get('verdict')
     if verdict == 'over' or (verdict == 'error' and not report_only) or row['flag']:
         if verdict == 'over':
-            phrase = 'Over limit · flagged' if row['flag'] else 'Over limit'
+            phrase = 'Over limit · outside expected range' if row['flag'] else 'Over limit'
         elif verdict == 'error':
             phrase = 'Error'
-        elif row.get('sd') == 0:
-            phrase = 'Flagged (was constant)'
         else:
-            phrase = f'Flagged {signed(row.get("sigma_change") or 0)} SD'
+            phrase = 'Outside expected range'
         return 'attention', phrase + (' (report-only)' if report_only else '')
     return ('within', None) if verdict == 'within' else ('not-measured', None)
 
@@ -665,10 +675,22 @@ def assert_layout(test, job):
         test.assertEqual(section(markdown, 'details').count(OMITTED_LINE), 1, 'the left-out line is inside Details')
 
 
+def saved_history(job):
+    """The files of the history artifact a base push's job left: its rolling entry, and a checkpoint when one was due."""
+    files = job.host.artifact_files(job.run_id, HISTORY_ARTIFACT)
+    assert files is not None, f'run {job.run_id} saved no {HISTORY_ARTIFACT}'
+    return files
+
+
+def rolled_runs(job):
+    """The base runs in the rolling entry `job` saved, oldest first."""
+    rolled = json.loads(saved_history(job)['history-update.json'])['rolled']
+    return [commit['push']['run'] for commit in rolled['commits'] if (commit['push'] or {}).get('saved') == 'run']
+
+
 def history_figures(job, sha):
     """Each budget's figure in the rolling history entry of `sha`, which `job` saved."""
-    history = json.loads(job.host.artifact_files(job.run_id)['rolling-history.json'])
-    [entry] = [saved_run for saved_run in history['runs'] if saved_run['head_sha'] == sha]
+    [entry] = [saved_run for saved_run in rolled_runs(job) if saved_run['head_sha'] == sha]
     return {result['id']: result['actual'] for result in entry['results']['results']}
 
 
@@ -812,9 +834,9 @@ class ProductionCatalog(unittest.TestCase):
         journey = Journey(self)
         first = journey.push()
         self.assertEqual(first.exit_code, 0, first.stdout)
-        history = json.loads(journey.host.artifact_files(first.run_id)['rolling-history.json'])
-        self.assertEqual([saved_run['head_sha'] for saved_run in history['runs']], [first.sha])
-        self.assertEqual(measured(history['runs'][0]), {OWN}, 'the only measurement on this catalog')
+        history = rolled_runs(first)
+        self.assertEqual([saved_run['head_sha'] for saved_run in history], [first.sha])
+        self.assertEqual(measured(history[0]), {OWN}, 'the only measurement on this catalog')
 
         few = journey.pull_request()
         self.assertEqual(few.exit_code, 0, few.stdout)
@@ -822,19 +844,20 @@ class ProductionCatalog(unittest.TestCase):
         self.assertEqual([sample['head_sha'] for sample in baseline], [first.sha], 'base runs alone')
         self.assertEqual(measured(baseline[0]), {OWN})
         self.assertEqual(few.rows()[OWN]['baseline_n'], 1)
-        self.assertTrue(placements(few)[OWN].cells[0].endswith(f'<br>baseline 1/{MINIMUM_SAMPLES}'),
-                        'a sample below the minimum is shown as one')
+        self.assertIn(f'<br>baseline 1/{MINIMUM_SAMPLES}<br>', placements(few)[OWN].cells[0],
+                      'a sample below the minimum is shown as one')
 
         journey.repository.git('checkout', '--quiet', 'main')
         pushes = [first, *(journey.push() for _ in range(MINIMUM_SAMPLES - 1))]
-        history = json.loads(journey.host.artifact_files(pushes[-1].run_id)['rolling-history.json'])
         heads = [push.sha for push in pushes]
-        self.assertEqual([saved_run['head_sha'] for saved_run in history['runs']], heads)
+        self.assertEqual([saved_run['head_sha'] for saved_run in rolled_runs(pushes[-1])], heads,
+                         'one entry holds every push, so none is lost to the next')
 
         enough = journey.pull_request()
         self.assertEqual(enough.exit_code, 0, enough.stdout)
         baseline = enough.saved('comparison-input.json')['baseline']
-        self.assertEqual([sample['head_sha'] for sample in baseline], heads, 'no pull request run enters')
+        self.assertEqual([sample['head_sha'] for sample in baseline], heads[::-1],
+                         'every push newest first, and no pull request run')
         rows = enough.rows()
         self.assertEqual(rows[OWN]['baseline_n'], MINIMUM_SAMPLES)
         self.assertNotIn('baseline unavailable', rows[OWN].get('unavailable', ''), rows[OWN])
@@ -872,9 +895,9 @@ class Replayed(unittest.TestCase):
         journey = Journey(self)
         for longest in (1000, 1100, 1200, 1300, 1400):
             journey.replaying(longest)
-            self.assertEqual(journey.push().exit_code, 0)
-        saved = json.loads(journey.host.artifact_files(journey.next_run)['rolling-history.json'])
-        self.assertEqual(len(saved['runs']), 5, 'one rolling file, read and extended by each base push')
+            push = journey.push()
+            self.assertEqual(push.exit_code, 0, push.stdout)
+        self.assertEqual(len(rolled_runs(push)), 5, 'one rolling entry, read and extended by each base push')
         journey.replaying(2400)
         over = journey.pull_request()
         self.assertEqual(over.exit_code, 0, over.stdout)
@@ -882,7 +905,9 @@ class Replayed(unittest.TestCase):
         self.assertEqual((row['verdict'], row['current'], row['flag']), ('over', 2400, True), row)
         shown = placements(over)[CHECK_TIME]
         self.assertEqual(shown.section, 'attention')
-        self.assertEqual(shown.cells[1], 'Over limit · flagged (report-only)')
+        self.assertEqual(shown.cells[1], 'Over limit · outside expected range (report-only)')
+        self.assertRegex(shown.cells[0], r'expected [\d,.]+ to [\d,.]+ seconds, from 5 commits',
+                         'the flag states the range it was judged against')
         self.assertIn('2400', shown.cells[0].replace(',', ''))
         self.assertEqual(len(over.saved('comparison-input.json')['baseline']), 5)
 
@@ -1012,7 +1037,8 @@ class WholeJob(unittest.TestCase):
         journey.host.runs.clear()
         # llmlint: ignore-block[modern_domain_modeling] The rolling file is the action's own format, seeded from a run it saved, so its next run reads what the action wrote.
         history = {'schema_version': 1, 'repository': harness.REPOSITORY, 'base_ref': 'main', 'runs': [
-            {**first.saved('budget-run.json'), 'head_sha': head, 'run_id': str(500 + index), 'attempt': 1}
+            {**first.saved('budget-run.json'), 'head_sha': head, 'run_id': str(500 + index), 'attempt': 1,
+             'completed_at': f'2026-11-01T00:{index:02}:00Z'}
             for index, head in enumerate(heads)]}
         # llmlint: ignore-end[modern_domain_modeling]
         journey.host.add_run(519, heads[-1], minute=519)
@@ -1036,8 +1062,16 @@ class WholeJob(unittest.TestCase):
         journey.refuse(Refusal(r'artifacts\?', 429, 1, retry_after=1))
         push = journey.run('push', merge)
         figures.append(self.assert_whole(journey, push, identifiers, saved, COMMITS))
-        self.assertGreater(journey.host.count(fr'/runs/{pull_request.run_id}/artifacts'), 0, 'the merged run is read')
+        [results] = [artifact for artifact in journey.host.artifacts[str(pull_request.run_id)] if artifact['name'] == 'budget-results']
+        self.assertEqual(journey.host.count(fr'/artifacts/{results["id"]}/zip'), 1, 'the merged run is read')
         self.assertFalse(counts.exists(), 'a figure the merged run holds runs no command')
+        # The history an earlier release saved, 20 commits in a rolling file, becomes the first checkpoint,
+        # and a later pull request takes its last 20 commits, the push among them, as its baseline.
+        self.assertIn(CHECKPOINT, saved_history(push))
+        journey.base = merge
+        later = journey.pull_request()
+        baseline = later.saved('comparison-input.json')['baseline']
+        self.assertEqual([sample['head_sha'] for sample in baseline], [merge, *reversed(heads)][:COMMITS])
         TELEMETRY.mkdir(exist_ok=True)
         # llmlint: ignore-block[modern_domain_modeling] This is the telemetry file the released reader reads, restated field by field in the action's own shape.
         worst = max(figures, key=lambda record: record['metrics'][TIME_METRIC]['value'])
@@ -1152,7 +1186,7 @@ class SavedResults(unittest.TestCase):
         journey.base = journey.repository.commit('recorded figures')
         # report-job:budgets reads with the release's own reader, already fetched for this run, over
         # the recording report-job:test made.
-        shutil.copytree(TREE, tree / 'target/report-job' / TAG)
+        shutil.copytree(TREE, tree / 'target/report-job' / TREE.name)
         recording = tree / '.github/reporting/.telemetry/report-job.json'
         recording.parent.mkdir()
         # llmlint: ignore[modern_domain_modeling] The telemetry file the released reader reads, in the action's own shape.
@@ -1169,7 +1203,7 @@ class SavedResults(unittest.TestCase):
         # llmlint: ignore[modern_domain_modeling] This is the expression context the released harness's Expression reads, in its own shape.
         context = {'inputs': {}, 'github': uploader.github, 'steps': {}, 'runner': {'temp': str(uploader.temp)}}
         output = uploader.temp / 'upload-output'
-        outcome, _ = uploader._artifact_action(step, harness.Expression(context), output)
+        outcome, _ = uploader._artifact_action({'id': 'saved-results-upload', 'name': 'Upload the saved results', **step}, harness.Expression(context), output)
         self.assertEqual(outcome, 'success', uploader.stdout)
         return journey.host.artifact_files(run_id, step['with']['name'])
 
@@ -1368,8 +1402,11 @@ class Enforcement(unittest.TestCase):
 
 class Contract(unittest.TestCase):
     def test_the_vendored_definition_is_the_release_itself(self):
-        self.assertEqual((TREE / 'release-action.yml').read_bytes(), (HERE / f'action-{TAG}.yml').read_bytes())
-        self.assertEqual((TREE / 'action.yml').read_bytes(), (HERE / f'action-{TAG}.yml').read_bytes())
+        copy = HERE / f'action-{TAG}.yml'
+        refresh = (f'{ACTION}@{TAG} moved to a release with another definition; run '
+                   f'`cp {(TREE / "action.yml").relative_to(ROOT)} {copy.relative_to(ROOT)}` and review the change')
+        self.assertEqual((TREE / 'release-action.yml').read_bytes(), copy.read_bytes(), refresh)
+        self.assertEqual((TREE / 'action.yml').read_bytes(), copy.read_bytes(), refresh)
 
     def test_the_real_host_comparison_reproduces_from_its_saved_input(self):
         saved = HERE / 'fixtures/demo-comparison-input.json'
