@@ -20,6 +20,8 @@ each command with one that reports a recorded figure.
 import atexit
 import functools
 import hashlib
+import http.client
+import http.server
 import importlib.util
 import io
 import json
@@ -32,10 +34,13 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
+import time
 from dataclasses import asdict, dataclass
 from typing import Literal, NamedTuple, NewType
 from types import ModuleType
 import unittest
+import urllib.error
 import urllib.request
 
 import yaml
@@ -72,6 +77,8 @@ SAVED_ARTIFACT_BYTES = 50_000
 HISTORY_ARTIFACT = 'budget-history-rolling'
 CHECKPOINT = 'budget-history.json'
 UNJUDGED = 1_000_000
+# Seconds between one refused read of GitHub's public files and the next.
+PAUSES = (2, 8, 20)
 # Below this many samples the action's report shows a row as having no baseline yet.
 MINIMUM_SAMPLES = 5
 # Exactly the budgets a pull request cannot measure or move, which the job leaves out.
@@ -257,20 +264,38 @@ def workflow_name():
     return yaml.safe_load((ROOT / '.github/workflows/ci.yml').read_text())['name']
 
 
-def fetch(url):
-    # llmlint: ignore[async_typed_clients_at_boundaries] A test's one-shot download of a pinned release asset, the way the released harness fetches its own; nothing here is concurrent or a service client.
-    with urllib.request.urlopen(url, timeout=120) as answer:
-        return answer.read()
+def retried(read, pauses):
+    """A read of GitHub's public files, asked again after each pause: one 503 there is no defect here."""
+    for pause in pauses:
+        try:
+            return read()
+        except (OSError, http.client.HTTPException, subprocess.CalledProcessError) as error:
+            print(f'{error}; asking again in {pause} s', file=sys.stderr)
+            time.sleep(pause)
+    return read()
 
 
-def tagged_commit(tag):
+def fetch(url, pauses=PAUSES):
+    def download():
+        # llmlint: ignore[async_typed_clients_at_boundaries] A test's one-shot download of a pinned release asset, the way the released harness fetches its own; nothing here is concurrent or a service client.
+        with urllib.request.urlopen(url, timeout=120) as answer:
+            return answer.read()
+
+    return retried(download, pauses)
+
+
+def tagged_commit(tag, host='https://github.com', pauses=PAUSES):
     """The commit the action's tag names now, as a runner resolves `uses:`."""
-    # llmlint: ignore[async_typed_clients_at_boundaries] A test's one-shot read of a public tag through git, before any journey starts; nothing here is concurrent or a service client.
-    listed = subprocess.run(['git', 'ls-remote', '--exit-code', f'https://github.com/{ACTION}', f'refs/tags/{tag}'],
-                            capture_output=True, text=True, check=False, timeout=120)
-    if listed.returncode:
-        raise RuntimeError(f'cannot resolve {ACTION}@{tag}, which ci.yml pins: {listed.stderr or "no such tag"}; '
-                           'check the network and the tag, then run this again')
+    def ask():
+        # llmlint: ignore[async_typed_clients_at_boundaries] A test's one-shot read of a public tag through git, before any journey starts; nothing here is concurrent or a service client.
+        return subprocess.run(['git', 'ls-remote', f'{host}/{ACTION}', f'refs/tags/{tag}'],
+                              capture_output=True, text=True, check=True, timeout=120)
+
+    try:
+        listed = retried(ask, pauses)
+    except subprocess.CalledProcessError as error:
+        raise RuntimeError(f'cannot resolve {ACTION}@{tag}, which ci.yml pins: {error.stderr}; '
+                           'check the network, then run this again') from error
     named = re.fullmatch(rf'([0-9a-f]{{40}})\trefs/tags/{tag}', listed.stdout.strip())
     assert named, f'git ls-remote answered no commit for refs/tags/{tag}: {listed.stdout!r}'
     return named[1]
@@ -1409,6 +1434,45 @@ class Enforcement(unittest.TestCase):
                 self.assertIn('warning', after.output, check.name)
                 self.assertIn('warning', before.output, check.name)
         self.assertEqual(covered, OMITTED)
+
+
+class PublicReads(unittest.TestCase):
+    """The reads of the release itself, over a host that refuses for a moment or throughout."""
+
+    def setUp(self):
+        self.asked = []
+        self.refusals = 0
+        case = self
+
+        class Host(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                case.asked.append(self.path)
+                self.send_response(503 if len(case.asked) <= case.refusals else 200)
+                self.end_headers()
+                self.wfile.write(b'the file')
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Host)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.host = f'http://127.0.0.1:{server.server_port}'
+
+    def test_a_download_refused_for_a_moment_is_asked_again(self):
+        self.refusals = 2
+        self.assertEqual(fetch(f'{self.host}/asset', (0, 0, 0)), b'the file')
+        self.assertEqual(len(self.asked), 3)
+
+    def test_a_host_refusing_throughout_fails_naming_what_could_not_be_read(self):
+        self.refusals = UNJUDGED
+        with self.assertRaisesRegex(urllib.error.HTTPError, '503'):
+            fetch(f'{self.host}/asset', (0, 0, 0))
+        self.assertEqual(len(self.asked), 4)
+        with self.assertRaisesRegex(RuntimeError, f'cannot resolve {ACTION}@v1.*503'):
+            tagged_commit('v1', self.host, (0, 0, 0))
+        self.assertEqual(len(self.asked), 8)
 
 
 class Contract(unittest.TestCase):
