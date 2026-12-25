@@ -38,6 +38,12 @@
       "options": {
         "command": "uv run --no-project --quiet --with pyyaml python .github/reporting/test_report_job.py Contract.test_the_vendored_definition_is_the_release_itself"
       },
+      "inputs": [
+        "default",
+        {
+          "runtime": "node -p process.platform"
+        }
+      ],
       "cache": false
     },
     "test": {
