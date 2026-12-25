@@ -69,6 +69,21 @@ mkdirSync(cargoHome);
 if (existsSync(hostCargoConfig))
   writeFileSync(join(cargoHome, "config.toml"), readFileSync(hostCargoConfig));
 const cargoPublication = `if [ "$1" = publish ]; then printf '%s\\n' "$CARGO_BUILD_BUILD_DIR" >> "${publicationBuildDirs}"; export CARGO_HOME="${cargoHome}"; set -- "$@" --config 'source.crates-io.replace-with="release-double"'; fi`;
+// Optimising this workspace's crates is most of the release build's CPU, beside every other suite of
+// test-linux, and nothing asserted here reads it, so the build maturin starts leaves them
+// unoptimised. Dependencies keep the release profile, whose units the job's Rust cache restores, and
+// `lint` builds the whole profile as it ships on every pull request (scripts:distribution-test).
+const members = JSON.parse(
+  execFileSync("cargo", ["metadata", "--no-deps", "--format-version", "1", "--locked"], {
+    cwd: checkout,
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  }),
+).packages.map((member) => member.name);
+const unoptimised = members
+  .map((name) => `--config 'profile.release.package.${name}.opt-level=0'`)
+  .join(" ");
+const cargoReleaseBuild = `if [ "$1" = rustc ]; then set -- ${unoptimised} "$@"; fi`;
 
 // A stand-in for each tool a publication could go through, recording every invocation and
 // handing it to the real one; `extra` lets a journey make one of them fail.
@@ -82,7 +97,7 @@ function shims(directory, extra = {}) {
     const path = join(directory, name);
     writeFileSync(
       path,
-      `#!/bin/sh\nprintf '%s %s\\n' ${name} "$*" >> "${log}"\n${typeof extra[name] === "function" ? extra[name](real) : extra[name] || ""}\n${name === "cargo" ? cargoPublication : ""}\nexec "${real}" "$@"\n`,
+      `#!/bin/sh\nprintf '%s %s\\n' ${name} "$*" >> "${log}"\n${typeof extra[name] === "function" ? extra[name](real) : extra[name] || ""}\n${name === "cargo" ? `${cargoReleaseBuild}\n${cargoPublication}` : ""}\nexec "${real}" "$@"\n`,
     );
     chmodSync(path, 0o755);
   }
