@@ -193,6 +193,13 @@ class SavingTree(NamedTuple):
     log: Path
 
 
+class RolledRun(NamedTuple):
+    """One base push's run in a saved rolling entry, with each budget's figure."""
+
+    head_sha: str
+    figures: dict[BudgetId, float]
+
+
 class SavedFigure(NamedTuple):
     """One budget's result in a saved check report."""
 
@@ -255,12 +262,15 @@ def fetch(url):
 
 def tagged_commit(tag):
     """The commit the action's tag names now, as a runner resolves `uses:`."""
+    # llmlint: ignore[async_typed_clients_at_boundaries] A test's one-shot read of a public tag through git, before any journey starts; nothing here is concurrent or a service client.
     listed = subprocess.run(['git', 'ls-remote', '--exit-code', f'https://github.com/{ACTION}', f'refs/tags/{tag}'],
                             capture_output=True, text=True, check=False, timeout=120)
     if listed.returncode:
         raise RuntimeError(f'cannot resolve {ACTION}@{tag}, which ci.yml pins: {listed.stderr or "no such tag"}; '
                            'check the network and the tag, then run this again')
-    return listed.stdout.split()[0]
+    named = re.fullmatch(rf'([0-9a-f]{{40}})\trefs/tags/{tag}', listed.stdout.strip())
+    assert named, f'git ls-remote answered no commit for refs/tags/{tag}: {listed.stdout!r}'
+    return named[1]
 
 
 def released_action():
@@ -278,7 +288,9 @@ def released_action():
             for member in bundle.getmembers():
                 member.name = member.name.split('/', 1)[-1]
                 bundle.extract(member, tree, filter='data')
-        version = re.search(r'^version = "(.+)"$', (tree / 'Cargo.toml').read_text(), re.MULTILINE)[1]
+        named = re.search(r'^version = "(\d+\.\d+\.\d+)"$', (tree / 'Cargo.toml').read_text(), re.MULTILINE)
+        assert named, f"the action's Cargo.toml at {commit} names no release version"
+        version = named[1]
         name = f'onebudgetspec-github-action-{version}-{RUNNER_TARGETS[platform.machine()]}.tar.gz'
         releases = f'https://github.com/{ACTION}/releases/download/v{version}'
         payload = fetch(f'{releases}/{name}')
@@ -619,12 +631,13 @@ def expected_placement(row, report_only):
     """The section the core contract puts a saved row in, with the Reason it gives one needing attention."""
     verdict = row.get('verdict')
     if verdict == 'over' or (verdict == 'error' and not report_only) or row['flag']:
-        if verdict == 'over':
-            phrase = 'Over limit · outside expected range' if row['flag'] else 'Over limit'
-        elif verdict == 'error':
-            phrase = 'Error'
-        else:
-            phrase = 'Outside expected range'
+        match verdict:
+            case 'over':
+                phrase = 'Over limit · outside expected range' if row['flag'] else 'Over limit'
+            case 'error':
+                phrase = 'Error'
+            case _:
+                phrase = 'Outside expected range'
         return 'attention', phrase + (' (report-only)' if report_only else '')
     return ('within', None) if verdict == 'within' else ('not-measured', None)
 
@@ -685,13 +698,15 @@ def saved_history(job):
 def rolled_runs(job):
     """The base runs in the rolling entry `job` saved, oldest first."""
     rolled = json.loads(saved_history(job)['history-update.json'])['rolled']
-    return [commit['push']['run'] for commit in rolled['commits'] if (commit['push'] or {}).get('saved') == 'run']
+    runs = [commit['push']['run'] for commit in rolled['commits'] if (commit['push'] or {}).get('saved') == 'run']
+    return [RolledRun(run['head_sha'], {BudgetId(result['id']): result['actual'] for result in run['results']['results']})
+            for run in runs]
 
 
 def history_figures(job, sha):
     """Each budget's figure in the rolling history entry of `sha`, which `job` saved."""
-    [entry] = [saved_run for saved_run in rolled_runs(job) if saved_run['head_sha'] == sha]
-    return {result['id']: result['actual'] for result in entry['results']['results']}
+    [entry] = [saved_run for saved_run in rolled_runs(job) if saved_run.head_sha == sha]
+    return entry.figures
 
 
 def measured(saved_run):
@@ -835,8 +850,8 @@ class ProductionCatalog(unittest.TestCase):
         first = journey.push()
         self.assertEqual(first.exit_code, 0, first.stdout)
         history = rolled_runs(first)
-        self.assertEqual([saved_run['head_sha'] for saved_run in history], [first.sha])
-        self.assertEqual(measured(history[0]), {OWN}, 'the only measurement on this catalog')
+        self.assertEqual([saved_run.head_sha for saved_run in history], [first.sha])
+        self.assertEqual(set(history[0].figures), {OWN}, 'the only measurement on this catalog')
 
         few = journey.pull_request()
         self.assertEqual(few.exit_code, 0, few.stdout)
@@ -850,7 +865,7 @@ class ProductionCatalog(unittest.TestCase):
         journey.repository.git('checkout', '--quiet', 'main')
         pushes = [first, *(journey.push() for _ in range(MINIMUM_SAMPLES - 1))]
         heads = [push.sha for push in pushes]
-        self.assertEqual([saved_run['head_sha'] for saved_run in rolled_runs(pushes[-1])], heads,
+        self.assertEqual([saved_run.head_sha for saved_run in rolled_runs(pushes[-1])], heads,
                          'one entry holds every push, so none is lost to the next')
 
         enough = journey.pull_request()
@@ -1203,6 +1218,7 @@ class SavedResults(unittest.TestCase):
         # llmlint: ignore[modern_domain_modeling] This is the expression context the released harness's Expression reads, in its own shape.
         context = {'inputs': {}, 'github': uploader.github, 'steps': {}, 'runner': {'temp': str(uploader.temp)}}
         output = uploader.temp / 'upload-output'
+        # llmlint: ignore[modern_domain_modeling] This is ci.yml's own step, given the id and name the released harness logs a step under, in the shape it reads.
         outcome, _ = uploader._artifact_action({'id': 'saved-results-upload', 'name': 'Upload the saved results', **step}, harness.Expression(context), output)
         self.assertEqual(outcome, 'success', uploader.stdout)
         return journey.host.artifact_files(run_id, step['with']['name'])
