@@ -3329,9 +3329,9 @@ fn a_plan_with_a_titled_link() -> (Plan, String, String) {
 }
 
 impl Plan {
-    /// Host the configured `linear` as a separate process over the plugin protocol, its handshake
-    /// passed through `logging_peer.py` with `arguments`; answering the log of what it is sent.
-    fn host_linear(&self, arguments: &[&str]) -> PathBuf {
+    /// Host the configured `linear` as a separate process over the plugin protocol,
+    /// through `logging_peer.py`; answering the log of what it is sent.
+    fn host_linear(&self) -> PathBuf {
         let log = self.sandbox.subdirectory("peer").join("sent.log");
         let proxy = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/logging_peer.py");
         let configured = std::fs::read_to_string(self.sandbox.project().join("onetaskgraph.yaml"))
@@ -3340,14 +3340,11 @@ impl Plan {
         let settings = configured["sources"]["linear"]["config"].clone();
         assert!(settings.is_object(), "the Linear settings: {configured}");
         let binary = path(onetaskgraph_e2e_support::binary());
-        let mut command = vec![path(&proxy), path(&log)];
-        command.extend(arguments.iter().map(|argument| (*argument).to_owned()));
-        command.extend([binary, "plugin-serve".to_owned(), "linear".to_owned()]);
         self.sandbox.project_document(&document(&json!({
             "notes": {"plugin": "local-md", "config": {"root": self.notes}},
             "linear": {"plugin": "subprocess", "config": {
                 "command": interpreter().to_string_lossy(),
-                "args": command,
+                "args": [path(&proxy), path(&log), binary, "plugin-serve", "linear"],
                 "secrets": ["LINEAR_API_KEY"],
                 "settings": settings,
             }},
@@ -3529,7 +3526,7 @@ fn every_reviewed_item_and_link_a_copy_would_drop_a_title_of_is_named() {
 fn a_hosted_linear_says_it_drops_titles_and_a_plugin_that_does_not_is_copied_to_as_before() {
     let (plan, titled, _) = a_plan_with_a_titled_link();
     plan.attest("task", &titled);
-    let log = plan.host_linear(&[]);
+    let log = plan.host_linear();
     plan.refuses_dropping_titles(
         &["task", "copy", &titled, "--to", "linear"],
         &titled,
@@ -3542,15 +3539,22 @@ fn a_hosted_linear_says_it_drops_titles_and_a_plugin_that_does_not_is_copied_to_
         "the peer was sent a write: {sent}"
     );
 
-    let (plan, titled, stored) = a_plan_with_a_titled_link();
-    plan.attest("task", &titled);
-    plan.host_linear(&["--withhold", "drops_link_titles"]);
-    let copied = plan.json(&["task", "copy", &titled, "--to", "linear"]);
-    let copy = landed(&copied, &titled);
-    assert_eq!(plan.content("task", &copy), stored);
-    // What the undeclared drop costs, which is why the member exists.
-    plan.checked_record("task", &copy, KIND, "void", json!("content-moved"));
-    plan.checked_record("task", &titled, KIND, "valid", Value::Null);
+    // `document_store.py` is a plugin written from the protocol document, with no word on titles.
+    std::fs::write(
+        plan.notes.join("documents").join("guide.md"),
+        format!("---\ntitle: Guide\n---\nSee {TITLED}.\n"),
+    )
+    .expect("a document");
+    plan.attest("document", "notes:guide");
+    let store = plan.sandbox.subdirectory("store").join("documents.json");
+    plan.sandbox.project_document(&document(&json!({
+        "notes": {"plugin": "local-md", "config": {"root": plan.notes}},
+        "peer": crate::document_store::store_at(&store, None, "native"),
+    })));
+    let copied = plan.json(&["document", "copy", "notes:guide", "--to", "peer"]);
+    let copy = landed(&copied, "notes:guide");
+    assert!(plan.content("document", &copy).contains(TITLED));
+    plan.checked_record("document", &copy, KIND, "valid", Value::Null);
 }
 
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's refusal of a copy that would void a review — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
