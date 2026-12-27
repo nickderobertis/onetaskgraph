@@ -3313,32 +3313,283 @@ fn a_record_void_where_it_was_written_is_still_void_on_a_rewriting_linear() {
     );
 }
 
-// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — that a review the engine carried there answers void once Linear drops what it covered — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
-#[test]
-fn a_review_of_a_titled_link_is_void_on_the_linear_copy_that_lost_the_title() {
+/// The titled link of the canonical fixtures' sample, as the refusal names it.
+const TITLED: &str = r#"[the rollout notes](https://example.com/rollout "Rollout notes")"#;
+
+/// [`the_plan_v0_19_2_wrote`] over a Linear that stores Markdown as measured, with the sampled
+/// titled link's task in it: the plan, that task's id, and what Linear stores its content as.
+fn a_plan_with_a_titled_link() -> (Plan, String, String) {
     let plan = the_plan_v0_19_2_wrote();
     plan.linear
         .as_ref()
         .expect("the loopback Linear")
         .rewrite_markdown_on_write(crate::fixtures::LinearMarkdown::Measured);
-    let (titled_link, stored) = sampled_task(&plan, "titled link");
-    for id in ["notes:launch-it", &titled_link] {
-        plan.attest("task", id);
-    }
-    let copied = copy_plan(&plan, "notes:launch", "linear");
-    let copy = landed(&copied, &titled_link);
-    assert_eq!(plan.content("task", &copy), stored);
-    plan.checked_record("task", &copy, KIND, "void", json!("content-moved"));
+    let (titled, stored) = sampled_task(&plan, "titled link");
+    (plan, titled, stored)
+}
 
-    // The review it was copied from stands, and so does its neighbour's on the same copy.
-    plan.checked_record("task", &titled_link, KIND, "valid", Value::Null);
-    plan.checked_record(
-        "task",
-        &landed(&copied, "notes:launch-it"),
-        KIND,
-        "valid",
-        Value::Null,
+impl Plan {
+    /// Host the configured `linear` as a separate process over the plugin protocol,
+    /// through `logging_peer.py`; answering the log of what it is sent.
+    fn host_linear(&self) -> PathBuf {
+        let log = self.sandbox.subdirectory("peer").join("sent.log");
+        let proxy = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/e2e/logging_peer.py");
+        let configured = std::fs::read_to_string(self.sandbox.project().join("onetaskgraph.yaml"))
+            .expect("the project's document");
+        let configured: Value = serde_json::from_str(&configured).expect("its sources, as JSON");
+        let settings = configured["sources"]["linear"]["config"].clone();
+        assert!(settings.is_object(), "the Linear settings: {configured}");
+        let binary = path(onetaskgraph_e2e_support::binary());
+        self.sandbox.project_document(&document(&json!({
+            "notes": {"plugin": "local-md", "config": {"root": self.notes}},
+            "linear": {"plugin": "subprocess", "config": {
+                "command": interpreter().to_string_lossy(),
+                "args": [path(&proxy), path(&log), binary, "plugin-serve", "linear"],
+                "secrets": ["LINEAR_API_KEY"],
+                "settings": settings,
+            }},
+        })));
+        log
+    }
+
+    /// Hold the copy `arguments` ask for, and its dry run, to refusing as `link-titles-dropped`
+    /// with exactly `message`, leaving nothing in Linear and `id`'s own file as it was.
+    fn refuses_dropping_titles(&self, arguments: &[&str], id: &str, message: &str) {
+        let native = id.split_once(':').expect("qualified").1;
+        let file = self.notes.join(format!("tasks/{native}.md"));
+        let before = std::fs::read(&file).expect("the task's file");
+        for extra in [&["--dry-run"][..], &[]] {
+            let arguments = [arguments, extra].concat();
+            assert_eq!(
+                stderr(&self.exits(&arguments, 1)).trim_end(),
+                format!("onetaskgraph: {message}"),
+                "{arguments:?}"
+            );
+            let failure = self.json_exiting(&arguments, 1);
+            assert_eq!(failure["failure"]["kind"], "link-titles-dropped");
+            assert_eq!(failure["failure"]["class"], "refused");
+            assert_eq!(failure["failure"]["source"], "linear");
+            assert_eq!(failure["failure"]["message"], message);
+        }
+        for noun in ["project", "task", "document"] {
+            let held = self.json(&[noun, "list", "--source", "linear"]);
+            assert_eq!(held["items"], json!([]), "no {noun} landed");
+        }
+        assert_eq!(std::fs::read(&file).expect("the task's file"), before);
+    }
+}
+
+/// The refusal of a copy of the one reviewed task `id` holding [`TITLED`].
+fn title_refusal(id: &str) -> String {
+    format!(
+        "nothing was copied: {id} holds a valid review, and source linear drops link titles, so \
+         copying {TITLED} would void that review\n\
+         next: remove the title from that link, review the task again, and copy again."
+    )
+}
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's refusal of a copy that would void a review — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
+#[test]
+fn a_reviewed_titled_link_is_refused_by_a_linear_copy_until_its_title_is_gone() {
+    let (plan, titled, _) = a_plan_with_a_titled_link();
+    plan.attest("task", &titled);
+    plan.refuses_dropping_titles(
+        &["task", "copy", &titled, "--to", "linear"],
+        &titled,
+        &title_refusal(&titled),
     );
+    plan.refuses_dropping_titles(
+        &[
+            "project",
+            "copy",
+            "notes:launch",
+            "--to",
+            "linear",
+            "--documents",
+            "--no-interactive",
+        ],
+        &titled,
+        &title_refusal(&titled),
+    );
+    // A source read through the local cache answers for its backend as the source itself does.
+    plan.refuses_dropping_titles(
+        &[
+            "--set",
+            "sources.linear.cache.enabled=true",
+            "task",
+            "copy",
+            &titled,
+            "--to",
+            "linear",
+        ],
+        &titled,
+        &title_refusal(&titled),
+    );
+
+    // Its title gone and nothing else, the review is void, and is still void where it lands.
+    plan.hand_edit("tasks", &titled, " \"Rollout notes\"", "");
+    let copied = plan.json(&["task", "copy", &titled, "--to", "linear"]);
+    let copy = landed(&copied, &titled);
+    for id in [&titled, &copy] {
+        plan.checked_record("task", id, KIND, "void", json!("content-moved"));
+    }
+
+    plan.attest("task", &titled);
+    let copied = plan.json(&["task", "copy", &titled, "--to", "linear"]);
+    assert_eq!(landed(&copied, &titled), copy);
+    for id in [&titled, &copy] {
+        plan.checked_record("task", id, KIND, "valid", Value::Null);
+    }
+}
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's refusal of a copy that would void a review — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
+#[test]
+fn every_reviewed_item_and_link_a_copy_would_drop_a_title_of_is_named() {
+    let (plan, titled, _) = a_plan_with_a_titled_link();
+    // A reference-style link is one, a titled link in code is text, and so is an image's title.
+    std::fs::write(
+        plan.notes.join("documents").join("links.md"),
+        "---\ntitle: Links\nproject: launch\n---\n\
+         See [the *whole*\n`setup` guide][guide], [plain](https://example.com/plain), \
+         `[code](https://example.com/code \"Code\")`, \
+         ![chart](https://example.com/chart.png \"Chart\") and \
+         [the FAQ](https://example.com/faq 'Asked often').\n\n\
+         ```\n[fenced](https://example.com/fenced \"Fenced\")\n```\n\n\
+         [guide]: https://example.com/guide \"The guide\"\n",
+    )
+    .expect("a document");
+    std::fs::write(
+        plan.notes.join("projects").join("titled-plan.md"),
+        "---\ntitle: Titled plan\nstatus: todo\n---\n\
+         Read [the brief](https://example.com/brief \"Brief\").\n",
+    )
+    .expect("a project");
+    plan.attest("task", &titled);
+    plan.attest("document", "notes:links");
+    plan.attest("project", "notes:titled-plan");
+
+    let links = "[the whole setup guide](https://example.com/guide \"The guide\"), \
+                 [the FAQ](https://example.com/faq \"Asked often\")";
+    plan.refuses_dropping_titles(
+        &["document", "copy", "notes:links", "--to", "linear"],
+        &titled,
+        &format!(
+            "nothing was copied: notes:links holds a valid review, and source linear drops link \
+             titles, so copying {links} would void that review\n\
+             next: remove the title from each of those links, review the document again, and copy \
+             again."
+        ),
+    );
+    plan.refuses_dropping_titles(
+        &[
+            "project",
+            "copy",
+            "notes:titled-plan",
+            "--to",
+            "linear",
+            "--no-interactive",
+        ],
+        &titled,
+        "nothing was copied: notes:titled-plan holds a valid review, and source linear drops link \
+         titles, so copying [the brief](https://example.com/brief \"Brief\") would void that \
+         review\n\
+         next: remove the title from that link, review the project again, and copy again.",
+    );
+    let both = [
+        "project",
+        "copy",
+        "notes:launch",
+        "--to",
+        "linear",
+        "--documents",
+        "--no-interactive",
+    ];
+    // Several items may be bound for several sources, so the failure names none of them.
+    let failure = plan.json_exiting(&both, 1);
+    assert_eq!(failure["failure"]["kind"], "link-titles-dropped");
+    assert_eq!(failure["failure"]["source"], Value::Null);
+    assert_eq!(
+        stderr(&plan.exits(&both, 1)).trim_end(),
+        format!(
+            "onetaskgraph: nothing was copied: {titled} holds a valid review, and source linear \
+             drops link titles, so copying {TITLED} would void that review; notes:links holds a \
+             valid review, and source linear drops link titles, so copying {links} would void \
+             that review\n\
+             next: remove the title from each of those links, review each of those items again, \
+             and copy again."
+        )
+    );
+}
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's refusal of a copy that would void a review — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
+#[test]
+fn a_hosted_linear_says_it_drops_titles_and_a_plugin_that_does_not_is_copied_to_as_before() {
+    let (plan, titled, _) = a_plan_with_a_titled_link();
+    plan.attest("task", &titled);
+    let log = plan.host_linear();
+    plan.refuses_dropping_titles(
+        &["task", "copy", &titled, "--to", "linear"],
+        &titled,
+        &title_refusal(&titled),
+    );
+    let sent = std::fs::read_to_string(&log).expect("the peer's log");
+    assert!(sent.contains("initialize"), "the peer was started: {sent}");
+    assert!(
+        !sent.contains("write_"),
+        "the peer was sent a write: {sent}"
+    );
+
+    // `document_store.py` is a plugin written from the protocol document, with no word on titles.
+    std::fs::write(
+        plan.notes.join("documents").join("guide.md"),
+        format!("---\ntitle: Guide\n---\nSee {TITLED}.\n"),
+    )
+    .expect("a document");
+    plan.attest("document", "notes:guide");
+    let store = plan.sandbox.subdirectory("store").join("documents.json");
+    plan.sandbox.project_document(&document(&json!({
+        "notes": {"plugin": "local-md", "config": {"root": plan.notes}},
+        "peer": crate::document_store::store_at(&store, None, "native"),
+    })));
+    let copied = plan.json(&["document", "copy", "notes:guide", "--to", "peer"]);
+    let copy = landed(&copied, "notes:guide");
+    assert!(plan.content("document", &copy).contains(TITLED));
+    plan.checked_record("document", &copy, KIND, "valid", Value::Null);
+}
+
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] A copy from a folder of Markdown into the loopback Linear crosses two plugins, and what it proves — the engine's refusal of a copy that would void a review — is neither plugin's: AGENTS.md ("A journey that crosses more than one plugin is the engine's") and this task's own criterion put it in this file.
+#[test]
+fn a_titled_link_copies_unreviewed_to_linear_and_reviewed_to_a_source_that_keeps_titles() {
+    let (plan, titled, stored) = a_plan_with_a_titled_link();
+    let copied = copy_plan(&plan, "notes:launch", "linear");
+    let copy = landed(&copied, &titled);
+    assert_eq!(plan.content("task", &copy), stored);
+
+    // Reviewed since, a copy of its status alone writes no content, so voids nothing.
+    plan.attest("task", &titled);
+    plan.hand_edit("tasks", &titled, "status: todo", "status: done");
+    plan.json(&[
+        "project",
+        "copy",
+        "notes:launch",
+        "--to",
+        "linear",
+        "--update-fields",
+        "status",
+        "--no-interactive",
+    ]);
+    let shown = plan.json(&["task", "show", &copy]);
+    assert_eq!(shown["items"][0]["item"]["status"]["category"], "done");
+
+    let kept = plan.sandbox.subdirectory("kept");
+    plan.sandbox.project_document(&document(&json!({
+        "notes": {"plugin": "local-md", "config": {"root": plan.notes}},
+        "kept": {"plugin": "local-md", "config": {"root": kept}},
+    })));
+    let copied = plan.json(&["task", "copy", &titled, "--to", "kept"]);
+    let copy = landed(&copied, &titled);
+    assert!(plan.content("task", &copy).contains(TITLED));
+    plan.checked_record("task", &copy, KIND, "valid", Value::Null);
 }
 
 fn batch_matches_single_checks(plan: &Plan, project: &str) -> Value {

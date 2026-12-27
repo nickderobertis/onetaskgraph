@@ -401,6 +401,12 @@ pub(crate) struct InitializeResult {
     /// an update naming it is refused by name before anything is sent. Omitted when `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) duplicate_closes: bool,
+    /// Whether this plugin's backend drops the title of a Markdown link it is written (§3.19).
+    ///
+    /// Optional, and absent means it keeps them: a reviewed item holding a titled link is then
+    /// copied to the plugin as it was before the member existed. Omitted when `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) drops_link_titles: bool,
 }
 
 /// The `quota` result (§4.26).
@@ -1175,8 +1181,8 @@ mod tests {
         );
     }
 
-    /// The checked-in golden of the members `docs/plugin-protocol.md` §3.16, §4.9 and §4.25
-    /// added to version 2 without a bump — `stored_form` among them no longer, since the engine
+    /// The checked-in golden of the members `docs/plugin-protocol.md` §3.16, §3.19, §4.9 and
+    /// §4.25 added to version 2 without a bump — `stored_form` among them no longer, since the engine
     /// retired it.
     fn stored_forms_golden() -> Value {
         serde_json::from_str(include_str!("../../tests/fixtures/stored-forms-wire.json"))
@@ -1236,6 +1242,7 @@ mod tests {
         let silent: InitializeResult =
             serde_json::from_value(golden["silent_plugin"]["initialize"].clone()).unwrap();
         assert!(!silent.stored_forms);
+        assert!(!silent.drops_link_titles);
         let quiet: WriteResult =
             serde_json::from_value(golden["silent_plugin"]["write_task"].clone()).unwrap();
         assert_eq!(quiet.stored_content, None);
@@ -1246,6 +1253,7 @@ mod tests {
         assert_eq!(serde_json::to_value(nulled).unwrap(), json!({"id": "I-3"}));
         let mut declared_false = golden["silent_plugin"]["initialize"].clone();
         declared_false["stored_forms"] = json!(false);
+        declared_false["drops_link_titles"] = json!(false);
         assert_eq!(
             round_trip::<InitializeResult>(&declared_false),
             uncapable(golden["silent_plugin"]["initialize"].clone())
@@ -1254,6 +1262,7 @@ mod tests {
         let declaring: InitializeResult =
             serde_json::from_value(golden["declaring_plugin"]["initialize"].clone()).unwrap();
         assert!(declaring.stored_forms);
+        assert!(declaring.drops_link_titles);
         let stored: WriteResult =
             serde_json::from_value(golden["declaring_plugin"]["write_task"].clone()).unwrap();
         assert_eq!(stored.stored_content.as_deref(), Some("* one"));

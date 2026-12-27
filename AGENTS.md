@@ -1774,6 +1774,12 @@ them do; this is the inventory of what is owed, not a status board.
      off (`board-recording-added-requests`), and nothing is written with it off. The binary names
      the verb a person typed, a board behind the stdio protocol records beside it, and a spawned
      plugin is given where to record and no credential.
+186. A copy of a task, project or document holding a valid review and a titled link — inline or
+     reference-style — into a Linear source, in process or over the stdio protocol, a dry run's
+     included, is refused `link-titles-dropped` naming each item and link, writing nothing; with
+     the title removed it copies, its review void at both ends until it is reviewed again; and one
+     with no review, one into a source that keeps titles or a stdio plugin declaring nothing, and
+     `--update-fields status` over a counterpart copy as before.
 
 ## The public boundary
 

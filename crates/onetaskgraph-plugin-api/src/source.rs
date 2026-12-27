@@ -166,6 +166,15 @@ pub trait TaskSource: Send + Sync {
         false
     }
 
+    /// Whether this source's backend drops the title of a Markdown link it is written, storing
+    /// `[text](url "title")` as `[text](url)`.
+    ///
+    /// This says only what the backend does; what follows from it is the engine's. Defaulted to
+    /// `false`: a source whose backend keeps link titles, as most do, says nothing.
+    fn drops_link_titles(&self) -> bool {
+        false
+    }
+
     /// Whether a project copy may adopt an item this source already holds as the project's
     /// counterpart — `project copy --into` — sending that project's write with
     /// [`MetadataKey::ADOPTED_KEY`](crate::MetadataKey::ADOPTED_KEY) set to `true`.

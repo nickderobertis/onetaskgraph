@@ -294,6 +294,7 @@ async fn initialize(
                 // engine records its typed link through the relation calls, which this protocol
                 // does not carry, so the link would be lost (§3.18).
                 duplicate_closes: false,
+                drops_link_titles: built.drops_link_titles(),
             };
             *source = Some(Hosted {
                 source: built,

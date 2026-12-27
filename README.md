@@ -995,6 +995,14 @@ reports `body_size` on every item it sized and answers an item over the limit as
 `{"action": "oversize", "limit": …}`, exiting `4`. A destination that cannot say — a stdio
 plugin, a folder of Markdown — is sized not at all, and copies as it did.
 
+**A copy that would void a review by dropping a link's title is refused before anything is
+written.** Linear stores `[text](url "title")` without its title, so a review of that content
+would not be of what landed. A copy to such a destination holding any item with a valid
+[attestation](#attestations) and a titled link — reference-style links included — writes nothing
+at all and fails as `link-titles-dropped`, a `--dry-run` with the same refusal, naming each item
+and link: remove the title, review the item again, and copy again. An item with no review, or one
+already void, copies as it did. An image's title is not checked.
+
 ![A terminal showing a dry-run copy of two tasks into another source: the first names its counterpart there and reads `updated`, the second has none and reads `created`, followed by the line counting rewritten, unresolved and ambiguous references](docs/screenshots/task-copy-dry-run.svg)
 
 <!-- llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] Held by the journey

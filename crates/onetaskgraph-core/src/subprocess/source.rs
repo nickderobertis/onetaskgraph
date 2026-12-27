@@ -112,6 +112,9 @@ pub struct SubprocessSource {
     /// Whether the plugin said it closes a task as a duplicate (§3.18), read at the same
     /// handshake. A plugin that said nothing is never sent `duplicate_of`.
     duplicate_closes: bool,
+    /// Whether the plugin said its backend drops link titles (§3.19), read at the same
+    /// handshake. A plugin that said nothing is read as keeping them.
+    drops_link_titles: bool,
     /// The status categories the plugin's handshake says it was written against (§3.5).
     ///
     /// A plugin that listed none was written against the first vocabulary, and one that lists
@@ -405,6 +408,7 @@ impl SubprocessSource {
             stored_forms,
             quota,
             duplicate_closes,
+            drops_link_titles,
         } = match result {
             Ok(result) => result,
             Err(error) => return Err(with_diagnostics(error, &mut peer)),
@@ -433,6 +437,7 @@ impl SubprocessSource {
             meters,
             quota,
             duplicate_closes,
+            drops_link_titles,
             vocabulary: Vocabulary::listed(statuses.as_deref()),
             task_updates,
             metadata_updates,
@@ -736,6 +741,10 @@ impl TaskSource for SubprocessSource {
 
     fn capabilities(&self) -> Capabilities {
         self.capabilities.clone()
+    }
+
+    fn drops_link_titles(&self) -> bool {
+        self.drops_link_titles
     }
 
     async fn health(&self) -> Result<Health, SourceError> {

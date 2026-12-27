@@ -115,9 +115,9 @@ pub use copy::{
 };
 pub use copy::{
     BudgetSpent, CommentCounts, CopyAction, CopyConditions, CopyItems, CopyLink, CopyLookup,
-    CopyOutcome, CopyReport, CopyRequest, CopyScope, CopyVia, CopyWrites, CreatesIn, LocateLookup,
-    LocateReport, LocateRequest, Located, LocatedCounterpart, MatchBy, NoCounterpart, NotATask,
-    Otherwise, Oversized, PriorityCondition, PublicProjection, PublicProjections, Spent,
+    CopyOutcome, CopyReport, CopyRequest, CopyScope, CopyVia, CopyWrites, CreatesIn, DroppedTitles,
+    LocateLookup, LocateReport, LocateRequest, Located, LocatedCounterpart, MatchBy, NoCounterpart,
+    NotATask, Otherwise, Oversized, PriorityCondition, PublicProjection, PublicProjections, Spent,
     StatusCondition, StatusPolicy, UpdateFields,
 };
 pub(crate) use copy::{malformed_links, malformed_locations};
@@ -625,6 +625,28 @@ pub enum EngineError {
     Oversize {
         /// Every item over its destination's limit, in the order the copy planned them.
         items: Vec<copy::Oversized>,
+    },
+
+    /// A copy would write reviewed content holding a titled link to a destination that drops
+    /// link titles, where the review would no longer be of what landed, so it wrote nothing.
+    #[error(
+        "nothing was copied: {}\n\
+         next: remove the title from {}, review {} again, and copy again.",
+        titles_dropped(items),
+        if items.iter().map(|item| item.links.len()).sum::<usize>() == 1 {
+            "that link"
+        } else {
+            "each of those links"
+        },
+        match items.as_slice() {
+            [item] => format!("the {}", item.record),
+            _ => "each of those items".to_owned(),
+        }
+    )]
+    LinkTitlesDropped {
+        /// Every reviewed item whose link titles its destination drops, in the order the copy
+        /// planned them.
+        items: Vec<copy::DroppedTitles>,
     },
 
     /// The caller's check refused a write to a destination not verified private.
@@ -2216,6 +2238,27 @@ fn oversized(items: &[copy::Oversized]) -> String {
             format!(
                 "{} would write a body of {} characters to source {}, which holds at most {}",
                 item.source, item.body_size, item.destination, item.limit
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+/// Every item of an [`EngineError::LinkTitlesDropped`], as its message names them.
+fn titles_dropped(items: &[copy::DroppedTitles]) -> String {
+    items
+        .iter()
+        .map(|item| {
+            format!(
+                "{} holds a valid review, and source {} drops link titles, so copying {} would \
+                 void that review",
+                item.source,
+                item.destination,
+                item.links
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
             )
         })
         .collect::<Vec<_>>()

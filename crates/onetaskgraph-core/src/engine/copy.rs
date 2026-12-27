@@ -79,6 +79,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::attestation::canonical::{TitledLink, titled_links};
 use crate::cache::{ExpectedWrite, WriteResult};
 use crate::config::Placement;
 use crate::resolve::ResolvedSource;
@@ -742,6 +743,19 @@ pub struct Oversized {
     pub body_size: u64,
     /// The most that destination holds in one body.
     pub limit: u64,
+}
+
+/// One reviewed item a copy would write to a destination that drops the titles of its links.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DroppedTitles {
+    /// The qualified id the item was read from.
+    pub source: GlobalId,
+    /// Which kind of record it is.
+    pub record: MetadataRecord,
+    /// The configured source it would have been written to.
+    pub destination: SourceName,
+    /// Its titled links, in the order its content holds them.
+    pub links: Vec<TitledLink>,
 }
 
 /// What a `--comments` copy did to one task's comments at the destination.
@@ -4321,6 +4335,9 @@ impl Engine {
                 self.prepare_public_body(item, running).await?;
             }
         }
+        self.keeps_reviewed_titles(plans.iter().flat_map(|(project, tasks, _, _, documents)| {
+            std::iter::once(project).chain(tasks).chain(documents)
+        }))?;
         // Every item of every project held to the public boundary before any is written, so
         // a refusal leaves nothing anywhere — not even a project its tasks never reached.
         let rewrite = self
@@ -6314,6 +6331,7 @@ impl Engine {
         // Once the content that lands is settled, and before anything — a member project
         // included — is written. A task skipped writes nothing, so it has nothing to hold.
         if !running.preflighted {
+            self.keeps_reviewed_titles(&planned)?;
             let rewrite = self
                 .preflight_copy(
                     planned.iter().filter(|item| !item.skipped).collect(),
@@ -7478,6 +7496,51 @@ impl Engine {
             .await?;
         }
         self.check_all(&checked).await
+    }
+
+    /// Refuse the whole copy, a dry run's included, when it would write an item whose source
+    /// holds a valid review of a titled link to a destination that drops link titles: the
+    /// review would not be of what landed.
+    ///
+    /// The links are read from the content that was reviewed rather than from what the copy
+    /// composed of it, which for Linear is already without a reference-style link's title.
+    fn keeps_reviewed_titles<'a>(
+        &self,
+        planned: impl IntoIterator<Item = &'a Planned>,
+    ) -> Result<(), EngineError> {
+        let mut items = Vec::new();
+        for item in planned {
+            // `--update-fields status` leaves a counterpart's content as it is.
+            let writes_content = !(item.writes.status_only() && item.held.is_some());
+            if item.skipped
+                || !writes_content
+                || !self.writable(&item.to)?.source().drops_link_titles()
+            {
+                continue;
+            }
+            let links = item
+                .attestations
+                .iter()
+                .find(|review| {
+                    review.origin == AttestationOrigin::Source
+                        && review.state == AttestationValidity::Valid
+                })
+                .and_then(|review| review.content.as_deref())
+                .map(titled_links)
+                .unwrap_or_default();
+            if !links.is_empty() {
+                items.push(DroppedTitles {
+                    source: item.source.clone(),
+                    record: item.item.level().record(),
+                    destination: item.to.clone(),
+                    links,
+                });
+            }
+        }
+        if items.is_empty() {
+            return Ok(());
+        }
+        Err(EngineError::LinkTitlesDropped { items })
     }
 
     /// Size the body every item of `planned` would write — each as [`Engine::write`] composes it

@@ -214,6 +214,7 @@ the source can do natively, and what configuration it is being built with.
 | `stored_forms` | boolean | Whether this plugin answers `stored_status`, and says in a content write's result what its backend stores. Optional; see §3.16. |
 | `quota` | boolean | Whether this plugin answers `quota`. Optional; see §3.17. |
 | `duplicate_closes` | boolean | Whether this plugin closes a task as a duplicate when an update names `duplicate_of`. Optional; see §3.18. |
+| `drops_link_titles` | boolean | Whether this plugin's backend drops the title of a Markdown link it is written. Optional; see §3.19. |
 
 An `initialize` that fails answers with an `error` envelope, ordinarily
 `{"kind": "config"}` for a `config` block this plugin cannot use, or
@@ -480,6 +481,14 @@ handed a member §2.1 would have it drop, leaving a plain `cancelled`. So is one
 send a declaring plugin as a whole-task write — an update naming `repositories`, or any update to
 a plugin that does not declare `targeted_updates` — because `write_task` has no member for it.
 This build's own host does not declare it. Omitted when `false`.
+
+### 3.19 `drops_link_titles`
+
+Optional, and absent means `false`: a plugin whose backend stores `[text](url "title")` without
+its title answers `drops_link_titles: true`. The engine then refuses a copy to it of an item
+that holds a titled link and a valid review, a dry run's included, before anything is written,
+because the review would not be of what landed. One that says nothing is copied to as before the
+member existed. This build's own host answers for the plugin it serves. Omitted when `false`.
 
 ## 4. The methods
 
@@ -2643,6 +2652,9 @@ The `duplicate_of` member of an `update_task`'s update and the `duplicate_closes
 §3.18 were added **without** a bump, on the same terms: the member reaches only a plugin that
 answered `duplicate_closes: true`, and an update naming it is refused before anything is sent to
 any other.
+
+The `drops_link_titles` member of §3.19 was added **without** a bump: it asks nothing of a
+plugin, and one written before it omits it and is copied to exactly as before.
 
 `quota` (§4.26) and the `quota` member of §3.17 were added **without** a bump, on the terms of
 §3.14: the method reaches only a plugin that answered `quota: true`, which a plugin written before

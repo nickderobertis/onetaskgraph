@@ -104,6 +104,9 @@ NOT_METHODS = {
     "delete_document_comment": DOCUMENT_COMMENTS_REASON,
     "capabilities": "settled by the handshake response's `capabilities` field",
     "writes": "settled by the handshake response's `writes` field, which §3.3 specifies",
+    "drops_link_titles": (
+        "settled by the handshake response's `drops_link_titles` field, which §3.19 specifies"
+    ),
     "get_task_details": (
         "not a message: §4.4 says the engine answers it for a hosted source from `get_task` "
         "and `task_comments`, which carry everything it reads"

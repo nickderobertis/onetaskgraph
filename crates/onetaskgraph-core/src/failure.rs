@@ -395,6 +395,14 @@ fn cause(error: &EngineError) -> (String, Option<SourceName>, Option<&SourceErro
             },
             None,
         ),
+        EngineError::LinkTitlesDropped { items } => (
+            "link-titles-dropped".to_owned(),
+            match items.as_slice() {
+                [item] => Some(item.destination.clone()),
+                _ => None,
+            },
+            None,
+        ),
         EngineError::BoundaryRefused { destination, .. } => {
             ("boundary-refused".to_owned(), configured(destination), None)
         }
