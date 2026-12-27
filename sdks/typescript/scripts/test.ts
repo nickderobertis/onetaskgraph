@@ -7,6 +7,11 @@ import type { Readable } from "node:stream";
 const packageRoot = resolve(import.meta.dir, "..");
 // Bound every real-binary journey, including copy, if a subprocess genuinely hangs.
 const HANG_TIMEOUT_MS = 60_000;
+// The journeys the shared timeout was introduced for (#2279), by their names in client.test.ts.
+const COPY_JOURNEYS = [
+  "copy drives the real binary and reports what it did to each item",
+  "a document copy drives the real binary and is refused by a source with none",
+];
 
 function report(status: number | null, signal: NodeJS.Signals | null, error?: Error) {
   process.stderr.write(
@@ -78,7 +83,8 @@ async function requireResult(
 }
 
 // One test case of a fixture as the runner itself reported it in its JUnit report, rather than
-// as its human summary reads: its name and the type of the failure it recorded, if any.
+// as its human summary reads: its name and the type of the failure it recorded, if any — a case
+// that did not run is no pass, so it reads as "skipped".
 type ReportedCase = { name: string; failure: string | null };
 
 function reportedCases(report: string): ReportedCase[] {
@@ -86,9 +92,20 @@ function reportedCases(report: string): ReportedCase[] {
   return [...xml.matchAll(/<testcase\b([^>]*?)(?:\/>|>([\s\S]*?)<\/testcase>)/g)].map(
     ([, attributes, body]) => ({
       name: unescapeXml(/\bname="([^"]*)"/.exec(attributes)?.[1] ?? ""),
-      failure: body?.match(/<failure\b[^>]*?\btype="([^"]*)"/)?.[1] ?? null,
+      failure: /<skipped\b/.test(body ?? "")
+        ? "skipped"
+        : (body?.match(/<failure\b[^>]*?\btype="([^"]*)"/)?.[1] ?? null),
     }),
   );
+}
+
+function readReport(label: string, report: string, output: string): ReportedCase[] {
+  if (!existsSync(report)) {
+    throw new Error(
+      `${label}: the runner wrote no JUnit report at ${report}; check that this bun (\`bun --version\`) still accepts --reporter=junit --reporter-outfile, and read its output below\n${output}`,
+    );
+  }
+  return reportedCases(report);
 }
 
 function unescapeXml(text: string) {
@@ -121,12 +138,7 @@ async function runFixture(
       STARTED_AT: resolve(fixtures, `${label.replaceAll(" ", "-")}.started`),
     },
   );
-  if (!existsSync(report)) {
-    throw new Error(
-      `${label}: the runner wrote no JUnit report at ${report}; check that this bun (\`bun --version\`) still accepts --reporter=junit --reporter-outfile, and read its output below\n${output}`,
-    );
-  }
-  return { cases: reportedCases(report), output };
+  return { cases: readReport(label, report, output), output };
 }
 
 const args = process.argv.slice(2);
@@ -134,19 +146,26 @@ if (args.length > 0) {
   const result = await run(args);
   process.exitCode = result.status ?? 1;
 } else {
-  await requireResult("SDK suite", 0, []);
-
-  const copies = await requireResult("copy journeys", 0, [
-    "--test-name-pattern=copy drives the real binary|a document copy drives the real binary",
-    "tests/client.test.ts",
-  ]);
-  if (!/2 pass/.test(copies) || !/0 fail/.test(copies)) {
-    throw new Error(`copy journeys did not both pass under the shared timeout\n${copies}`);
-  }
-
   const scratchRoot = process.env.ONEPIPELINE_NODE_SCRATCH_DIR ?? tmpdir();
   const fixtures = mkdtempSync(resolve(scratchRoot, "onetaskgraph-sdk-timeout-"));
   try {
+    // The suite runs the copy journeys under the shared timeout, so its own report says whether
+    // both ran and passed; running them again would prove nothing more.
+    const suite = resolve(fixtures, "suite.junit.xml");
+    const output = await requireResult("SDK suite", 0, [
+      "--reporter=junit",
+      `--reporter-outfile=${suite}`,
+    ]);
+    const cases = readReport("SDK suite", suite, output);
+    for (const journey of COPY_JOURNEYS) {
+      const reported = cases.filter(({ name }) => name === journey);
+      if (JSON.stringify(reported) !== JSON.stringify([{ name: journey, failure: null }])) {
+        throw new Error(
+          `SDK suite: the copy journey "${journey}" owes one pass and the runner reported ${JSON.stringify(reported)}; if it was renamed in tests/client.test.ts, rename it in COPY_JOURNEYS, otherwise restore it, then re-run \`bun scripts/test.ts\` from sdks/typescript`,
+        );
+      }
+    }
+
     const delayed = resolve(fixtures, "delayed.test.ts");
     writeFileSync(
       delayed,
