@@ -1,0 +1,3 @@
+$ onetaskgraph task copy drafts:launch-checklist --to tracker
+onetaskgraph: nothing was copied: drafts:launch-checklist holds a valid review, and source tracker drops link titles, so copying [rollout guide](https://example.com/rollout "Read this first") would void that review
+next: remove the title from that link, review the task again, and copy again.
