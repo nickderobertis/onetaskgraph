@@ -73,12 +73,30 @@ fn parser(body: &str) -> Parser<'_> {
 /// `[text](destination "title")` — however the body spells it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TitledLink {
+    text: String,
+    destination: String,
+    /// Never empty: only [`titled_links`] builds one, from a link that has a title.
+    title: String,
+}
+
+impl TitledLink {
     /// What the link says, without its inline styling.
-    pub text: String,
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
     /// Where it points.
-    pub destination: String,
+    #[must_use]
+    pub fn destination(&self) -> &str {
+        &self.destination
+    }
+
     /// Its title, which is never empty.
-    pub title: String,
+    #[must_use]
+    pub fn title(&self) -> &str {
+        &self.title
+    }
 }
 
 impl std::fmt::Display for TitledLink {

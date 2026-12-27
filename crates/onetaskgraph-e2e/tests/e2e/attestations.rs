@@ -3339,7 +3339,7 @@ impl Plan {
         let configured: Value = serde_json::from_str(&configured).expect("its sources, as JSON");
         let settings = configured["sources"]["linear"]["config"].clone();
         assert!(settings.is_object(), "the Linear settings: {configured}");
-        let binary = path(&onetaskgraph_e2e_support::binary());
+        let binary = path(onetaskgraph_e2e_support::binary());
         let mut command = vec![path(&proxy), path(&log)];
         command.extend(arguments.iter().map(|argument| (*argument).to_owned()));
         command.extend([binary, "plugin-serve".to_owned(), "linear".to_owned()]);
@@ -3414,6 +3414,20 @@ fn a_reviewed_titled_link_is_refused_by_a_linear_copy_until_its_title_is_gone() 
         &titled,
         &title_refusal(&titled),
     );
+    // A source read through the local cache answers for its backend as the source itself does.
+    plan.refuses_dropping_titles(
+        &[
+            "--set",
+            "sources.linear.cache.enabled=true",
+            "task",
+            "copy",
+            &titled,
+            "--to",
+            "linear",
+        ],
+        &titled,
+        &title_refusal(&titled),
+    );
 
     // Its title gone and nothing else, the review is void, and is still void where it lands.
     plan.hand_edit("tasks", &titled, " \"Rollout notes\"", "");
@@ -3439,7 +3453,7 @@ fn every_reviewed_item_and_link_a_copy_would_drop_a_title_of_is_named() {
     std::fs::write(
         plan.notes.join("documents").join("links.md"),
         "---\ntitle: Links\nproject: launch\n---\n\
-         See [the *whole* guide][guide], [plain](https://example.com/plain), \
+         See [the *whole*\n`setup` guide][guide], [plain](https://example.com/plain), \
          `[code](https://example.com/code \"Code\")`, \
          ![chart](https://example.com/chart.png \"Chart\") and \
          [the FAQ](https://example.com/faq 'Asked often').\n\n\
@@ -3457,7 +3471,7 @@ fn every_reviewed_item_and_link_a_copy_would_drop_a_title_of_is_named() {
     plan.attest("document", "notes:links");
     plan.attest("project", "notes:titled-plan");
 
-    let links = "[the whole guide](https://example.com/guide \"The guide\"), \
+    let links = "[the whole setup guide](https://example.com/guide \"The guide\"), \
                  [the FAQ](https://example.com/faq \"Asked often\")";
     plan.refuses_dropping_titles(
         &["document", "copy", "notes:links", "--to", "linear"],
@@ -3484,20 +3498,21 @@ fn every_reviewed_item_and_link_a_copy_would_drop_a_title_of_is_named() {
          review\n\
          next: remove the title from that link, review the project again, and copy again.",
     );
-    let refused = plan.exits(
-        &[
-            "project",
-            "copy",
-            "notes:launch",
-            "--to",
-            "linear",
-            "--documents",
-            "--no-interactive",
-        ],
-        1,
-    );
+    let both = [
+        "project",
+        "copy",
+        "notes:launch",
+        "--to",
+        "linear",
+        "--documents",
+        "--no-interactive",
+    ];
+    // Several items may be bound for several sources, so the failure names none of them.
+    let failure = plan.json_exiting(&both, 1);
+    assert_eq!(failure["failure"]["kind"], "link-titles-dropped");
+    assert_eq!(failure["failure"]["source"], Value::Null);
     assert_eq!(
-        stderr(&refused).trim_end(),
+        stderr(&plan.exits(&both, 1)).trim_end(),
         format!(
             "onetaskgraph: nothing was copied: {titled} holds a valid review, and source linear \
              drops link titles, so copying {TITLED} would void that review; notes:links holds a \
