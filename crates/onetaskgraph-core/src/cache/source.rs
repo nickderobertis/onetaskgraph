@@ -1009,6 +1009,11 @@ impl TaskSource for CachedSource {
     fn stores_file_assets(&self) -> bool {
         self.inner.stores_file_assets()
     }
+
+    fn drops_link_titles(&self) -> bool {
+        self.inner.drops_link_titles()
+    }
+
     fn adopts_into(&self) -> bool {
         self.inner.adopts_into()
     }

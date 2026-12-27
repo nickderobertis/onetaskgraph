@@ -48,11 +48,7 @@ pub fn canonical_markdown(body: &str) -> Value {
 /// written under a label of its own. No digest is taken over this form; a copy compares with it.
 #[must_use]
 pub fn canonical_markdown_relabelled(body: &str, relabelled: &dyn Fn(&str, &str) -> bool) -> Value {
-    let events: Vec<Event<'_>> = Parser::new_ext(
-        body,
-        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
-    )
-    .collect();
+    let events: Vec<Event<'_>> = parser(body).collect();
     let mut writer = Writer {
         relabelled: Some(relabelled),
         ..Writer::default()
@@ -63,6 +59,71 @@ pub fn canonical_markdown_relabelled(body: &str, relabelled: &dyn Fn(&str, &str)
     }
     writer.close_implicit();
     Value::Array(writer.tokens)
+}
+
+/// `body` as the form reads it.
+fn parser(body: &str) -> Parser<'_> {
+    Parser::new_ext(
+        body,
+        Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS,
+    )
+}
+
+/// One Markdown link with a title, displayed as the inline link it reads as —
+/// `[text](destination "title")` — however the body spells it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TitledLink {
+    /// What the link says, without its inline styling.
+    pub text: String,
+    /// Where it points.
+    pub destination: String,
+    /// Its title, which is never empty.
+    pub title: String,
+}
+
+impl std::fmt::Display for TitledLink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            formatter,
+            "[{}]({} \"{}\")",
+            self.text, self.destination, self.title
+        )
+    }
+}
+
+/// Every link of `body` with a title, in order, as [`canonical_markdown`] reads its links: a
+/// reference-style link takes its definition's title, and nothing inside code is a link. An
+/// image's own title is not one.
+#[must_use]
+pub fn titled_links(body: &str) -> Vec<TitledLink> {
+    let mut links = Vec::new();
+    let mut open: Option<TitledLink> = None;
+    for event in parser(body) {
+        match event {
+            Event::Start(Tag::Link {
+                dest_url, title, ..
+            }) if !title.is_empty() => {
+                open = Some(TitledLink {
+                    text: String::new(),
+                    destination: dest_url.into_string(),
+                    title: title.into_string(),
+                });
+            }
+            Event::End(TagEnd::Link) => links.extend(open.take()),
+            Event::Text(text) | Event::Code(text) => {
+                if let Some(link) = &mut open {
+                    link.text.push_str(&text);
+                }
+            }
+            Event::SoftBreak | Event::HardBreak => {
+                if let Some(link) = &mut open {
+                    link.text.push(' ');
+                }
+            }
+            _ => {}
+        }
+    }
+    links
 }
 
 /// The inline styles in force, each counted so a span nested in one of its own kind closes

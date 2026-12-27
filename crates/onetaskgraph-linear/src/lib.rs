@@ -5117,6 +5117,10 @@ impl TaskSource for LinearSource {
     fn stores_file_assets(&self) -> bool {
         true
     }
+    // Measured by the live lane's `a titled link` probe (`tests/live.rs`).
+    fn drops_link_titles(&self) -> bool {
+        true
+    }
     /// A plan held as an issue can be any issue, so `--into` adopts one; a plan held as a
     /// Linear project cannot.
     fn adopts_into(&self) -> bool {
