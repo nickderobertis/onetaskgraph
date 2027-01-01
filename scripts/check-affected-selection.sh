@@ -30,7 +30,25 @@
 # A project graph that looks right and selects wrong is the expensive failure here, so
 # this makes real edits in a scratch clone, commits them, and runs the real affected
 # selection against them. Reading nx.json and reasoning about it does not prove anything.
+#
+#   scripts/check-affected-selection.sh [--contract-case]
+#
+# `--contract-case` stops after the first selection. scripts/check-line-reads.sh asks for it: it
+# reads the plugin set back out of that case's report, which names every plugin, and the other
+# cases are gated by this script's own run in `workspace:test`.
 set -euo pipefail
+
+contract_case_only=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--contract-case) contract_case_only=true ;;
+  *)
+    echo "check-affected-selection: usage: scripts/check-affected-selection.sh [--contract-case]" >&2
+    echo "check-affected-selection: next: run it with no argument for every selection" >&2
+    exit 2
+    ;;
+esac
+readonly contract_case_only
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly ROOT
@@ -236,6 +254,10 @@ expect_selected "editing the contract crate" onetaskgraph-core "$selection"
 expect_selected "editing the contract crate" onetaskgraph "$selection"
 report_on_failure "editing onetaskgraph-plugin-api" "$selection" "$before"
 reset_scratch
+if "$contract_case_only"; then
+  [ "$failures" -eq 0 ] || exit 1
+  exit 0
+fi
 
 # 2. The engine changed, and no plugin can see it.
 selection="$(select_after_editing crates/onetaskgraph-core/src/registry.rs)"
