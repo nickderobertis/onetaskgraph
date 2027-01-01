@@ -1780,6 +1780,26 @@ them do; this is the inventory of what is owed, not a status board.
      the title removed it copies, its review void at both ends until it is reviewed again; and one
      with no review, one into a source that keeps titles or a stdio plugin declaring nothing, and
      `--update-fields status` over a counterpart copy as before.
+187. `document list` and `project list` naming no project answer, on a GitHub board of more than
+     1,000 issues, the very items and fields a read of the whole board does — a draft titled as a
+     document, an item GitHub's title index left out, one added a moment ago that no index has, and
+     one the board's own items are behind on among them — in one order a page at a time, sending no
+     page of the board or of its whole issue search; a text more than 1,000 issues hold is answered
+     whole; and a list GitHub cannot give whole is refused saying it would be incomplete.
+     `github-unscoped-list-seconds` holds the slower of the two, each request charged its recorded
+     latency once, and a kind of request with none recorded fails the journey naming it.
+188. A first copy of a plan whose tasks each name a repository of their own files each in its own,
+     asking the board for every repository in one request; one GitHub does not know refuses the copy
+     as it refuses that task alone, leaving nothing on the board.
+189. With a Linear source's cache on, `task find` and `task show-many` are batched as they are with
+     it off, at most 50 reads to a request: each search answers as it does alone, one Linear refuses
+     ends alone, searches it would be sent alike are sent once, and the cache afterwards holds what
+     single reads leave.
+190. On a fresh engine that has listed nothing, `Engine::task_details` answers each ticket's
+     projected board fields as a narrowed listing does, a person's later edit of one included, and
+     `TaskSource::projected_fields` then answers the same, the board having been sent only reads of
+     the tickets asked for — with the cache off, on, and filled by an earlier process before the
+     edit; a Linear source, projecting onto no field, has none to answer.
 
 ## The public boundary
 
