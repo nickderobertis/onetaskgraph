@@ -264,8 +264,8 @@ impl PlanBoard {
         self
     }
 
-    /// An engine linked as a Rust caller links one: a process of its own, holding only what the
-    /// cache directory does.
+    /// An engine linked as a Rust caller links one, built afresh: it starts with only what the
+    /// cache directory holds.
     pub fn engine(&self) -> Engine {
         linked(&self.sandbox)
     }

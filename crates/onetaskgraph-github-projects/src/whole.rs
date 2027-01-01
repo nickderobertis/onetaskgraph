@@ -46,12 +46,12 @@ const MOVED_BATCH: usize = 25;
 /// [`WholeProject::context`].
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Context {
-    /// The node id of this board.
-    board: String,
+    /// The node id of this board, where a card on it was answered.
+    board: Option<NativeId>,
     /// Every item GitHub listed, the project among them, by its id.
-    items: BTreeMap<String, Marked>,
+    items: BTreeMap<NativeId, Marked>,
     /// Every issue outside the project something in it is blocked by, by its id.
-    fars: BTreeMap<String, Far>,
+    fars: BTreeMap<NativeId, Far>,
 }
 
 /// What an item was when it was read, and what it was read as.
@@ -71,10 +71,10 @@ struct Mark {
     updated: DateTime<Utc>,
     standing: Standing,
     /// Each of its cards, with when it last changed.
-    cards: Vec<(String, DateTime<Utc>)>,
+    cards: Vec<(NativeId, DateTime<Utc>)>,
     /// The `Status` option and the `Priority` option it sits in, each by id and name.
-    options: [Option<(String, String)>; 2],
-    blockers: Vec<String>,
+    options: [Option<(NativeId, String)>; 2],
+    blockers: Vec<NativeId>,
     settled: Settled,
 }
 
@@ -126,7 +126,7 @@ enum Kind {
 struct Far {
     kind: ItemKind,
     edited: Option<DateTime<Utc>>,
-    parent: Option<String>,
+    parent: Option<NativeId>,
     sub_issues: u64,
     settled: bool,
 }
@@ -161,17 +161,22 @@ impl Record {
 /// comments of every one that may be a document.
 #[derive(Default)]
 struct Gathered {
-    board: String,
-    order: Vec<String>,
-    items: BTreeMap<String, Item>,
-    comments: BTreeMap<String, Vec<DocumentComment>>,
-    fars: BTreeMap<String, Far>,
+    board: Option<NativeId>,
+    order: Vec<NativeId>,
+    items: BTreeMap<NativeId, Item>,
+    comments: BTreeMap<NativeId, Vec<DocumentComment>>,
+    fars: BTreeMap<NativeId, Far>,
 }
 
 fn malformed(message: impl Into<String>) -> SourceError {
     SourceError::Malformed {
         message: message.into(),
     }
+}
+
+/// The id `node` carries.
+fn id_of(node: &Value) -> Result<NativeId, SourceError> {
+    required_str(node, "id").map(NativeId::from)
 }
 
 fn nodes<'a>(value: &'a Value, pointer: &str) -> Result<&'a Vec<Value>, SourceError> {
@@ -203,9 +208,9 @@ fn required_time(node: &Value, field: &str) -> Result<DateTime<Utc>, SourceError
 }
 
 /// The option a `PlanValue` names, by its id and its name.
-fn option(value: &Value) -> Option<(String, String)> {
+fn option(value: &Value) -> Option<(NativeId, String)> {
     Some((
-        value.get("optionId")?.as_str()?.to_owned(),
+        NativeId::from(value.get("optionId")?.as_str()?),
         value.get("name")?.as_str()?.to_owned(),
     ))
 }
@@ -236,10 +241,10 @@ fn reshaped(node: &Value) -> Result<Value, SourceError> {
 
 /// The edges of `id`: to each of `blockers`, whose kinds `kinds` gives, then `recorded`.
 fn edges(
-    id: &str,
+    id: &NativeId,
     near: ItemKind,
-    blockers: &[String],
-    kinds: &BTreeMap<String, ItemKind>,
+    blockers: &[NativeId],
+    kinds: &BTreeMap<NativeId, ItemKind>,
     recorded: Vec<DependencyEdge>,
 ) -> Result<Vec<DependencyEdge>, SourceError> {
     blockers
@@ -247,10 +252,10 @@ fn edges(
         .map(|far| {
             let kind = kinds
                 .get(far)
-                .ok_or_else(|| malformed(format!("GitHub answered nothing of issue {far}")))?;
+                .ok_or_else(|| malformed(format!("GitHub answered nothing of issue {}", far.0)))?;
             Ok(DependencyEdge {
-                from: DependencyEndpoint::from_native(NativeId(id.to_owned()), near),
-                to: DependencyEndpoint::from_native(NativeId(far.clone()), *kind),
+                from: DependencyEndpoint::from_native(id.clone(), near),
+                to: DependencyEndpoint::from_native(far.clone(), *kind),
                 kind: DependencyKind::Blocks,
             })
         })
@@ -341,12 +346,10 @@ impl GitHubProjectsSource {
         viewer: &str,
         root: bool,
     ) -> Result<(), SourceError> {
-        let id = required_str(node, "id")?.to_owned();
+        let id = id_of(node)?;
         let item = self.item(node, root).await?;
-        if gathered.board.is_empty()
-            && let Some(board) = self.board_of(node)?
-        {
-            gathered.board = board;
+        if gathered.board.is_none() {
+            gathered.board = self.board_of(node)?;
         }
         if item.record.kind() == Kind::Document && node.get("comments").is_some() {
             let comments = self.comments_of(node, &id, viewer).await?;
@@ -360,11 +363,9 @@ impl GitHubProjectsSource {
     }
 
     /// The node id of this board, as a card of `node` on it names it.
-    fn board_of(&self, node: &Value) -> Result<Option<String>, SourceError> {
+    fn board_of(&self, node: &Value) -> Result<Option<NativeId>, SourceError> {
         self.board_entry(nodes(node, "/projectItems/nodes")?)
-            .map(|card| {
-                required_str(card.get("project").unwrap_or(&Value::Null), "id").map(str::to_owned)
-            })
+            .map(|card| id_of(card.get("project").unwrap_or(&Value::Null)))
             .transpose()
     }
 
@@ -372,11 +373,11 @@ impl GitHubProjectsSource {
     async fn comments_of(
         &self,
         node: &Value,
-        id: &str,
+        id: &NativeId,
         viewer: &str,
     ) -> Result<Vec<DocumentComment>, SourceError> {
         let mut comments = Vec::new();
-        let mut page = comment_page(node, id, None)?;
+        let mut page = comment_page(node, id.as_str(), None)?;
         loop {
             comments.extend(
                 page.items
@@ -392,38 +393,37 @@ impl GitHubProjectsSource {
                     json!({"id": id, "first": MAX_PAGE_SIZE, "after": after.0}),
                 )
                 .await?;
-            page = comment_page(&data["node"], id, Some(&after.0))?;
+            page = comment_page(&data["node"], id.as_str(), Some(&after.0))?;
         }
     }
 
     /// One item as an answer carrying it whole gives it.
     async fn item(&self, node: &Value, root: bool) -> Result<Item, SourceError> {
-        let id = required_str(node, "id")?;
+        let id = id_of(node)?;
         let resolved = self.resolve_issue_as(&reshaped(node)?, false).await?;
         let cards = nodes(node, "/projectItems/nodes")?;
         let own = self.board_entry(cards);
         let blocked = node
             .get("blockedBy")
-            .ok_or_else(|| malformed(format!("GitHub issue {id} has no blockedBy")))?;
+            .ok_or_else(|| malformed(format!("GitHub issue {} has no blockedBy", id.0)))?;
         let more_blockers = required_bool(&blocked["pageInfo"], "hasNextPage")?;
         let blockers = if more_blockers {
-            self.native_dependency_ids(&NativeId(id.to_owned())).await?
+            self.native_dependency_ids(&id)
+                .await?
+                .into_iter()
+                .map(NativeId)
+                .collect()
         } else {
             nodes(blocked, "/nodes")?
                 .iter()
-                .map(|far| required_str(far, "id").map(str::to_owned))
+                .map(id_of)
                 .collect::<Result<_, _>>()?
         };
         let edited = optional_time(node, "lastEditedAt")?;
         let updated = required_time(node, "updatedAt")?;
-        let cards: Vec<(String, DateTime<Utc>)> = cards
+        let cards: Vec<(NativeId, DateTime<Utc>)> = cards
             .iter()
-            .map(|card| {
-                Ok((
-                    required_str(card, "id")?.to_owned(),
-                    required_time(card, "updatedAt")?,
-                ))
-            })
+            .map(|card| Ok((id_of(card)?, required_time(card, "updatedAt")?)))
             .collect::<Result<_, SourceError>>()?;
         // A card past the page this read carries is one whose time it does not show, and so is a
         // blocker.
@@ -493,51 +493,48 @@ impl GitHubProjectsSource {
         held: &WholeProject,
         context: &Context,
     ) -> Result<Option<Gathered>, SourceError> {
-        let documents: Vec<&str> = held
-            .documents
-            .iter()
-            .map(|document| document.id.as_str())
-            .collect();
-        let labels: BTreeMap<&str, &Label> = held
+        let documents: Vec<&NativeId> =
+            held.documents.iter().map(|document| &document.id).collect();
+        let labels: BTreeSet<&NativeId> = held
             .tasks
             .iter()
             .flat_map(|task| &task.labels)
             .chain(&held.project.labels)
-            .map(|label| (label.id.as_str(), label))
+            .map(|label| &label.id)
             .collect();
         // Asked for whole beside the rest: its times prove nothing, so nothing held of it does.
-        let unsettled: Vec<&str> = context
+        let unsettled: Vec<&NativeId> = context
             .items
             .iter()
             .filter(|(_, held)| match held.kind {
                 Kind::Document => held.mark.settled == Settled::Nothing,
                 _ => held.mark.settled != Settled::Whole,
             })
-            .map(|(id, _)| id.as_str())
+            .map(|(id, _)| id)
             .collect();
         let slots = documents.len() + labels.len() + context.fars.len() + unsettled.len();
-        if slots > MOST_SLOTS || context.board.is_empty() {
+        let Some(board) = context.board.as_ref().filter(|_| slots <= MOST_SLOTS) else {
             return Ok(None);
-        }
+        };
         let held_items = context.items.len();
         let first = if held_items > PLAN_PAGE_SIZE as usize {
             MAX_PAGE_SIZE
         } else {
             PLAN_PAGE_SIZE
         };
-        let label_ids: Vec<&str> = labels.keys().copied().collect();
-        let far_ids: Vec<&str> = context.fars.keys().map(String::as_str).collect();
+        let label_ids: Vec<&NativeId> = labels.into_iter().collect();
+        let far_ids: Vec<&NativeId> = context.fars.keys().collect();
         let mut gathered = Gathered {
-            board: context.board.clone(),
+            board: Some(board.clone()),
             ..Gathered::default()
         };
-        let mut listed: Vec<(String, Value)> = Vec::new();
+        let mut listed: Vec<(NativeId, Value)> = Vec::new();
         let mut asked: Option<Value> = None;
         let mut after: Option<String> = None;
         loop {
             let mut variables = plan_variables();
             variables.insert("id".into(), json!(held.project.id));
-            variables.insert("board".into(), json!(context.board));
+            variables.insert("board".into(), json!(board));
             for (at, held) in ["statusHeld", "priorityHeld"].into_iter().enumerate() {
                 let sits = |held: &Marked| held.mark.options[at].is_some();
                 variables.insert(held.into(), json!(context.items.values().any(sits)));
@@ -569,10 +566,10 @@ impl GitHubProjectsSource {
                 return Ok(None);
             };
             if listed.is_empty() {
-                listed.push((required_str(root, "id")?.to_owned(), root.clone()));
+                listed.push((id_of(root)?, root.clone()));
             }
             for node in nodes(root, "/subIssues/nodes")? {
-                listed.push((required_str(node, "id")?.to_owned(), node.clone()));
+                listed.push((id_of(node)?, node.clone()));
             }
             let next = next_cursor(&root["subIssues"])?;
             asked.get_or_insert(data);
@@ -588,7 +585,7 @@ impl GitHubProjectsSource {
                 .filter(|node| node.get("id").is_some())
         };
         let options = options(&asked["board"])?;
-        let renamed: BTreeMap<&str, Option<Label>> = label_ids
+        let renamed: BTreeMap<&NativeId, Option<Label>> = label_ids
             .iter()
             .enumerate()
             .map(|(at, id)| Ok((*id, slot("label", at).map(label_of).transpose()?)))
@@ -602,15 +599,15 @@ impl GitHubProjectsSource {
                         == (&was.edited, &was.parent, was.sub_issues)
                 })
             {
-                gathered.fars.insert((*id).to_owned(), was.clone());
+                gathered.fars.insert((*id).clone(), was.clone());
             }
         }
-        let fresh: BTreeMap<&str, &Value> = unsettled
+        let fresh: BTreeMap<&NativeId, &Value> = unsettled
             .iter()
             .enumerate()
             .filter_map(|(at, id)| Some((*id, slot("item", at)?)))
             .collect();
-        let answered: BTreeMap<&str, &Value> = documents
+        let answered: BTreeMap<&NativeId, &Value> = documents
             .iter()
             .enumerate()
             .filter_map(|(at, id)| Some((*id, slot("document", at)?)))
@@ -618,13 +615,13 @@ impl GitHubProjectsSource {
         let was = Held::of(held);
         let mut moved = Vec::new();
         for (id, node) in &listed {
-            let root = *id == held.project.id.0;
-            if let Some(whole) = fresh.get(id.as_str()) {
+            let root = *id == held.project.id;
+            if let Some(whole) = fresh.get(id) {
                 self.gather(&mut gathered, whole, viewer, root).await?;
                 continue;
             }
             let kept = match context.items.get(id).map(|held| (&held.mark, held.kind)) {
-                Some((mark, Kind::Document)) => match answered.get(id.as_str()) {
+                Some((mark, Kind::Document)) => match answered.get(id) {
                     Some(now) => {
                         let kept = self.kept_document(&was, id, mark, node, now)?;
                         if kept.is_some() {
@@ -643,7 +640,7 @@ impl GitHubProjectsSource {
                 Some(item) => {
                     gathered.items.insert(id.clone(), item);
                 }
-                None => moved.push(id.as_str()),
+                None => moved.push(id),
             }
         }
         for batch in moved.chunks(MOVED_BATCH) {
@@ -659,13 +656,13 @@ impl GitHubProjectsSource {
                     .get(format!("item{at}"))
                     .filter(|node| node.get("id").is_some())
                 {
-                    let root = *id == held.project.id.0;
+                    let root = **id == held.project.id;
                     let item = self.item(node, root).await?;
                     if item.record.kind() == Kind::Document {
                         let comments = self.comments_of(node, id, viewer).await?;
-                        gathered.comments.insert((*id).to_owned(), comments);
+                        gathered.comments.insert((*id).clone(), comments);
                     }
-                    gathered.items.insert((*id).to_owned(), item);
+                    gathered.items.insert((*id).clone(), item);
                 }
             }
         }
@@ -677,7 +674,7 @@ impl GitHubProjectsSource {
     fn kept_document(
         &self,
         was: &Held<'_>,
-        id: &str,
+        id: &NativeId,
         mark: &Mark,
         node: &Value,
         now: &Value,
@@ -717,19 +714,18 @@ impl GitHubProjectsSource {
     /// Learn the kind of every issue outside the project that something in it is blocked by and
     /// `gathered` does not know yet, together.
     async fn know_fars(&self, gathered: &mut Gathered) -> Result<(), SourceError> {
-        let wanted: BTreeSet<String> = gathered
+        let wanted: BTreeSet<NativeId> = gathered
             .items
             .values()
             .filter(|item| matches!(item.record, Record::Project(..) | Record::Task(..)))
             .flat_map(|item| &item.mark.blockers)
-            .filter(|far| !gathered.items.contains_key(*far))
+            .filter(|far| !gathered.items.contains_key(far))
             .cloned()
             .collect();
         gathered.fars.retain(|far, _| wanted.contains(far));
-        let unknown: Vec<&str> = wanted
+        let unknown: Vec<&NativeId> = wanted
             .iter()
-            .filter(|far| !gathered.fars.contains_key(*far))
-            .map(String::as_str)
+            .filter(|far| !gathered.fars.contains_key(far))
             .collect();
         for batch in unknown.chunks(MOVED_BATCH) {
             let mut variables = Map::new();
@@ -739,9 +735,10 @@ impl GitHubProjectsSource {
                 .await?;
             for (at, id) in batch.iter().enumerate() {
                 let node = &data[format!("unknown{at}")];
-                let known = far(node, related_kind(node, self.sub_issues)?)?
-                    .ok_or_else(|| malformed(format!("GitHub answered nothing of issue {id}")))?;
-                gathered.fars.insert((*id).to_owned(), known);
+                let known = far(node, related_kind(node, self.sub_issues)?)?.ok_or_else(|| {
+                    malformed(format!("GitHub answered nothing of issue {}", id.0))
+                })?;
+                gathered.fars.insert((*id).clone(), known);
             }
         }
         Ok(())
@@ -757,7 +754,7 @@ impl GitHubProjectsSource {
             mut comments,
             fars,
         } = gathered;
-        let mut kinds: BTreeMap<String, ItemKind> = fars
+        let mut kinds: BTreeMap<NativeId, ItemKind> = fars
             .iter()
             .map(|(id, far)| (id.clone(), far.kind))
             .collect();
@@ -789,18 +786,17 @@ impl GitHubProjectsSource {
             let Some(Item { mark, record }) = items.remove(&id) else {
                 continue;
             };
-            let native = NativeId(id.clone());
             let kind = record.kind();
             let mut edged_as = |near, recorded| {
                 if let Some(far) = mark
                     .blockers
                     .iter()
-                    .find(|far| documents_here.contains(*far))
+                    .find(|far| documents_here.contains(far))
                 {
-                    return Err(document_far_end(far));
+                    return Err(document_far_end(far.as_str()));
                 }
                 edged.insert(
-                    native.clone(),
+                    id.clone(),
                     edges(&id, near, &mark.blockers, &kinds, recorded)?,
                 );
                 Ok(())
@@ -816,9 +812,10 @@ impl GitHubProjectsSource {
                 }
                 Record::Document(document) => {
                     if mark.settled != Settled::Nothing {
-                        marks.insert(native.clone(), seen_mark(&mark.title, mark.edited));
+                        marks.insert(id.clone(), seen_mark(&mark.title, mark.edited));
                     }
-                    said.insert(native, comments.remove(&id).unwrap_or_default());
+                    let own = comments.remove(&id).unwrap_or_default();
+                    said.insert(id.clone(), own);
                     documents.push(document);
                 }
                 Record::OffBoard => {}
@@ -904,8 +901,8 @@ impl GitHubProjectsSource {
 /// What a held project holds, by id.
 struct Held<'a> {
     project: &'a onetaskgraph_plugin_api::Project,
-    tasks: BTreeMap<&'a str, &'a Task>,
-    documents: BTreeMap<&'a str, &'a Document>,
+    tasks: BTreeMap<&'a NativeId, &'a Task>,
+    documents: BTreeMap<&'a NativeId, &'a Document>,
     edges: &'a BTreeMap<NativeId, Vec<DependencyEdge>>,
 }
 
@@ -913,15 +910,11 @@ impl<'a> Held<'a> {
     fn of(held: &'a WholeProject) -> Self {
         Self {
             project: &held.project,
-            tasks: held
-                .tasks
-                .iter()
-                .map(|task| (task.id.as_str(), task))
-                .collect(),
+            tasks: held.tasks.iter().map(|task| (&task.id, task)).collect(),
             documents: held
                 .documents
                 .iter()
-                .map(|document| (document.id.as_str(), document))
+                .map(|document| (&document.id, document))
                 .collect(),
             edges: &held.edges,
         }
@@ -931,16 +924,16 @@ impl<'a> Held<'a> {
     /// or `None` when anything else of it has moved.
     fn kept(
         &self,
-        id: &str,
+        id: &NativeId,
         kind: Kind,
         mark: &Mark,
         node: &Value,
-        options: &BTreeMap<String, String>,
-        renamed: &BTreeMap<&str, Option<Label>>,
+        options: &BTreeMap<NativeId, String>,
+        renamed: &BTreeMap<&NativeId, Option<Label>>,
     ) -> Result<Option<Item>, SourceError> {
-        let cards: Vec<(&str, DateTime<Utc>)> = nodes(node, "/p/n")?
+        let cards: Vec<(NativeId, DateTime<Utc>)> = nodes(node, "/p/n")?
             .iter()
-            .map(|card| Ok((required_str(card, "id")?, required_time(card, "u")?)))
+            .map(|card| Ok((id_of(card)?, required_time(card, "u")?)))
             .collect::<Result<_, SourceError>>()?;
         let named = mark
             .options
@@ -951,10 +944,7 @@ impl<'a> Held<'a> {
             || optional_time(node, "e")? != mark.edited
             || required_time(node, "u")? != mark.updated
             || Standing::of(optional_str(node, "s")?, optional_str(node, "r")?) != mark.standing
-            || !cards
-                .iter()
-                .copied()
-                .eq(mark.cards.iter().map(|(id, at)| (id.as_str(), *at)))
+            || cards != mark.cards
             || !named
             || required_bool(&node["b"]["i"], "hasNextPage")?;
         if moved {
@@ -963,20 +953,20 @@ impl<'a> Held<'a> {
         let relabelled = |labels: &[Label]| -> Option<Vec<Label>> {
             labels
                 .iter()
-                .map(|label| renamed.get(label.id.as_str()).cloned().flatten())
+                .map(|label| renamed.get(&label.id).cloned().flatten())
                 .collect()
         };
         // What its body records follows what the board says blocks it.
         let recorded = || {
             self.edges
-                .get(&NativeId(id.to_owned()))?
+                .get(id)?
                 .get(mark.blockers.len()..)
                 .map(<[DependencyEdge]>::to_vec)
         };
         let record = match kind {
             Kind::Project => relabelled(&self.project.labels)
                 .zip(recorded())
-                .filter(|_| self.project.id.0 == id)
+                .filter(|_| self.project.id == *id)
                 .map(|(labels, recorded)| {
                     let project = onetaskgraph_plugin_api::Project {
                         labels,
@@ -1003,7 +993,7 @@ impl<'a> Held<'a> {
             mark: Mark {
                 blockers: nodes(node, "/b/n")?
                     .iter()
-                    .map(|far| required_str(far, "id").map(str::to_owned))
+                    .map(id_of)
                     .collect::<Result<_, _>>()?,
                 ..mark.clone()
             },
@@ -1029,7 +1019,7 @@ fn plan_variables() -> Map<String, Value> {
 }
 
 /// Bind a slot called `name` to each of `ids`.
-fn slotted(variables: &mut Map<String, Value>, name: &str, ids: &[&str]) {
+fn slotted(variables: &mut Map<String, Value>, name: &str, ids: &[&NativeId]) {
     for (at, id) in ids.iter().enumerate() {
         variables.insert(format!("{name}{at}"), json!(id));
     }
@@ -1041,17 +1031,12 @@ fn viewer(data: &Value) -> Result<&str, SourceError> {
 }
 
 /// What each option of the board's `Status` and `Priority` fields is called now, by its id.
-fn options(board: &Value) -> Result<BTreeMap<String, String>, SourceError> {
+fn options(board: &Value) -> Result<BTreeMap<NativeId, String>, SourceError> {
     ["status", "priority"]
         .iter()
         .filter_map(|field| board.pointer(&format!("/{field}/options"))?.as_array())
         .flatten()
-        .map(|option| {
-            Ok((
-                required_str(option, "id")?.to_owned(),
-                required_str(option, "name")?.to_owned(),
-            ))
-        })
+        .map(|option| Ok((id_of(option)?, required_str(option, "name")?.to_owned())))
         .collect()
 }
 
@@ -1072,7 +1057,7 @@ fn far(node: &Value, kind: ItemKind) -> Result<Option<Far>, SourceError> {
     Ok(Some(Far {
         kind,
         edited,
-        parent: optional_str(node.get("parent").unwrap_or(&Value::Null), "id")?.map(str::to_owned),
+        parent: optional_str(node.get("parent").unwrap_or(&Value::Null), "id")?.map(NativeId::from),
         sub_issues: super::sub_issue_total(node)?,
         settled: settled(node, [edited.or(optional_time(node, "createdAt")?)])?,
     }))

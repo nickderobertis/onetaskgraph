@@ -3324,6 +3324,7 @@ impl GitHubBoard {
         }
     }
 
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] How the loopback board moves its own private state when a body is rewritten, for its request loop and its handle alike; it can only be a method of `GitHubBoard`, which lives here for the reason recorded on that type.
     /// Write `body` onto the issue `id`, moving its `updatedAt` and, as GitHub does for a body
     /// alone, its `lastEditedAt` with it.
     fn rewrite_body(&mut self, id: &Value, body: Value) {

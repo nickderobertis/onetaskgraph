@@ -9,6 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::{GITHUB_BOARD_EPOCH, GITHUB_COMMENTER, GitHubBoard};
 
+// llmlint: ignore[code_lands_in_the_domain_that_owns_it] AGENTS.md puts every loopback server in this shared harness, once, and these are that board's own answers, read from the private state every other answer of `GitHubBoard` is read from, so no suite can give them from outside it; the reason recorded on `GitHubBoard` in fixtures.rs is theirs.
 /// The answer to `query`, when it is one of these.
 pub(super) fn answer(board: &mut GitHubBoard, query: &str, variables: &Value) -> Option<Value> {
     let id = &variables["id"];

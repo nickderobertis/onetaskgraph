@@ -5,6 +5,7 @@
 //! ended, and judges what that run records. In the suite's own run they are tests like the rest,
 //! and the seconds they record there are judged by nothing.
 
+// llmlint: ignore[budgets_reuse_gate_telemetry] The suite's own recordings cannot be judged: taken beside the other suites under coverage, an approval of 0.84 s measured 1.57 s of waiting for a core and a profile, and GitHub's own latency leaves under a fifth of a second of the limit. So the manager of the plan these budgets come from ruled that test-linux times the two alone, with the ordinary binary, in the step that judges them. Both together take under ten seconds.
 // What both suites share of a plan on a board, of which this one uses a part.
 #[allow(dead_code)]
 #[path = "../e2e/plan_board.rs"]
