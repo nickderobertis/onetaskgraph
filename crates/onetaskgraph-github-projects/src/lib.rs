@@ -17398,13 +17398,12 @@ impl TaskSource for GitHubProjectsSource {
                 None => self.whole_board_held().await?,
             };
             let Some(held) = held else {
-                let selective = *query != ProjectQuery::default();
+                let wanted = |item: &Resolved| project_matches(&item.project(), query);
                 let (items, next) = self
                     .listed_page(
                         listing::Listing::Projects,
                         |_| true,
-                        selective,
-                        |item| project_matches(&item.project(), query),
+                        (*query != ProjectQuery::default()).then_some(&wanted),
                         offset,
                         limit,
                     )
@@ -17517,12 +17516,14 @@ impl TaskSource for GitHubProjectsSource {
                         let orphans = query.project == ProjectFilter::Orphans;
                         let selective =
                             query.labels != LabelFilter::default() || query.text.is_some();
+                        let wanted = |item: &Resolved| {
+                            document_matches(&item.document(), query, &query.project)
+                        };
                         let (items, next) = self
                             .listed_page(
                                 listing::Listing::Documents,
                                 |filed| !(orphans && filed),
-                                selective,
-                                |item| document_matches(&item.document(), query, &query.project),
+                                selective.then_some(&wanted),
                                 offset,
                                 limit,
                             )

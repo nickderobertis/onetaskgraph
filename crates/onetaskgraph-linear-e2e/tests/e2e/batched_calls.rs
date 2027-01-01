@@ -300,6 +300,69 @@ fn more_searches_than_one_request_holds_are_sent_in_as_few_as_hold_them() {
     assert_eq!(held, [50, 50, 20], "no request holds more than Linear runs");
 }
 
+#[test]
+fn more_tickets_than_one_request_holds_are_each_read_and_each_updated() {
+    for cache in [false, true] {
+        let tickets: Vec<Value> = (0..120)
+            .map(|n| issue(&format!("N-{n}"), &format!("Ticket {n}"), todo(), json!({})))
+            .collect();
+        let team = Team::holding(tickets, cache);
+        let ids: Vec<String> = (0..120).map(|n| format!("team:N-{n}")).collect();
+        let held = |ran: &Ran| -> Vec<usize> {
+            ran.sent
+                .iter()
+                .filter(|(query, _)| query.contains("issue(id:"))
+                .map(|(query, _)| {
+                    onetaskgraph_linear::graphql::unaliased(query).map_or(1, |(_, count)| count)
+                })
+                .collect()
+        };
+
+        // Each with its comments, in the order asked.
+        let mut show = vec!["task", "show-many"];
+        show.extend(ids.iter().map(String::as_str));
+        let shown = team.ok(&show);
+        assert_eq!(held(&shown), [50, 50, 20], "cache {cache}");
+        let titles: Vec<&Value> = shown.json["details"]
+            .as_array()
+            .expect("details")
+            .iter()
+            .map(|detail| {
+                assert_eq!(detail["comments"], json!([]), "{detail}");
+                &detail["items"][0]["item"]["title"]
+            })
+            .collect();
+        let expected: Vec<String> = (0..120).map(|n| format!("Ticket {n}")).collect();
+        assert_eq!(titles, expected.iter().collect::<Vec<_>>(), "cache {cache}");
+
+        // And each read before it is updated, one that is not there failing alone.
+        let mut updates: Vec<Value> = ids
+            .iter()
+            .take(119)
+            .map(|id| json!({"item": id, "priority": "high"}))
+            .collect();
+        updates.insert(70, json!({"item": "team:N-900", "priority": "high"}));
+        let batch = team.batch(
+            "updates.json",
+            &json!({"schema_version": 1, "updates": updates}),
+        );
+        let ran = team.run(&["task", "update-many", "team", "--input", &batch]);
+        let results = ran.json["results"].as_array().expect("results");
+        for (update, result) in updates.iter().zip(results) {
+            let missing = update["item"] == "team:N-900";
+            let outcome = if missing { "error" } else { "written" };
+            assert_eq!(result["item"], update["item"]);
+            assert_eq!(result["outcome"], outcome, "cache {cache}: {result}");
+        }
+        assert_eq!(results.len(), 120);
+        assert!(
+            held(&ran).iter().all(|count| *count <= 50),
+            "cache {cache}: {:?}",
+            held(&ran)
+        );
+    }
+}
+
 /// Every file under `directory`, by its path there, as JSON.
 fn kept(directory: &std::path::Path) -> std::collections::BTreeMap<String, Value> {
     fn walk(

@@ -305,18 +305,17 @@ impl Found {
 }
 
 impl GitHubProjectsSource {
-    /// One page of the board's projects or documents: the items `wanted` keeps of those
-    /// `belongs` admits by whether they are filed under a project, from `offset`, at most
-    /// `limit` of them.
+    /// One page of the board's projects or documents: of those `belongs` admits by whether they
+    /// are filed under a project, the ones `wanted` keeps — every one, for none — from `offset`,
+    /// at most `limit` of them.
     ///
-    /// The rows are found once a command; each item is read whole only when a page holds it — or,
-    /// for a `wanted` that reads more of an item than its kind, as `selective` says, when it may.
+    /// The rows are found once a command, and each item is read whole only when a page holds it.
+    /// A `wanted` decides by more of an item than its kind, so it reads every one whole first.
     pub(super) async fn listed_page(
         &self,
         listing: Listing,
         belongs: impl Fn(bool) -> bool,
-        selective: bool,
-        wanted: impl Fn(&Resolved) -> bool,
+        wanted: Option<&(dyn Fn(&Resolved) -> bool + Sync)>,
         offset: usize,
         limit: usize,
     ) -> Result<(Vec<Resolved>, Option<Cursor>), SourceError> {
@@ -344,7 +343,7 @@ impl GitHubProjectsSource {
             }
         }
         rows.retain(|row| belongs(row.filed));
-        if selective {
+        if let Some(wanted) = wanted {
             let items = self
                 .listed_whole(listing, &rows, &own)
                 .await?
