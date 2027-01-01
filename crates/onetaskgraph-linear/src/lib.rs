@@ -1149,7 +1149,7 @@ pub mod graphql {
 
     /// The documents this source sends batched by [`composed`], each the single-root document it
     /// batches.
-    pub const BATCHED: [&str; 17] = [
+    pub const BATCHED: [&str; 20] = [
         ISSUE_CREATE,
         ISSUE_LABEL,
         PROJECT_LABEL,
@@ -1167,6 +1167,9 @@ pub mod graphql {
         ISSUE_PARENT_UPDATE,
         ISSUE_LINK_RELATIONS,
         ISSUE_RELATION_DELETE,
+        ISSUE_CACHED,
+        ISSUES_CACHED,
+        ISSUE_DETAIL_CACHED,
     ];
 
     /// `single` — a document of one root field, as this source sends it alone — `count` times
