@@ -250,9 +250,8 @@ impl Board {
         (serde_json::from_str(&stdout(&output)).expect("JSON"), sent)
     }
 
-    /// Every project, or every document, a process that has read the whole board answers: the
-    /// read every listing of either kind used to make.
-    fn read_whole(&self, kind: &str) -> Vec<Value> {
+    /// An engine linked as a long-lived caller links one.
+    fn engine(&self) -> onetaskgraph_core::Engine {
         let environment = onetaskgraph_core::Environment::from_pairs([(
             "XDG_CONFIG_HOME",
             self.sandbox.config_home().to_string_lossy().into_owned(),
@@ -263,7 +262,13 @@ impl Board {
             &onetaskgraph_core::config::Layer::default(),
         )
         .expect("the configuration loads");
-        let engine = onetaskgraph_core::Engine::build(&loaded.config, &loaded.secrets);
+        onetaskgraph_core::Engine::build(&loaded.config, &loaded.secrets)
+    }
+
+    /// Every project, or every document, a process that has read the whole board answers: the
+    /// read every listing of either kind used to make.
+    fn read_whole(&self, kind: &str) -> Vec<Value> {
+        let engine = self.engine();
         let board = vec![onetaskgraph_plugin_api::SourceName::new("board").expect("a name")];
         let paging = onetaskgraph_core::Paging {
             limit: NonZeroU32::new(5_000).expect("a page"),
@@ -571,6 +576,14 @@ fn an_item_gone_by_the_time_it_is_read_is_left_out_and_one_read_refused_fails_th
     let held = ids(&items(&listed));
     assert!(!held.contains("BD-7") && held.contains("BD-8"), "{held:?}");
 
+    // One a person made a task of in between is no document any more.
+    board
+        .github
+        .retitle_before_it_is_read("BD-9", "No longer a design");
+    let (listed, _) = board.list("document", "100", None);
+    let held = ids(&items(&listed));
+    assert!(!held.contains("BD-9") && held.contains("BD-8"), "{held:?}");
+
     board.github.refuse_once("fragment ListedItem");
     let (output, _) = board.run(&["document", "list", "--source", "board", "--json"]);
     assert_eq!(output.status.code(), Some(4), "{}", stdout(&output));
@@ -579,6 +592,54 @@ fn an_item_gone_by_the_time_it_is_read_is_left_out_and_one_read_refused_fails_th
         "{}",
         stderr(&output)
     );
+}
+
+#[test]
+fn a_long_lived_engine_lists_the_board_afresh_once_its_command_is_over() {
+    let board = Board::holding(plans(120, 30, 3, 30, 10));
+    let engine = board.engine();
+    let runtime = tokio::runtime::Runtime::new().expect("a runtime");
+    let documents = || -> Vec<(String, String)> {
+        let request = onetaskgraph_core::DocumentRequest {
+            sources: vec![onetaskgraph_plugin_api::SourceName::new("board").expect("a name")],
+            filters: onetaskgraph_core::DocumentFilters::default(),
+            project: onetaskgraph_core::ProjectSelector::Any,
+            paging: onetaskgraph_core::Paging {
+                limit: NonZeroU32::new(100).expect("a page"),
+                token: None,
+            },
+        };
+        runtime
+            .block_on(engine.documents(&request))
+            .expect("listed")
+            .items
+            .into_iter()
+            .map(|document| (document.id.native.0, document.item.title))
+            .collect()
+    };
+    let title = |listed: &[(String, String)], wanted: &str| {
+        listed
+            .iter()
+            .find(|(id, _)| id == wanted)
+            .map(|(_, title)| title.clone())
+    };
+    let first = documents();
+    assert!(title(&first, "BD-1").is_some() && title(&first, "BT-3").is_none());
+
+    // A person renames one document, makes a task of another and a document of a task. Within the
+    // command nothing else is taken to write the board, so what it found stands.
+    board.github.edit_title("BD-1", "DESIGN: Renamed since");
+    board.github.edit_title("BD-2", "No longer a design");
+    board.github.edit_title("BT-3", "DESIGN: Written up since");
+    assert_eq!(documents(), first);
+
+    runtime
+        .block_on(engine.end_command())
+        .expect("the command ends");
+    let after = documents();
+    assert_eq!(title(&after, "BD-1").as_deref(), Some("Renamed since"));
+    assert_eq!(title(&after, "BD-2"), None);
+    assert_eq!(title(&after, "BT-3").as_deref(), Some("Written up since"));
 }
 
 /// How many requests of one kind a listing has under way at once.

@@ -1253,6 +1253,8 @@ struct GitHubBoard {
     unknown_repositories: Vec<String>,
     /// Items a listing found that are gone from the board by the time it reads them whole.
     vanishing: Vec<String>,
+    /// Items a listing found that a person retitles before it reads them whole, and the title.
+    retitling: Vec<(String, String)>,
     /// Every GraphQL document this board has received, in order.
     documents: Vec<String>,
     /// The bearer token each of those requests carried, at the same index — which of the
@@ -2798,6 +2800,15 @@ impl GitHubBoardFields {
             .push(slug.to_owned());
     }
 
+    /// Give `id` the title `title` once a listing has found it, before it is read whole.
+    pub fn retitle_before_it_is_read(&self, id: &str, title: &str) {
+        self.board
+            .lock()
+            .unwrap()
+            .retitling
+            .push((id.to_owned(), title.to_owned()));
+    }
+
     /// Take `id` off the board once a listing has found it, before it is read whole.
     pub fn vanish_before_it_is_read(&self, id: &str) {
         self.board.lock().unwrap().vanishing.push(id.to_owned());
@@ -4001,6 +4012,9 @@ impl GitHubBoard {
             graphql::LISTED_DETAILS => "item",
             _ => return None,
         };
+        for (id, title) in std::mem::take(&mut self.retitling) {
+            self.find(&json!(id))["title"] = json!(title);
+        }
         let vanishing = std::mem::take(&mut self.vanishing);
         for id in &vanishing {
             self.items.retain(|item| item["id"] != **id);
@@ -4574,6 +4588,7 @@ fn github_projects_board_at(
         search_stops: false,
         unknown_repositories: Vec::new(),
         vanishing: Vec::new(),
+        retitling: Vec::new(),
         documents: Vec::new(),
         tokens: Vec::new(),
         arrivals: Vec::new(),
