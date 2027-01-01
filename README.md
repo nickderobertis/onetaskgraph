@@ -2800,6 +2800,13 @@ instead and never fails on it. Releases of different ages share the directory th
 image asset's bytes are kept once per SHA-256, under that digest, and served only while they
 still hash to it.
 
+**A whole plan is held beside them**: the project as `Engine::read_project`, `project attestation
+check-all` or `document approval snapshot` last read it, every body included, one file per plan and
+configuration, with what each approval key was made of. It is not served on the terms below,
+because no token vouches for a plan: the next read asks the board what may have moved, and takes
+from it only the bodies whose last edit has not. One caller reads it as it stands,
+`Engine::held_project`, which says so.
+
 **How large it grows, and how it is reclaimed.** An entry is filled lazily, by a load, and
 replaced in place, so the item files hold at most one per record a load has ever read; byte
 files hold one per distinct image ever read and are never replaced, so an image edited ten
@@ -4326,18 +4333,24 @@ project's own answers.
 JSON answers `{project, entries}`. Each entry carries `id` (qualified), `record`
 (`project`, `task` or `document`), `kind`, `state` and `reason` (null unless void), plus
 `attestation` when present. Exit 0 means every included answer is valid; exit 3 means at
-least one is void or absent. Source errors and ambiguous approval comments still refuse
-the check with exit 1.
+least one is void or absent. A source error refuses the check with exit 1.
 
-The engine reads the project and the listings once across kinds, preserving the existing
-forward-edge and lineage digest reads. GitHub shares one paged `SUB_ISSUES` listing between
-tasks and documents, then reads document approval comments together with the token's identity.
-With no dependencies and each connection fitting one page, that is three requests at one
-GitHub point each, independent of the number of kinds and records within the page. Each
-further listing or comment page adds one request. Sources implementing only per-document
-comment reads answer identically through that fallback, without the bounded request count.
+The check is one reading of the plan, whatever the number of kinds. On a GitHub board that is
+**one request**: where the board's cache is on and nothing moved since this host last read the
+plan, a small one that carries no body; with nothing held, one that carries every body. Bodies
+that moved are fetched together in one more, and so is what says the kind of an issue outside the
+plan that a task waits on. A plan of more than 45 items is read in pages until this host holds it.
+Sources with no such read answer identically through their separate ones.
+
 Library callers use `Engine::check_project_attestations_batch` with one
-`AttestationRequirement` per kind/bar, a `TaskCheckFilter` and document `MetadataMatch` values.
+`AttestationRequirement` per kind/bar, a `TaskCheckFilter` and document `MetadataMatch` values — or
+take the reading first, and check that: `Engine::read_project` answers a `ProjectReading`, the
+project with its tasks, its documents and each one's edges at one moment, and
+`Engine::check_reading` what the check answers of it, asking the source only about a dependency
+that lies outside the plan. `Engine::held_project` answers the plan as this host last read it and
+asks its source nothing: true then, perhaps not now. `ProjectReading::unanswered` names each task
+a source declared private could not be asked about, and `edges_of` a task's edges, those such a
+source records for it among them; a check of the reviews turns on neither and asks no such source.
 
 ### Approving the document a person read
 
@@ -4351,7 +4364,11 @@ onetaskgraph document approval record --kind design-approval --bar bar-1 [--labe
 onetaskgraph document approval undo --kind design-approval [--input FILE]
 ```
 
-`snapshot` writes nothing and answers the document and its key:
+`snapshot` writes nothing to the source and answers the document and its key. Where the source's
+cache is on, this host then holds the document's whole plan, and what the key was made of. A
+caller that already knows the document's `content_digest` passes it as `--content-digest DIGEST`:
+where this host holds the document at that digest, the key is made from it and the source is
+asked nothing; any other digest leaves the document to be read.
 
 ```json
 {
@@ -4386,7 +4403,8 @@ Both always print JSON, and exit `0` only with a `{"board_copy", "key"}` answer:
   attestation check` reads it as it reads any other and both identities read back by machine.
   When the content or the bar has moved it writes nothing and answers the document's
   **current** key, so a caller comparing the key it sent with the key it got knows whether to
-  show the document again.
+  show the document again. On a hosted source it may have added its comment before it could tell,
+  and has then taken it back.
 - **`undo`** removes the kind's record when it is the one the key given made, and answers that
   key once no such record is left — so it is repeatable, and a document holding no record of
   the kind is already undone. The record is matched by the key it was recorded under, its own
@@ -4412,7 +4430,7 @@ Everything else exits `1` with the problem and a next action on standard error a
 | `approval-overtaken` | The source answered the write holding content other than the content that was approved: the record does not hold, and a check answers it `void`. |
 | `approval-superseded` | `undo` found a record of the kind that another key made. It was left. |
 | `approval-unconditional` | The source can make no write conditional on what was read and keeps no comments on its documents — a stdio plugin among them — so the write is refused. Nothing was written. |
-| `approval-ambiguous` | A GitHub board or Linear document holds more than one approval comment of the kind written by the source's own account, so which one stands cannot be told. `record` and `document attestation check` refuse, naming each comment, and write nothing; `undo` removes them all. |
+| `approval-ambiguous` | Answered by releases up to 0.23 alone, for a GitHub board or Linear document holding more than one approval comment of the kind. Since then the newest counts. |
 | `approval-unconfirmed` | The source answered the write with a document that does not hold what was written. |
 
 A source that cannot be written, cannot be reached or does not hold the document fails as it
@@ -4424,7 +4442,7 @@ does for `document metadata set`, which is the write both verbs make.
 | --- | --- |
 | A folder of Markdown | An exclusive lock on the lock file beside the document, taken before the read the write is decided on and held through the comparison, the replacement of the file — written whole beside it, then renamed over it — and the confirmation. Every document write this store makes takes that lock, from any process, so none lands in between. A program that edits the file without the lock is seen only up to the last comparison before the replacement. |
 | An `in-memory` source | The comparison and the write are one step under the source's own lock: a document that is not the one read is refused, nothing written. |
-| A GitHub board, Linear | **Nothing: the approval is one comment — on the document's issue on a board, on the document's project in Linear — and the document's body and metadata are never written** — see below. Neither takes a precondition on a write, so a write into the body made on any earlier read would write over a person's edit made in between; a comment writes over nothing. An approval recorded by two processes on one host at once takes turns under a lock on that host. |
+| A GitHub board, Linear | **Nothing: the approval is a comment — on the document's issue on a board, on the document's project in Linear — and the document's body and metadata are never written** — see below. Neither takes a precondition on a write, so a write into the body made on any earlier read would write over a person's edit made in between; a comment writes over nothing. An approval recorded by two processes on one host at once takes turns under a lock on that host. |
 | Any other source, a stdio plugin included | Refused as `approval-unconditional` before anything is written. `snapshot` still answers. |
 
 A record never reads `valid` over content other than the content it names, on any source. A library caller reaches
@@ -4433,16 +4451,29 @@ the three as `Engine::document_approval_snapshot`, `record_document_approval` (o
 `undo_document_approval`; the store decides nothing about who may approve or which kinds
 anything requires.
 
-#### On a GitHub board or Linear: one comment
+#### On a GitHub board or Linear: a comment
 
-A hosted document's approval is **one comment per document and kind**, written by the
-account the source's credential signs in as. On a GitHub board it is a comment on the document's
-issue; in Linear it is a comment on the project the document is filed in. `record` adds it the
-first time and, on every later approval, edits that same comment in place — same comment id — to name the content now
-approved; `undo` deletes it. The comment is the whole record: an earlier approval is the
-comment's own edit history. The document's body and metadata are never written by any of the
-three verbs, so recording or removing an approval moves no digest and no key. A source spoken to
-over stdio offers no document comments and is refused `approval-unconditional` as before.
+A hosted document's approval is **a comment**, written by the account the source's credential
+signs in as. On a GitHub board it is on the document's issue; in Linear it is on the project the
+document is filed in. **The newest counts.** Approving again adds another and leaves the earlier
+ones as they were, and a document holding several is judged by the one written last; `undo`
+deletes every one of its kind, so none is left to count. The document's body and metadata are never
+written by any of the three verbs, so recording or removing an approval moves no digest and no
+key. A source spoken to over stdio offers no document comments and is refused
+`approval-unconditional` as before.
+
+**On a board, approving is one request** where this host holds what the key was made of, which the
+`snapshot` that answered the key leaves held while the board's cache is on. The request that adds
+the comment answers the document's title and when its body was last edited, and they are compared
+with what was held. If they differ, the comment is taken back and `record` answers the current
+key. A body edited less than a minute before it was read may have been edited again in the same
+second, so its time proves nothing, and the request then answers the whole document instead. With
+nothing held, the document is read and compared first. A change made just after the comment lands
+is not seen by `record`; the next check answers the approval `void`.
+
+**Earlier releases refuse a document holding two.** One up to 0.23 answers `approval-ambiguous`
+for a document approved twice by this one, on `record` and on a check alike, until `undo` has
+taken them back.
 
 **In Linear.** Linear accepts no new comment thread on a document through its API, so the comment
 goes on the document's project, and opens with one more visible line, which names the document and
@@ -4456,16 +4487,16 @@ onetaskgraph comment on the document [Design](https://linear.app/acme/document/d
   document. A person's comments on the project, and the comments written for its other documents,
   are never read as this document's approval, edited or deleted.
 - Editing the document leaves the comment where it is and makes the approval `void`
-  (`content-moved`); approving again edits that comment. A renamed document still finds its
-  comment, because the part of its address the line is matched by stays; the line takes the new
-  title at the next approval.
+  (`content-moved`); approving again adds another. A renamed document still finds its
+  comments, because the part of its address the line is matched by stays; the next approval's
+  line carries the new title.
 - Moving the document to another project leaves the comment behind on the first. The approval then
   reads `absent` until it is recorded again, on the project the document is now in, and an `undo`
   has nothing to remove there: delete the one left behind in Linear.
 - A document filed in no project has nowhere to keep an approval: `record` is refused, naming that
   reason, before anything is written. File the document in a project and record it again.
-- An approval an earlier release left as a comment on the document itself is still read, edited in
-  place and deleted there, whether or not the document is in a project.
+- An approval an earlier release left as a comment on the document itself is still read, until a
+  newer one counts instead, and is deleted by an `undo`.
 - Linear's list of a project's comments may trail a write by a short while, so a second command
   run straight after the first may not see its comment yet.
 
@@ -4509,8 +4540,8 @@ with repeats the title and address the document already has there, and is not pu
 about, for this document, and was written by the account the source's credential signs in as —
 a GitHub login, a Linear user id. The same block in anybody else's comment is text, and every
 other comment, every other kind and the body are left alone by all three verbs. Every page of
-the document's comments — in Linear, of its project's too — is read, however many there are. More
-than one trusted comment of a kind is `approval-ambiguous`: `record` and `document attestation check` refuse, naming each, and
+the document's comments — in Linear, of its project's too — is read, however many there are. Of
+several trusted comments of a kind the newest is the approval, and
 `undo` — once one of them is under the key given — deletes them all. `document attestation
 check` answers a comment-backed approval exactly as it answers one kept in a document: `valid`;
 `void` with `content-moved` once the document's content is not the content the comment names, or

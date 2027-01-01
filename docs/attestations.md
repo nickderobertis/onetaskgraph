@@ -23,18 +23,24 @@ project's own answers.
 JSON answers `{project, entries}`. Each entry carries `id` (qualified), `record`
 (`project`, `task` or `document`), `kind`, `state` and `reason` (null unless void), plus
 `attestation` when present. Exit 0 means every included answer is valid; exit 3 means at
-least one is void or absent. Source errors and ambiguous approval comments still refuse
-the check with exit 1.
+least one is void or absent. A source error refuses the check with exit 1.
 
-The engine reads the project and the listings once across kinds, preserving the existing
-forward-edge and lineage digest reads. GitHub shares one paged `SUB_ISSUES` listing between
-tasks and documents, then reads document approval comments together with the token's identity.
-With no dependencies and each connection fitting one page, that is three requests at one
-GitHub point each, independent of the number of kinds and records within the page. Each
-further listing or comment page adds one request. Sources implementing only per-document
-comment reads answer identically through that fallback, without the bounded request count.
+The check is one reading of the plan, whatever the number of kinds. On a GitHub board that is
+**one request**: where the board's cache is on and nothing moved since this host last read the
+plan, a small one that carries no body; with nothing held, one that carries every body. Bodies
+that moved are fetched together in one more, and so is what says the kind of an issue outside the
+plan that a task waits on. A plan of more than 45 items is read in pages until this host holds it.
+Sources with no such read answer identically through their separate ones.
+
 Library callers use `Engine::check_project_attestations_batch` with one
-`AttestationRequirement` per kind/bar, a `TaskCheckFilter` and document `MetadataMatch` values.
+`AttestationRequirement` per kind/bar, a `TaskCheckFilter` and document `MetadataMatch` values — or
+take the reading first, and check that: `Engine::read_project` answers a `ProjectReading`, the
+project with its tasks, its documents and each one's edges at one moment, and
+`Engine::check_reading` what the check answers of it, asking the source only about a dependency
+that lies outside the plan. `Engine::held_project` answers the plan as this host last read it and
+asks its source nothing: true then, perhaps not now. `ProjectReading::unanswered` names each task
+a source declared private could not be asked about, and `edges_of` a task's edges, those such a
+source records for it among them; a check of the reviews turns on neither and asks no such source.
 
 ## `project attestation check --tasks` and its three filters
 

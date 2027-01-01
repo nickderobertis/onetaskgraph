@@ -1504,6 +1504,9 @@ pub enum EngineError {
 
     /// A hosted document holds more than one approval comment of one kind that its source's
     /// own credential wrote, so which approval stands cannot be told: nothing was written.
+    ///
+    /// Answered by releases up to 0.23. Since then the newest is the approval, and nothing here
+    /// makes one; it stays for a caller that matches it.
     #[error(
         "{id} holds {count} {kind} approval comments written by this source's account — {comments} — \
          so which approval stands cannot be told, and nothing was written\n\

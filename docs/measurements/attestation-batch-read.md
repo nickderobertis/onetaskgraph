@@ -1,5 +1,9 @@
 # Whole-project attestation batch read proof
 
+**Superseded on 2027-01-01:** on a GitHub board the check is now one request
+(`graphql::PLAN_LIGHT` or `graphql::PLAN_WHOLE`), which `attestation_batch.rs` and
+`plan_reading.rs` hold. What follows is the record of the three-request read before it.
+
 `project attestation check-all ID --require KIND[=BAR] ... --json` uses
 `Engine::check_project_attestations_batch`. The fixture drives the real engine and
 GitHub Projects plugin over the counting GraphQL board. Prices come from

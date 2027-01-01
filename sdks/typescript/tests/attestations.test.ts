@@ -97,6 +97,11 @@ test("a document approval is recorded by its snapshot's key, answered its curren
     snapshot,
   );
   const valid = await client.documentAttestationCheck(doc, "design-approval", { bar: "bar-1" });
+  const contentDigest = valid.record?.content_digest ?? "";
+  expect(contentDigest).toMatch(/^sha256:/);
+  expect(
+    await client.documentApprovalSnapshot(doc, "design-approval", "bar-1", { contentDigest }),
+  ).toEqual(snapshot);
   expect([valid.state, valid.record?.by, JSON.parse(valid.record?.note ?? "{}")]).toEqual([
     "valid",
     "ada",

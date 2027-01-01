@@ -185,6 +185,14 @@ anywhere, and `no_persistence.rs` still proves it; with it set, the GitHub Proje
 `with_caching_on_the_cache_directory_is_the_only_place_a_file_changes` proves only the cache
 directory changes.
 
+**What the cache holds of a whole plan is not served by a token.** `cache/plans.rs` keeps a
+project as it was last read whole and what each approval key was made of. A GitHub board's next read
+takes a body from it only where the time of its last edit is unchanged and had settled a minute
+before it was read, and asks outright for everything no time shows: each title, state, blocker,
+member and comment, and what each held label and option is called now. **A source call added for it
+passes both wrappers, `CachedSource` and `HeldOff`**: one left out falls back to the separate reads
+with nothing failing but the two seconds budgets.
+
 **Named exception: producer-owned projection write authority.**
 `task_projection::IntentStore` keeps the producer's recovery state in the directory its
 caller explicitly selects; [the journal](crates/onetaskgraph-core/src/task_projection/intent.rs)
@@ -344,6 +352,11 @@ The suite is the only QA loop; realism and completeness are rules, not preferenc
   The janitor follows the same rule: its offline journey records every request of the
   realistic workload; its portable runner reports that telemetry to onebudgetspec on
   Linux, macOS and Windows, through `budgets` (`budget-check` is an alias).
+- **A figure in seconds of the binary's own is timed in an executable of its own.**
+  `crates/onetaskgraph-github-projects-e2e/tests/seconds` holds the two journeys
+  `plan-approval-seconds` and `plan-read-seconds` are taken from, because cargo runs one test
+  executable at a time: beside the hundreds of journeys of `tests/e2e` the same command took five
+  times as long. The loopback holds nothing back, and each request's recorded latency is added once.
 - **The copy verb is proven twice, deliberately.** The journeys drive the binary the way a
   user does, and `crates/onetaskgraph-core/tests/copy.rs` drives the engine's own
   `Engine::copy` as a library call. The second is not a duplicate: this product is exposed
@@ -1573,9 +1586,8 @@ them do; this is the inventory of what is owed, not a status board.
      sources, none a default and no routes, `drafts` and `authoring` folders, and its own
      templates, personas and status vocabulary — runs a plan graph, attestations, a copy to one
      named team and a schema'd template through the binary.
-156. One `design-approval` attestation on the board copy of a private, screened 10-item plan's
-     design document is one read and one screened write, recorded in simulated time as
-     `plan-approval-seconds`.
+156. `document attest` on the board copy of a private, screened 10-item plan's design document is
+     one read and one screened write.
 
 152. Every task write verb — `task update`, `priority set`, `content set`, `metadata set`,
      `status set`, `comment add`, `comment edit` and `task copy` — held by `--if-version` lands at
@@ -1741,21 +1753,21 @@ them do; this is the inventory of what is owed, not a status board.
      started after the first's last read and before its write waits for it and is decided on
      what it left, and an ordinary document write made at that same moment waits for the
      approval's write and lands beside it.
-182. On a GitHub board a record leaves exactly one comment on the document, and in Linear, which
-     refuses every new thread on a document, exactly one on the document's project under a line
+182. On a GitHub board a record adds one comment to the document, and in Linear, which
+     refuses every new thread on a document, one to the document's project under a line
      naming and linking the document: the approval's one line outside its collapsed block —
      `<details>` and Linear's `+++` section — names the `--label`, the approver by name and the time; it checks `valid`, `void` `bar-moved` against
-     another bar and `content-moved` after an edit; a stale key answers the current key, writing
-     nothing; a re-record edits that comment in place, an undo deletes it and checks `absent`,
+     another bar and `content-moved` after an edit; a stale key answers the current key, leaving
+     no approval; approving again adds another comment and the newest counts, also where an older
+     one would check valid; an undo deletes every one of the kind and checks `absent`,
      and a second undo writes nothing; the document's body and metadata, every other comment and
      every other kind stand through every verb. The same block in another author's comment is
-     ignored; two of the source's own make a record and a check refuse `approval-ambiguous`,
-     writing nothing, and an undo remove both; one past the first page of more than 100 comments
-     is read, edited and deleted. In Linear, two documents approved in one project and a person's
+     ignored; one past the first page of more than 100 comments
+     is read and deleted. In Linear, two documents approved in one project and a person's
      comment there are each left alone by the other's verbs; a renamed document keeps its
-     comment; one moved to another project reads `absent` until recorded again; one in no
+     comments; one moved to another project reads `absent` until recorded again; one in no
      project is refused, writing nothing; and a comment an earlier release left on the document
-     is edited and deleted there. A source hosted over the stdio plugin protocol is refused
+     counts until a newer one does and is deleted with it. A source hosted over the stdio plugin protocol is refused
      `approval-unconditional`, its file byte for byte.
 183. A caller's request gate is handed one `RequestReport` for every HTTP request a GitHub board
      sends — GraphQL, the quota read, the repository-visibility read and each attachment stage —
@@ -1800,6 +1812,21 @@ them do; this is the inventory of what is owed, not a status board.
      nearest declaration of a chain winning, one declaring none leaving the document's own, and no
      task keeping it; each form outside its grammar is refused naming the key and the rule — in
      front matter, on a hosted write before anything is sent, and on a read.
+190. A plan on a GitHub board — `read_project`, and `project attestation check-all`, over 20 tasks
+     and a design — is one light request while nothing moved since this host held it, and after any
+     one change somebody else makes — a title, a body, one in the second it was read, a dependency,
+     a status, a board field, an option or a label renamed, the description, the design, its title
+     or its image, a task added or removed, an approval added or withdrawn — is what the separate
+     reads and single checks say with nothing held; a plan held unreadably, torn or by another
+     release is read whole; `held_project` is the last whole reading with every approval recorded or
+     undone here since, asking nothing; `cache clear` leaves none of it; and a folder of Markdown and
+     Linear answer the same calls, a task a private source could not be asked about named.
+191. `document approval record` on a board, under a key this host holds, is the one update that adds
+     the comment, screened first; a body or a title changed before it lands has the comment taken
+     back and the current key answered; a body edited within the minute has that update answer the
+     document itself; a refused update is not recorded; one whose answer never arrived leaves a
+     whole approval, and approving again succeeds; with nothing held the document is read first; and
+     `snapshot` leaves the plan held, `--content-digest` making the same key with no request.
 
 ## The public boundary
 

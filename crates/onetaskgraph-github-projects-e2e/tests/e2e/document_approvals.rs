@@ -343,6 +343,61 @@ fn a_snapshot_leaves_the_plan_held_and_a_known_digest_asks_the_board_nothing() {
 }
 
 #[test]
+fn a_screened_approval_is_still_one_update_and_a_plan_made_private_refuses_it() {
+    let plan = Plan::host(30, Vec::new(), true);
+    let (project, document, _) = plan.copy();
+    let at = counterparts(&project, &document);
+    let design = format!("board:{}", at["D"]);
+    plan.github.pass_time(SETTLED);
+    let file = plan.sandbox.subdirectory("inputs").join("approval.json");
+    let snapshot = || {
+        let (key, _) = plan.measured(&[
+            "document", "approval", "snapshot", &design, "--kind", APPROVAL, "--bar", BAR, "--json",
+        ]);
+        let request = json!({"board_copy": key["board_copy"], "key": key["key"], "actor": "ada",
+                             "on_behalf_of": null});
+        std::fs::write(&file, request.to_string()).unwrap();
+        key
+    };
+    let approve = || {
+        plan.measured_output(&[
+            "document",
+            "approval",
+            "record",
+            "--kind",
+            APPROVAL,
+            "--bar",
+            BAR,
+            "--input",
+            file.to_str().unwrap(),
+        ])
+    };
+    let key = snapshot();
+    let screened_before = plan.boundary_calls().len();
+    let (recorded, calls) = approve();
+    assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
+    let recorded: Value = serde_json::from_slice(&recorded.stdout).unwrap();
+    assert_eq!(recorded, key);
+    let kinds: Vec<Kind> = calls.iter().map(|call| call.kind).collect();
+    assert_eq!(kinds, [Kind::Mutation], "screened, and still one update");
+    assert!(
+        plan.boundary_calls().len() > screened_before,
+        "the approval was screened before it was sent"
+    );
+
+    // A task of the plan made private: the document is as private as its plan, and a private
+    // one takes no write on a public board. What this host holds says so, with nothing asked.
+    super::plan_copy::record_repository(&plan, &at["T-1"], "github.com/synthco/unheard-of");
+    plan.github.pass_time(SETTLED);
+    snapshot();
+    let before = plan.github.comments_on(&at["D"]).len();
+    let (refused, calls) = approve();
+    assert_eq!(refused.status.code(), Some(1), "{}", stderr(&refused));
+    assert!(calls.is_empty(), "refused before anything is sent");
+    assert_eq!(plan.github.comments_on(&at["D"]).len(), before);
+}
+
+#[test]
 fn an_attestation_on_a_copied_design_is_one_read_and_one_screened_write() {
     let plan = Plan::host(30, Vec::new(), true);
     let (project, document, _) = plan.copy();

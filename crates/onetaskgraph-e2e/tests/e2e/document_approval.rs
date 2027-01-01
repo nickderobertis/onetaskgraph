@@ -2061,8 +2061,8 @@ fn the_readme_s_approval_comment_is_what_the_store_renders_for_its_record() {
         "Linear's form is its collapsible section"
     );
     for rule in [
-        "never written",
-        "approval-ambiguous",
+        "never\nwritten by any of the three verbs",
+        "**The newest counts.**",
         "account the source's credential signs in as",
     ] {
         assert!(section.contains(rule), "the README states {rule:?}");

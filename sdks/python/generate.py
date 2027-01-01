@@ -269,6 +269,8 @@ OPTION_TYPES = {
     "by": "str",
     "bar": "str",
     "body_file": "str",
+    # The digest a document approval is asked at, as `--content-digest` takes it.
+    "content_digest": "str",
     "classification": "choices",
     "commented_since": "str",
     "origin": "GlobalId | str",
@@ -398,6 +400,7 @@ OPTION_PLACEHOLDERS = {
     "by": "LABEL",
     "bar": "FINGERPRINT",
     "body_file": "PATH",
+    "content_digest": "DIGEST",
     "classification": "CLASSIFICATION",
     "commented_since": "RFC3339",
     "origin": "SOURCE:ID",
