@@ -221,6 +221,13 @@ fn any_one_change_somebody_else_makes_is_read_as_the_board_holds_it() {
 }
 
 #[test]
+fn a_board_without_a_field_nothing_sits_in_is_still_one_light_read() {
+    let board = held();
+    board.github.without_priority_field();
+    assert_eq!(agrees(&board, "no Priority field"), ONE);
+}
+
+#[test]
 fn a_body_changed_in_the_second_it_was_read_is_read_again() {
     let board = PlanBoard::new(&SMALL).reviewed(SMALL.tasks);
     board.github.read_as_it_changes(true);

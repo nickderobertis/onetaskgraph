@@ -13,19 +13,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use onetaskgraph_plugin_api::{
-    DependencyEdge, DependencyEndpoint, Document, DocumentComment, ItemKind, MetadataRecord,
-    NativeId, PageRequest, Project, SourceError, SourceName, Task, WholeOf, WholeProject,
+    DependencyEdge, DependencyEndpoint, DependencyKind, Document, DocumentComment, ItemKind,
+    MetadataRecord, NativeId, PageRequest, Project, SourceError, SourceName, Task, WholeOf,
+    WholeProject,
 };
 
 use super::copy::{Level, forward_edges};
 use super::delivery::source_failed;
-use super::dependents::Completeness;
 use super::{Engine, EngineError, Qualified, QualifiedEdge, designators, qualify_endpoint};
 use crate::GlobalId;
 use crate::attestation::approval_comment::ApprovalComment;
 use crate::attestation::{AttestationKind, IMAGE_BOUND_DIGEST, Images, records};
 use crate::cache::SourceCache;
-use crate::cache::plans::{HeldKey, HeldPlan, KnownDigest};
+use crate::cache::plans::{HeldKey, HeldPlan, HeldRecorded, KnownDigest};
 use crate::plan::Unanswered;
 use crate::resolve::ResolvedSource;
 use crate::template::Sha256Digest;
@@ -113,10 +113,23 @@ impl ProjectReading {
         let HeldPlan {
             whole,
             images,
-            edges,
-            unanswered,
+            mut edges,
+            mut unanswered,
+            recorded,
             digests,
         } = plan;
+        // Only of a task the project still holds: what was recorded may be older than the rest.
+        for (id, recorded) in recorded.into_iter().flatten() {
+            if let Some(edges) = edges.get_mut(&id) {
+                edges.extend(recorded.edges);
+                if !recorded.unanswered.is_empty() {
+                    unanswered
+                        .entry(id)
+                        .or_default()
+                        .extend(recorded.unanswered);
+                }
+            }
+        }
         Self {
             project: Qualified {
                 id: GlobalId::new(source.clone(), whole.project.id.clone()),
@@ -150,6 +163,15 @@ impl ProjectReading {
             digests: qualified(source, digests),
         }
     }
+}
+
+/// Which sources declared private one reading asks what they record of its tasks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asking {
+    /// Every one that may record an edge the project's own source does not hold.
+    EverySource,
+    /// None: what the reading is for does not turn on it.
+    NoPrivateSource,
 }
 
 /// A record of a plan that holds image assets, and where its asset list is read.
@@ -192,6 +214,16 @@ impl Engine {
     /// [`EngineError::NoSuchProject`] when the project is not there, and the source's own
     /// failure of any read: a reading is whole or it is none.
     pub async fn read_project(&self, project: &GlobalId) -> Result<ProjectReading, EngineError> {
+        self.read_asking(project, Asking::EverySource).await
+    }
+
+    /// [`read_project`](Self::read_project), asking of the sources declared private what
+    /// `asking` says.
+    pub(super) async fn read_asking(
+        &self,
+        project: &GlobalId,
+        asking: Asking,
+    ) -> Result<ProjectReading, EngineError> {
         let source = self.built(&project.source)?;
         let held = self
             .holding(&project.source)
@@ -208,7 +240,7 @@ impl Engine {
             Some(whole) => whole,
             None => Box::pin(self.read_separately(source, project)).await?,
         };
-        self.reading(source, whole, held).await
+        self.reading(source, whole, held, asking).await
     }
 
     /// The project as this host last read it, asking its source nothing: true then, perhaps not
@@ -227,6 +259,8 @@ impl Engine {
         if let Some((cache, scope)) = self.holding(&project.source) {
             return Ok(cache
                 .held_plan(scope, &project.native)
+                // Read for its reviews alone, it does not say what a private source records.
+                .filter(|held| held.recorded.is_some())
                 .map(|held| ProjectReading::of(&project.source, held)));
         }
         if source.kind() != "local-md" {
@@ -262,7 +296,10 @@ impl Engine {
             .await
             .map_err(|error| source_failed(source, error))?;
         match whole {
-            Some(whole) => Ok(Some(self.reading(source, whole, held).await?)),
+            Some(whole) => Ok(Some(
+                self.reading(source, whole, held, Asking::EverySource)
+                    .await?,
+            )),
             None => Ok(None),
         }
     }
@@ -280,17 +317,14 @@ impl Engine {
         source: &ResolvedSource,
         whole: WholeProject,
         held: Option<HeldPlan>,
+        asking: Asking,
     ) -> Result<ProjectReading, EngineError> {
         let name = source.name();
         let (images, digests) = self.carried(source, &whole, held.as_ref()).await?;
         let mut edges = BTreeMap::new();
         let mut unanswered = BTreeMap::new();
-        let mut unasked = Vec::new();
-        let tasks: BTreeMap<&NativeId, &Task> =
-            whole.tasks.iter().map(|task| (&task.id, task)).collect();
         for (id, own) in &whole.edges {
             let mut qualified = Vec::with_capacity(own.len());
-            let mut unsaid = Vec::new();
             // One per item, because it names each tracker nothing here is configured as once.
             let mut resolving = designators::Resolving::default();
             for edge in own {
@@ -310,43 +344,18 @@ impl Engine {
                     error: failure.error,
                 });
             }
-            unsaid.append(&mut resolving.unanswered);
-            if let Some(task) = tasks.get(id)
-                && self.reads_recorded_for(name, task)
-            {
-                let near = GlobalId::new(name.clone(), (*id).clone());
-                let recorded = self
-                    .recorded_prerequisites_answered(
-                        &near,
-                        Completeness::NamingUnasked,
-                        &mut unasked,
-                    )
-                    .await?;
-                qualified.extend(recorded.into_iter().map(|far| {
-                    let end = |id: &GlobalId| {
-                        DependencyEndpoint::new(id.to_string(), ItemKind::Task)
-                            .expect("a qualified id is a valid endpoint")
-                    };
-                    QualifiedEdge {
-                        from: qualify_endpoint(name, end(&near)),
-                        to: qualify_endpoint(name, end(&far)),
-                        kind: onetaskgraph_plugin_api::DependencyKind::Blocks,
-                    }
-                }));
-                // A source that could not be asked once is not asked again, and could say
-                // nothing of this task either.
-                unsaid.extend(unasked.iter().cloned().map(Unanswered::Source));
-            }
             edges.insert(id.clone(), qualified);
-            if !unsaid.is_empty() {
-                unanswered.insert(id.clone(), unsaid);
+            if !resolving.unanswered.is_empty() {
+                unanswered.insert(id.clone(), resolving.unanswered);
             }
         }
+        let recorded = self.recorded(name, &whole, held.as_ref(), asking).await?;
         let plan = HeldPlan {
             whole,
             images,
             edges,
             unanswered,
+            recorded,
             digests,
         };
         if let Some((cache, scope)) = self.holding(name)
@@ -355,6 +364,57 @@ impl Engine {
             cache.hold_plan(scope, plan.clone());
         }
         Ok(ProjectReading::of(name, plan))
+    }
+
+    /// What the sources declared private record of each task of `whole` a copy may have kept an
+    /// edge of on their side — asked now, or what `held` last learned of them.
+    async fn recorded(
+        &self,
+        name: &SourceName,
+        whole: &WholeProject,
+        held: Option<&HeldPlan>,
+        asking: Asking,
+    ) -> Result<Option<BTreeMap<NativeId, HeldRecorded>>, EngineError> {
+        let asked_of: Vec<GlobalId> = whole
+            .tasks
+            .iter()
+            .filter(|task| self.reads_recorded_for(name, task))
+            .map(|task| GlobalId::new(name.clone(), task.id.clone()))
+            .collect();
+        if asked_of.is_empty() || self.recording_sources(name).is_empty() {
+            return Ok(Some(BTreeMap::new()));
+        }
+        if asking == Asking::NoPrivateSource {
+            return Ok(held.and_then(|held| held.recorded.clone()));
+        }
+        let answers = self.recorded_for_each(name, &asked_of).await?;
+        let end = |id: &GlobalId| {
+            DependencyEndpoint::new(id.to_string(), ItemKind::Task)
+                .expect("a qualified id is a valid endpoint")
+        };
+        Ok(Some(
+            asked_of
+                .into_iter()
+                .zip(answers)
+                .map(|(near, answer)| {
+                    let edges = answer
+                        .prerequisites
+                        .iter()
+                        .map(|far| QualifiedEdge {
+                            from: qualify_endpoint(name, end(&near)),
+                            to: qualify_endpoint(name, end(far)),
+                            kind: DependencyKind::Blocks,
+                        })
+                        .collect();
+                    let unanswered = answer
+                        .unanswered
+                        .into_iter()
+                        .map(Unanswered::Source)
+                        .collect();
+                    (near.native, HeldRecorded { edges, unanswered })
+                })
+                .collect(),
+        ))
     }
 
     /// The images of every record of `whole`, and the digests already taken of each: those of

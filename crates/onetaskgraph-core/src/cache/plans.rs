@@ -47,13 +47,24 @@ pub(crate) struct HeldPlan {
     pub(crate) whole: WholeProject,
     /// The images each task and document holds, as a digest binds them.
     pub(crate) images: BTreeMap<NativeId, Images>,
-    /// Each task's and the project's edges with both ends qualified, those a private source
-    /// records for a task among them.
+    /// Each task's and the project's own edges with both ends qualified.
     pub(crate) edges: BTreeMap<NativeId, Vec<QualifiedEdge>>,
-    /// What a private source could not say of a task.
+    /// What could not be said of an item's own edges.
     pub(crate) unanswered: BTreeMap<NativeId, Vec<Unanswered>>,
+    /// What the sources declared private recorded of each task when they were last asked:
+    /// `None` while none has been, as after a check of its reviews, which needs nothing of them.
+    pub(crate) recorded: Option<BTreeMap<NativeId, HeldRecorded>>,
     /// The digests already taken of each record's body as it is held here.
     pub(crate) digests: BTreeMap<NativeId, Vec<KnownDigest>>,
+}
+
+/// What the sources declared private record of one task.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct HeldRecorded {
+    /// The edges they record for it, both ends qualified.
+    pub(crate) edges: Vec<QualifiedEdge>,
+    /// Each of them that could not be asked.
+    pub(crate) unanswered: Vec<Unanswered>,
 }
 
 /// A content digest already taken of one record.

@@ -26,10 +26,13 @@ use std::collections::BTreeMap;
 
 use onetaskgraph_plugin_api::{
     DependencyEdge, DependencyEndpoint, DependencyKind, ItemKind, MetadataKey, MetadataMatch,
-    NativeId, SourceError, SourceName, Task,
+    NativeId, PageRequest, SourceError, SourceName, Task, TaskQuery,
 };
 use serde_json::{Map, Value};
 
+use super::batch::one_each;
+use super::fetch::{fits, unrepeated};
+use super::join::join_all;
 use super::local::ProjectSelector;
 use super::{Engine, EngineError, Filters, Paging, TaskRequest};
 use crate::GlobalId;
@@ -227,6 +230,15 @@ pub enum Completeness {
     Required,
 }
 
+/// What the sources declared private record of one task.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct Recorded {
+    /// Every task one of them records it as depending on.
+    pub(crate) prerequisites: Vec<GlobalId>,
+    /// Each of them that could not be asked, and why.
+    pub(crate) unanswered: Vec<SourceFailure>,
+}
+
 impl Engine {
     /// Whether `failure`, reported by a dependency read of an item of `subject`, is a source
     /// declared private that could not be asked what it records of that item — so the read
@@ -357,6 +369,152 @@ impl Engine {
             }
         }
         Ok(prerequisites)
+    }
+
+    /// What every source declared private records each of `dependents`, tasks of `near`, as
+    /// depending on, in the order given: each source is asked about all of them at once, and
+    /// the sources beside each other. A source that could not be asked is named for every one
+    /// of them, whatever it did answer.
+    ///
+    /// # Errors
+    ///
+    /// As [`recorded_prerequisites`](Self::recorded_prerequisites), less a source that could
+    /// not be asked.
+    pub(crate) async fn recorded_for_each(
+        &self,
+        near: &SourceName,
+        dependents: &[GlobalId],
+    ) -> Result<Vec<Recorded>, EngineError> {
+        let sources = self.recording_sources(near);
+        let answers = join_all(
+            sources
+                .iter()
+                .map(|source| self.recorded_by(source, dependents))
+                .collect(),
+        )
+        .await;
+        let mut recorded = vec![Recorded::default(); dependents.len()];
+        for (source, answer) in sources.into_iter().zip(answers) {
+            match answer {
+                Ok(found) => {
+                    for (recorded, found) in recorded.iter_mut().zip(found) {
+                        recorded.prerequisites.extend(found);
+                    }
+                }
+                Err(EngineError::SourceFailed { name, error })
+                    if name == source.as_str() && could_not_answer(&error) =>
+                {
+                    for recorded in &mut recorded {
+                        recorded.unanswered.push(SourceFailure {
+                            source: source.clone(),
+                            error: error.clone(),
+                        });
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(recorded)
+    }
+
+    /// The tasks of `source` that record each of `dependents`, in the order given: one batched
+    /// search, or — of a source that applies no metadata predicate itself, and so answers every
+    /// search with every task — one listing.
+    async fn recorded_by(
+        &self,
+        source: &SourceName,
+        dependents: &[GlobalId],
+    ) -> Result<Vec<Vec<GlobalId>>, EngineError> {
+        let Some(asked) = self.ready_source(source) else {
+            // Its own failure to be built, in the words every other read of it gives.
+            return match dependents.first() {
+                Some(first) => self
+                    .recorded_prerequisites_in(first, std::slice::from_ref(source))
+                    .await
+                    .map(|found| vec![found]),
+                None => Ok(Vec::new()),
+            };
+        };
+        let failed = |error| EngineError::SourceFailed {
+            name: source.to_string(),
+            error,
+        };
+        let capabilities = asked.capabilities();
+        let searches = capabilities.filter_by_metadata.is_native();
+        let limit = super::copy::PROJECT_PAGE
+            .get()
+            .min(capabilities.max_page_size.max(1));
+        let first = |metadata| {
+            (
+                TaskQuery {
+                    metadata,
+                    ..TaskQuery::default()
+                },
+                PageRequest {
+                    cursor: None,
+                    limit,
+                },
+            )
+        };
+        let mut asks: Vec<(Option<usize>, (TaskQuery, PageRequest))> = if searches {
+            dependents
+                .iter()
+                .enumerate()
+                .map(|(at, dependent)| (Some(at), first(vec![naming(dependent)])))
+                .collect()
+        } else {
+            vec![(None, first(Vec::new()))]
+        };
+        let mut found = vec![Vec::new(); dependents.len()];
+        while !asks.is_empty() {
+            let (of, pages): (Vec<_>, Vec<_>) = asks.into_iter().unzip();
+            let answers = one_each(source, pages.len(), asked.query_tasks_batch(&pages).await);
+            asks = Vec::new();
+            for ((of, (query, page)), answer) in of.into_iter().zip(pages).zip(answers) {
+                let answer = answer.map_err(failed)?;
+                fits(answer.items.len(), page.limit).map_err(failed)?;
+                unrepeated(
+                    answer.next.as_ref(),
+                    page.cursor.as_ref(),
+                    "what depends on a task was being read",
+                )
+                .map_err(failed)?;
+                for task in &answer.items {
+                    let id = GlobalId::new(source.clone(), task.id.clone());
+                    match of {
+                        Some(at) => {
+                            names(task, &dependents[at]).map_err(failed)?;
+                            found[at].push(id);
+                        }
+                        None => {
+                            let held = recorded(&task.metadata).map_err(|message| {
+                                failed(SourceError::Malformed {
+                                    message: format!("task {}: {message}", task.id),
+                                })
+                            })?;
+                            for (at, dependent) in dependents.iter().enumerate() {
+                                if held.contains(dependent) {
+                                    found[at].push(id.clone());
+                                }
+                            }
+                        }
+                    }
+                }
+                if answer.next.is_some() {
+                    asks.push((
+                        of,
+                        (
+                            query,
+                            PageRequest {
+                                cursor: answer.next,
+                                limit,
+                            },
+                        ),
+                    ));
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// [`recorded_prerequisites`](Self::recorded_prerequisites), with each source that could

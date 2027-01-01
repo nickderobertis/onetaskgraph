@@ -354,3 +354,52 @@ async fn a_task_whose_edges_are_on_its_record_is_not_asked_about_of_a_private_so
         "the vault was sent nothing"
     );
 }
+
+#[tokio::test]
+async fn a_whole_reading_draws_what_a_private_source_records_or_names_it_for_every_task() {
+    // Answering: each task's edge is the one `vault` records for it, and nothing is missing.
+    let (answering, asked) = engine(u32::MAX);
+    let reading = answering
+        .read_project(&id("site:P-1"))
+        .await
+        .expect("the plan reads");
+    assert!(reading.unanswered.is_empty(), "{:?}", reading.unanswered);
+    for (task, far) in [("T-1", "V-1"), ("T-2", "V-2"), ("T-3", "V-3")] {
+        let edges = reading.edges_of(&id(&format!("site:{task}")));
+        assert_eq!(edges.len(), 1, "{task}: {edges:?}");
+        assert_eq!(edges[0].to.id, id(&format!("vault:{far}")));
+    }
+    assert!(asked.load(Ordering::Relaxed) > 0);
+
+    // A check of its reviews turns on none of that, so it asks `vault` nothing.
+    let before = asked.load(Ordering::Relaxed);
+    answering
+        .check_project_attestations_batch(&id("site:P-1"), &[], &Default::default(), &[])
+        .await
+        .expect("nothing to check");
+    assert_eq!(asked.load(Ordering::Relaxed), before);
+
+    // Stopping part way, it is named for every task: a launch holds each of them back.
+    let (stopping, _) = engine(1);
+    let reading = stopping
+        .read_project(&id("site:P-1"))
+        .await
+        .expect("the plan reads without what vault could not be asked");
+    for task in ["T-1", "T-2", "T-3"] {
+        let unanswered = &reading.unanswered[&id(&format!("site:{task}"))];
+        assert_eq!(unanswered.len(), 1, "{task}: {unanswered:?}");
+        assert_eq!(
+            unanswered[0].source().map(|failure| failure.source.clone()),
+            Some(name("vault"))
+        );
+    }
+
+    // And a caller whose copy marked every edge as on its own record costs `vault` nothing.
+    let (marked, asked) = engine_marked(0, json!({"onetaskgraph.edges_on_record": true}));
+    let reading = marked
+        .read_project(&id("site:P-1"))
+        .await
+        .expect("the plan reads");
+    assert!(reading.unanswered.is_empty());
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+}

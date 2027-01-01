@@ -19,6 +19,7 @@ use std::collections::{BTreeSet, HashMap};
 use super::copy::{Level, forward_edges};
 use super::delivery::source_failed;
 use super::dependents::could_not_answer;
+use super::reading::Asking;
 use super::{
     Engine, EngineError, Filters, Paging, ProjectReading, ProjectRequest, ProjectSelector,
     TaskRequest,
@@ -578,7 +579,8 @@ impl Engine {
         tasks: &TaskCheckFilter,
         document_metadata: &[MetadataMatch],
     ) -> Result<ProjectAttestationBatch, EngineError> {
-        let reading = Box::pin(self.read_project(project)).await?;
+        // No digest covers an edge only a private source records, so none is asked about one.
+        let reading = Box::pin(self.read_asking(project, Asking::NoPrivateSource)).await?;
         Box::pin(self.check_reading(&reading, requirements, tasks, document_metadata)).await
     }
 

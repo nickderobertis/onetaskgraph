@@ -500,6 +500,10 @@ impl GitHubProjectsSource {
             let mut variables = plan_variables();
             variables.insert("id".into(), json!(held.project.id));
             variables.insert("board".into(), json!(context.board));
+            for (at, held) in ["statusHeld", "priorityHeld"].into_iter().enumerate() {
+                let sits = |mark: &Mark| mark.options[at].is_some();
+                variables.insert(held.into(), json!(context.items.values().any(sits)));
+            }
             variables.insert("planFirst".into(), json!(first));
             variables.insert("after".into(), json!(after));
             // Asked once, with the first page: a later one is of the items alone.

@@ -859,6 +859,8 @@ pub fn dry_run_variables(document: &str) -> Value {
     bind("priorityField", json!("Priority"));
     bind("originField", json!(ORIGIN_FIELD));
     bind("board", json!("node-count-reconciliation"));
+    bind("statusHeld", json!(true));
+    bind("priorityHeld", json!(true));
     // A light read of a whole project, and the read of what it found moved, hold one of each of
     // their slots in the inventoried form.
     for slot in onetaskgraph_github_projects::PLAN_SLOTS {

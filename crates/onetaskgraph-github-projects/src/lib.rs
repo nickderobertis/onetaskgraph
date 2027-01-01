@@ -2625,14 +2625,14 @@ pub mod graphql {
     macro_rules! plan_light_head {
         () => {
             concat!(
-                "query($id:ID!,$board:ID!,$planFirst:Int!,$after:String,",
+                "query($id:ID!,$board:ID!,$planFirst:Int!,$after:String,$statusHeld:Boolean!,$priorityHeld:Boolean!,",
                 plan_variables!()
             )
         };
     }
     macro_rules! plan_light_root {
         () => {
-            "){viewer{login} board:node(id:$board){... on ProjectV2{status:field(name:$statusField){...PlanOptions} priority:field(name:$priorityField){...PlanOptions}}} node(id:$id){...PlanMark ... on Issue{subIssues(first:$planFirst,after:$after){pageInfo{hasNextPage endCursor} nodes{...PlanMark}}}}"
+            "){viewer{login} board:node(id:$board){... on ProjectV2{status:field(name:$statusField) @include(if:$statusHeld){...PlanOptions} priority:field(name:$priorityField) @include(if:$priorityHeld){...PlanOptions}}} node(id:$id){...PlanMark ... on Issue{subIssues(first:$planFirst,after:$after){pageInfo{hasNextPage endCursor} nodes{...PlanMark}}}}"
         };
     }
     macro_rules! plan_mark {
@@ -2680,7 +2680,9 @@ pub mod graphql {
 
     /// What may have moved in a project this host holds whole, and no body of it: when each
     /// item and its card last changed, and outright what no time shows — its title, whether it
-    /// is open, what blocks it, which items there are, what the board's options are called.
+    /// is open, what blocks it, which items there are, what the board's options are called. A
+    /// field no held item has a value of is left out: GitHub refuses the whole request for a
+    /// field the board does not have.
     ///
     /// Beside that, in the same request, each as its own slot: every held document's comments
     /// and labels (`document`), every label an item holds (`label`), every issue outside the

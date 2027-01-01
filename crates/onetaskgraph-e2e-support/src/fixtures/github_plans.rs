@@ -27,7 +27,7 @@ pub(super) fn answer(board: &mut GitHubBoard, query: &str, variables: &Value) ->
         graphql::PLAN_LIGHT => {
             let mut answered = board.plan_slots(variables);
             answered.insert("viewer".into(), viewer());
-            answered.insert("board".into(), board.plan_options(&variables["board"]));
+            answered.insert("board".into(), board.plan_options(variables));
             answered.insert(
                 "node".into(),
                 board.plan_members(id, variables, GitHubBoard::plan_mark),
@@ -180,16 +180,35 @@ impl GitHubBoard {
         }
     }
 
-    /// The board's two single-select fields, as `PlanOptions` selects each.
-    fn plan_options(&self, board: &Value) -> Value {
-        assert_eq!(*board, json!("PVT-board"), "the board a plan read names");
-        let field = |name: &str| match self.plan_options_of(name) {
-            Value::Null => Value::Null,
-            options => json!({"options": options.as_array().expect("options").iter()
+    /// Each of the board's two single-select fields the read asks for, as `PlanOptions` selects
+    /// one. GitHub refuses the whole request for a field the board does not have — "Could not
+    /// resolve to a Unions::ProjectV2FieldConfiguration with the name Priority", observed on a
+    /// real board on 2027-01-01 — so no journey may ask for one.
+    fn plan_options(&self, variables: &Value) -> Value {
+        assert_eq!(
+            variables["board"],
+            json!("PVT-board"),
+            "the board a plan read names"
+        );
+        let mut fields = Map::new();
+        for (alias, held, name) in [
+            ("status", "statusHeld", "Status"),
+            ("priority", "priorityHeld", "Priority"),
+        ] {
+            if variables[held] != json!(true) {
+                continue;
+            }
+            let options = self.plan_options_of(name);
+            let options = options.as_array().unwrap_or_else(|| {
+                panic!("GitHub refuses a read of the field {name}, which this board lacks")
+            });
+            let named: Vec<Value> = options
+                .iter()
                 .map(|option| json!({"id": option["id"], "name": option["name"]}))
-                .collect::<Vec<_>>()}),
-        };
-        json!({"status": field("Status"), "priority": field("Priority")})
+                .collect();
+            fields.insert(alias.to_owned(), json!({"options": named}));
+        }
+        Value::Object(fields)
     }
 
     /// One issue as `PlanMark` selects it: its times, and what no time shows.
