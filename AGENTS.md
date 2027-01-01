@@ -359,8 +359,8 @@ The suite is the only QA loop; realism and completeness are rules, not preferenc
   So `lane_runner.py budgets` discards what an earlier run recorded, times both with the ordinary
   binary, and judges them — in `test-linux` alone, in the phase `scripts/ci-job.sh` gives that
   project after every suite and before any other budget. Elsewhere they are tests like the rest.
-  Time one by hand with `lane_runner.py budgets --offline plan-read-seconds`. The loopback holds
-  nothing back, and each request's recorded latency is added once.
+  By hand: `ONETASKGRAPH_TIMES_COMMANDS=1` and `lane_runner.py budgets --offline plan-read-seconds`.
+  The loopback holds nothing back, and each request's recorded latency is added once.
 - **The copy verb is proven twice, deliberately.** The journeys drive the binary the way a
   user does, and `crates/onetaskgraph-core/tests/copy.rs` drives the engine's own
   `Engine::copy` as a library call. The second is not a duplicate: this product is exposed

@@ -17,7 +17,8 @@ HOST_LABEL = "host"
 # times them itself, just before they are judged, and only where ci-job.sh says it may: beside
 # the suites they were taken from other work's waits for a core, which the limits leave no room for.
 TIMED_LABEL = "timed"
-TIMED_BUDGETS = ("plan-approval-seconds", "plan-read-seconds")
+BudgetId = NewType("BudgetId", str)  # an id of budgets.yaml, which onebudgetspec validates
+TIMED_BUDGETS = (BudgetId("plan-approval-seconds"), BudgetId("plan-read-seconds"))
 TIMES_COMMANDS = "ONETASKGRAPH_TIMES_COMMANDS"  # `1` in test-linux alone (scripts/ci-job.sh)
 TIMED_BINARY = "ONETASKGRAPH_TIMED_BINARY"  # the binary those journeys spawn (tests/seconds)
 # Every text this step decodes, in the encoding its producer is made to write on every
@@ -159,18 +160,18 @@ async def select(policy: str, command: list[str], root: Path) -> int:
     return (await execute([*command, *exclusions], root, environment=environment)).status
 
 
-def timed_budgets(ids: list[str], scope: Scope) -> list[str]:
-    """The timed budgets this invocation judges: those asked for by name, or, when none is
-    named, all of them where the job says it times commands and none of them elsewhere."""
+def timed_budgets(ids: list[BudgetId], scope: Scope) -> list[BudgetId]:
+    """The timed budgets this invocation judges: those of `ids`, or all when it names none,
+    where the job says it times commands, and none of them elsewhere."""
     times = os.environ.get(TIMES_COMMANDS, "")
     if times not in ("", "1"):
         raise ValueError(f"{TIMES_COMMANDS} is {times!r}; it is 1 or unset")
-    if scope is Scope.LIVE:
+    if scope is Scope.LIVE or not times:
         return []
-    return [budget for budget in TIMED_BUDGETS if (budget in ids if ids else times)]
+    return [budget for budget in TIMED_BUDGETS if not ids or budget in ids]
 
 
-async def time_commands(root: Path, timed: list[str]) -> int:
+async def time_commands(root: Path, timed: list[BudgetId]) -> int:
     """Time the commands of `timed` now, with the ordinary build of the binary. What an earlier
     run recorded goes first, so a run that does not happen leaves no figure to judge."""
     directory = Path(os.environ.get("GITHUB_ASSET_TELEMETRY_DIR") or
@@ -198,7 +199,7 @@ async def time_commands(root: Path, timed: list[str]) -> int:
     return 0
 
 
-async def budgets(root: Path, ids: list[str], scope: Scope = Scope.ALL) -> int:
+async def budgets(root: Path, ids: list[BudgetId], scope: Scope = Scope.ALL) -> int:
     try:
         selected = Selection(os.environ.get("GITHUB_LIVE_SELECTION", Selection.RUN.value))
     except ValueError as error:
@@ -215,9 +216,9 @@ async def budgets(root: Path, ids: list[str], scope: Scope = Scope.ALL) -> int:
     timed = timed_budgets(ids, scope)
     # A failed timing still has every budget judged and reported, and fails the step.
     unrecorded = await time_commands(root, timed) if timed else 0
-    if not ids and not timed and scope is not Scope.LIVE:
-        print(f"{', '.join(TIMED_BUDGETS)}: not judged here; test-linux times and judges them",
-              flush=True)
+    if not os.environ.get(TIMES_COMMANDS) and scope is not Scope.LIVE:
+        print(f"{', '.join(TIMED_BUDGETS)}: not judged here; test-linux times and judges them "
+              f"({TIMES_COMMANDS}=1)", flush=True)
         arguments.extend(["--exclude-label", TIMED_LABEL])
     if scope is Scope.OFFLINE:
         arguments.extend(["--exclude-label", LIVE_LABEL])
@@ -237,11 +238,11 @@ async def main(arguments: list[str]) -> int:
         case ["select", policy, command, *remaining]:
             return await select(policy, [command, *remaining], root)
         case ["budgets", "--offline", *ids]:
-            return await budgets(root, ids, Scope.OFFLINE)
+            return await budgets(root, [BudgetId(budget) for budget in ids], Scope.OFFLINE)
         case ["budgets", "--live", *ids]:
-            return await budgets(root, ids, Scope.LIVE)
+            return await budgets(root, [BudgetId(budget) for budget in ids], Scope.LIVE)
         case ["budgets", *ids]:
-            return await budgets(root, ids)
+            return await budgets(root, [BudgetId(budget) for budget in ids])
         case _:
             raise ValueError("expected select POLICY NX_COMMAND... or "
                              "budgets [--offline | --live] [BUDGET_ID...]")

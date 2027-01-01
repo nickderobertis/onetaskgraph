@@ -413,6 +413,7 @@ fn a_timed_budget_is_judged_on_what_its_own_step_timed_and_on_nothing_else() {
             .args(TIMED)
             .env("GITHUB_ASSET_TELEMETRY_DIR", &root)
             .env("GITHUB_BUDGET_RESULTS_FILE", &results)
+            .env("ONETASKGRAPH_TIMES_COMMANDS", "1")
             .env("ONETASKGRAPH_TIMED_BINARY", binary)
             .env("CARGO_TARGET_DIR", running_target_directory())
             .env_remove("GH_PROJECTS_TOKEN")
@@ -452,54 +453,57 @@ fn a_timed_budget_is_judged_on_what_its_own_step_timed_and_on_nothing_else() {
 }
 
 /// Only the job that says it times commands judges them; any other leaves them out and says so.
-#[cfg(unix)]
 #[test]
 fn a_timed_budget_is_left_out_by_name_wherever_commands_are_not_timed() {
-    use std::os::unix::fs::PermissionsExt as _;
     let sandbox = Sandbox::new();
     let root = sandbox.subdirectory("untimed-budgets");
     std::fs::create_dir_all(&root).unwrap();
-    // The checker, which every other case here runs for real, stood in for by what it is asked.
-    let checker = root.join("bun");
-    std::fs::write(&checker, "#!/bin/sh\necho \"asked: $*\"\n").unwrap();
-    std::fs::set_permissions(&checker, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let path = std::env::join_paths(
-        std::iter::once(root.clone())
-            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
-    )
-    .unwrap();
+    let results = root.join("budget-results.json");
     let runner = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lane_runner.py");
-    let run = |times: &str| {
+    let run = |times: &str, ids: &[&str]| {
+        let _ = std::fs::remove_file(&results);
         let output = std::process::Command::new("python3")
             .arg(&runner)
             .args(["budgets", "--offline"])
-            .env("PATH", &path)
+            .args(ids)
             .env("ONETASKGRAPH_TIMES_COMMANDS", times)
             .env("ONETASKGRAPH_TIMED_BINARY", root.join("never-built"))
             .env("GITHUB_ASSET_TELEMETRY_DIR", &root)
+            .env("GITHUB_BUDGET_RESULTS_FILE", &results)
+            .env("CARGO_TARGET_DIR", running_target_directory())
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&output.stdout).into_owned()
             + &String::from_utf8_lossy(&output.stderr);
-        (output.status.success(), said)
+        let judged: Vec<String> = std::fs::read(&results).map_or_else(
+            |_| Vec::new(),
+            |saved| {
+                let saved: Value = serde_json::from_slice(&saved).unwrap();
+                saved["results"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|result| result["id"].as_str().unwrap().to_owned())
+                    .collect()
+            },
+        );
+        (output.status.success(), said, judged)
     };
-    let (passed, said) = run("");
-    assert!(passed, "{said}");
+    const ASSETS: &str = "github-asset-requests-per-new-asset";
+    const READ: &str = "plan-read-seconds";
+    let (_, said, judged) = run("", &[ASSETS, READ]);
+    assert_eq!(judged, [ASSETS], "{said}");
     assert!(
-        said.contains("plan-approval-seconds, plan-read-seconds: not judged here")
-            && said.contains("--exclude-label timed"),
+        said.contains("plan-approval-seconds, plan-read-seconds: not judged here"),
         "{said}"
     );
-    // Where they are timed they are asked for, and a timing that did not happen fails the step
-    // although the checker passes.
-    let (passed, said) = run("1");
+    // Where commands are timed it is judged, and with nothing timed it fails.
+    let (passed, said, judged) = run("1", &[READ]);
     assert!(!passed, "{said}");
-    assert!(
-        said.contains("asked: ") && !said.contains("--exclude-label timed"),
-        "{said}"
-    );
-    let (passed, said) = run("yes");
+    assert_eq!(judged, [READ], "{said}");
+    let (passed, said, judged) = run("yes", &[READ]);
     assert!(!passed && said.contains("1 or unset"), "{said}");
+    assert!(judged.is_empty(), "{judged:?}");
 }
 
 #[test]
