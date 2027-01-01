@@ -320,6 +320,9 @@ struct Item {
     /// issue this board created and `None` for every seeded one, which is answered as it
     /// always was.
     item_updated_at: Option<String>,
+    /// When the issue was created, where a test says: a listing's light rows otherwise answer the
+    /// order of the board, and a whole read nothing.
+    created_at: Option<&'static str>,
     comment_count: Option<u64>,
     relationship_events: Option<u64>,
     /// A label set this board answers one path with, instead of the one above.
@@ -383,6 +386,7 @@ impl Item {
             origin_value: true,
             updated_at: None,
             item_updated_at: None,
+            created_at: None,
             comment_count: None,
             relationship_events: None,
             path_labels: BTreeMap::new(),
@@ -390,6 +394,10 @@ impl Item {
             label_colors: BTreeMap::new(),
             selects: BTreeMap::new(),
         }
+    }
+    fn created_at(mut self, at: &'static str) -> Self {
+        self.created_at = Some(at);
+        self
     }
     /// Hold `text` in the text field `field_id`. See [`Item::texts`].
     fn holding_text(mut self, field_id: &str, text: &str) -> Self {
@@ -609,7 +617,7 @@ impl Item {
                 "title":self.title,
                 "body":self.body.clone().unwrap_or_default(),
                 "url":format!("https://github.example/{}", self.content_id),
-                "createdAt":null,"updatedAt":self.updated_at,"state":self.state,
+                "createdAt":self.created_at,"updatedAt":self.updated_at,"state":self.state,
                 "stateReason":self.state_reason,
                 "repository":self.repository.as_ref().map(|r| json!({"nameWithOwner":r})),
                 "parent":self.parent.as_ref().map(|id| json!({"id":id})),
@@ -3115,7 +3123,10 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
             let (minute, second) = (at / 60, at % 60);
             (
                 item.content_id.clone(),
-                format!("2026-01-01T00:{minute:02}:{second:02}Z"),
+                item.created_at.map_or_else(
+                    || format!("2026-01-01T00:{minute:02}:{second:02}Z"),
+                    str::to_owned,
+                ),
             )
         })
         .collect();
@@ -20371,6 +20382,60 @@ async fn a_listing_repeated_after_a_write_through_the_same_source_answers_what_w
         searched,
         "its rows are found once a command"
     );
+}
+
+#[tokio::test]
+async fn an_item_written_into_a_listed_kind_takes_its_place_in_it_and_a_deleted_one_leaves_it() {
+    let fixture = board(vec![
+        design("I_1", "First"),
+        Item::issue("I_2", "Work")
+            .status("Todo")
+            .created_at("2026-02-02T00:00:00Z"),
+        design("I_3", "Last"),
+        Item::issue("I_4", "Older plan")
+            .sub_issues(1)
+            .created_at("2026-02-01T00:00:00Z"),
+        Item::issue("I_5", "Newer plan")
+            .sub_issues(1)
+            .created_at("2026-02-03T00:00:00Z"),
+    ]);
+    let source = source(&fixture);
+    let documents = async || selected_documents(source.as_ref(), &DocumentQuery::default()).await;
+    let projects = async || selected_projects(source.as_ref(), &ProjectQuery::default()).await;
+    assert_eq!(documents().await, ["I_1", "I_3"]);
+    assert_eq!(projects().await, ["I_5", "I_4"]);
+
+    // The task between them is written as a document, and then as a project.
+    let target = Some(NativeId("I_2".to_owned()));
+    source
+        .write_document(&ItemWrite {
+            target: target.clone(),
+            item: document("I_2", "Now a document"),
+            depends_on: vec![],
+        })
+        .await
+        .expect("the write lands");
+    assert_eq!(
+        documents().await,
+        ["I_1", "I_2", "I_3"],
+        "the board's order"
+    );
+    source
+        .write_project(&ItemWrite {
+            target,
+            item: project("I_2", "Now a plan", status(StatusCategory::Todo, "Todo")),
+            depends_on: vec![],
+        })
+        .await
+        .expect("the write lands");
+    assert_eq!(documents().await, ["I_1", "I_3"]);
+    assert_eq!(projects().await, ["I_5", "I_2", "I_4"], "the newest first");
+
+    let id = |id: &str| NativeId(id.to_owned());
+    source.delete_document(&id("I_1")).await.expect("deleted");
+    source.delete_project(&id("I_5")).await.expect("deleted");
+    assert_eq!(documents().await, ["I_3"]);
+    assert_eq!(projects().await, ["I_2", "I_4"]);
 }
 
 #[tokio::test]
