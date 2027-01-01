@@ -235,8 +235,8 @@ fn a_github_read_about_one_project_never_asks_that_board_for_its_items() {
     let projects = ok_as(run_of, &sandbox, &["project", "list"]);
     assert_eq!(
         listed(&projects),
-        ours(&["P-1", "P-2"]),
-        "every project the board holds, and nothing filed under one:\n{projects}"
+        ours(&["P-2", "P-1"]),
+        "every project the board holds, newest first, and nothing filed under one:\n{projects}"
     );
     assert_eq!(
         board.board_item_reads(),
@@ -336,7 +336,7 @@ fn a_github_board_serves_its_recorded_issues_as_documents_over_both_source_bound
         );
         assert_eq!(
             listed(&ok_as(&run_of, &sandbox, &["project", "list"])),
-            ours(&["P-1", "P-2"]),
+            ours(&["P-2", "P-1"]),
             "{boundary:?}: and none of them is an empty project"
         );
         let not_a_document = run(&sandbox, &["document", "show", &qualified(SOURCE, "T-1")]);
@@ -802,8 +802,10 @@ fn every_complete_dataset_source_lists_its_projects_and_shows_one_by_its_qualifi
     for row in complete_dataset_rows() {
         let sandbox = host(row);
 
-        let listing = ok(row, &sandbox, &["project", "list"]);
-        assert_eq!(listed(&listing), ours(&["P-1", "P-2"]), "{}", row.name);
+        // In whichever order each source keeps: a GitHub board answers the newest first.
+        let mut listing = listed(&ok(row, &sandbox, &["project", "list"]));
+        listing.sort();
+        assert_eq!(listing, ours(&["P-1", "P-2"]), "{}", row.name);
 
         let shown = ok(
             row,

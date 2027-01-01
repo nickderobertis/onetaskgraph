@@ -613,8 +613,10 @@ fn run_pair(scenario: &str) {
         // the read by issue reference of `task status complete` and the aliased search of `task
         // find`, the two relation reads, the people an assignee write names and the read of a
         // listing narrowed by a projected field among them, and the read of the login the token
-        // signs in as, which trusts a hosted approval comment, and the four of a whole project.
-        assert!(said.contains("40 documents agreed"), "{said}");
+        // signs in as, which trusts a hosted approval comment — and the nine reads of a listing
+        // naming no project, the batched read of a copy's repositories and the four of a whole
+        // project.
+        assert!(said.contains("50 documents agreed"), "{said}");
         assert!(!outputs[1].status.success());
         assert!(
             String::from_utf8_lossy(&outputs[1].stderr)
@@ -650,19 +652,20 @@ fn run_pair(scenario: &str) {
         // `ISSUE_RELATIONS` and `RELATES_TO_READS`, `USER_IDS`, the people an assignee write
         // names, `OPEN_ITEMS`, the board's open items, and `FIELD_ITEMS`, its items under a
         // projected field's filter, and `VIEWER_LOGIN`, the login a hosted approval comment's
-        // author is trusted by, `DOCUMENT_COMMENTS`, the batched document approvals, and the four
-        // reads of a whole project, `PLAN_WHOLE`, `PLAN_OF_DOCUMENT`, `PLAN_LIGHT` and `PLAN_MOVED`,
-        // among them.
-        assert_eq!(probes.len(), 43);
+        // author is trusted by, and `DOCUMENT_COMMENTS`, the batched document approvals,
+        // the nine `LISTED_*` reads of a listing naming no project, `REPOSITORIES`, the
+        // repositories a copy creates in, and the four reads of a whole project, `PLAN_WHOLE`,
+        // `PLAN_OF_DOCUMENT`, `PLAN_LIGHT` and `PLAN_MOVED`, among them.
+        assert_eq!(probes.len(), 51);
         assert_eq!(
-            probes[1].outcome,
+            probes[0].outcome,
             if scenario == "aliases" {
                 onetaskgraph_github_live::quota::Outcome::GraphqlError
             } else {
                 onetaskgraph_github_live::quota::Outcome::Success
             }
         );
-        assert_eq!(probes[2].attempt, 2);
+        assert_eq!(probes[1].attempt, 2);
         assert!(probes.iter().any(|call| matches!(
             call.charge,
             onetaskgraph_github_live::quota::Charge::Unavailable { .. }

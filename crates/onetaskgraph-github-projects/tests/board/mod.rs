@@ -118,8 +118,8 @@ fn stateless_session_call(query: &str, variables: &Value, pricing: Pricing) -> O
         );
         return Some(probe_answer(&production, variables, pricing));
     }
-    if query.contains("__type(name:") {
-        return Some(introspected(query));
+    if query == crate::journey::CONTRACT_SCHEMA_DOCUMENT {
+        return Some(introspected());
     }
     if query.contains("rateLimit{") {
         return Some(json!({"rateLimit":{"cost":1,"limit":FIXTURE_BUDGET_LIMIT,
@@ -199,22 +199,19 @@ pub fn strip_probe(query: &str) -> Option<String> {
 
 /// GitHub's mutation surface, as the journey's own contract tables spell it.
 ///
-/// The journey asks for the whole contract in one document, as one aliased `__type` root
-/// field per type, so this answers every alias that document carries rather than one type.
-fn introspected(query: &str) -> Value {
-    let mut answered = serde_json::Map::new();
-    for selected in query.split("__type(name:\"").skip(1) {
-        let name = selected
-            .split_once('"')
-            .map(|(name, _)| name)
-            .expect("an introspected type name");
-        answered.insert(name.to_owned(), introspected_type_members(name));
-    }
-    assert!(
-        !answered.is_empty(),
-        "an introspection document selecting no type: {query}"
-    );
-    Value::Object(answered)
+/// The journey asks for every type at once, so this answers every type it checks.
+fn introspected() -> Value {
+    let types = ["Mutation", "DraftIssue", "User"]
+        .into_iter()
+        .chain(crate::journey::CONTRACT_TYPES.iter().map(|held| held.0))
+        .chain(crate::journey::CONTRACT_ENUMS.iter().map(|held| held.0))
+        .map(|name| {
+            let mut held = introspected_type_members(name);
+            held["name"] = json!(name);
+            held
+        })
+        .collect::<Vec<_>>();
+    json!({"__schema":{"types":types}})
 }
 
 /// One introspected type's members, as the selection for its kind spells them.

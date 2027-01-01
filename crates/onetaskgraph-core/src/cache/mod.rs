@@ -42,7 +42,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use onetaskgraph_plugin_api::{
     Asset, Comment, Cursor, DependencyEdge, DocumentVersionCoverage, ItemKind, NativeId,
-    PartOutcome, ProjectVersionCoverage, SourceError, SourceName, Task, VersionCoverage,
+    PartOutcome, ProjectVersionCoverage, ProjectedField, SourceError, SourceName, Task,
+    VersionCoverage,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -73,7 +74,9 @@ pub(crate) use source::CachedSource;
 /// rest — which an earlier release cannot read. Version 8 changes no byte an entry holds: a source
 /// keeping its documents as issues now tells one by its metadata and never by its title, so an
 /// entry version 7 wrote may hold an issue as the kind its title made it, and is read as a miss.
-pub const ENTRY_SCHEMA: u32 = 8;
+/// Version 9 adds what each field the source projects held when the task was read, so a task served
+/// from its entry answers them as the read that filled it did.
+pub const ENTRY_SCHEMA: u32 = 9;
 
 /// Where a source's cache lives, and what names the remote it caches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -383,6 +386,10 @@ pub(crate) struct Entry {
     pub(crate) edges: Option<Vec<DependencyEdge>>,
     /// What its source said a write expecting this version could take instead of reading.
     pub(crate) context: Option<Value>,
+    /// What each field its source projects held at this version, one per projection in
+    /// configuration order — empty for a source projecting nothing, and where what the entry was
+    /// written from did not show them.
+    pub(crate) projected: Vec<ProjectedField>,
 }
 
 impl Entry {

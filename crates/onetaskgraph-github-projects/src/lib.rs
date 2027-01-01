@@ -171,7 +171,7 @@
 //! | `filter_by_origin` | **Supported, and asked of GitHub without enumerating the board.** The union of three reads, each confirmed by an exact match against the item's own origin field: the board's field filter over the `onetaskgraph.origin` text field, the issue search for the id as a phrase in the body where a write of this release mirrors it, and this process's own writes. See *Where a read-after-write guarantee comes from* for the window the three leave. |
 //! | `reconcile_status` | **Supported,** and proven by `onetaskgraph-github-projects-e2e`'s `status_reconcile.rs`: the board's own `ProjectV2.items(query:)` filter, `is:closed`, read page by page and never the unfiltered items, each candidate confirmed from its own item node — a closed task whose card is not at the option the mapping gives its closure's category. |
 //! | `complete_by_issue` | **Supported,** and proven by `status_complete.rs` there and in the engine's suite: each issue a reference names read in one aliased request per fifty — its repository, its number, its first page of board memberships with each card's `Status` read by name — and nothing else of the board. |
-//! | `search_title` | **Supported, and asked of GitHub for a task,** over `Issue.title`: a task query's text is one board-scoped issue search for it as a phrase `in:title`, every candidate confirmed by the case-insensitive substring rule. GitHub matches whole words, so a task holding the text only inside a longer word is not returned — a narrowing this source declares rather than hides. **A text with no letter or digit that is not blank is refused** — `--` for one — before any request, as the same `refused` error naming the text, for the reason a metadata value like it is; a blank text is not refused, and keeps the board read it always had, confirmed by the same substring rule. A project query's text, and a document query's text when the query is scoped to no project, is that same board-scoped search for the same phrase in the same fields, refused on the same terms, every candidate confirmed by its kind and by the same substring rule, so it narrows exactly as a task's does; a document query scoped to one project sends no search, reads that project's sub-issues and confirms its text over them by the substring rule alone, so it is neither narrowed to whole words nor refused for a text with no letter or digit. A board draft is not an issue, so no text search lists one, a draft titled as a document included. |
+//! | `search_title` | **Supported, and asked of GitHub for a task,** over `Issue.title`: a task query's text is one board-scoped issue search for it as a phrase `in:title`, every candidate confirmed by the case-insensitive substring rule. GitHub matches whole words, so a task holding the text only inside a longer word is not returned — a narrowing this source declares rather than hides. **A text with no letter or digit that is not blank is refused** — `--` for one — before any request, as the same `refused` error naming the text, for the reason a metadata value like it is; a blank text is not refused, and keeps the board read it always had, confirmed by the same substring rule. A project query's text, and a document query's text when the query is scoped to no project, is that same board-scoped search for the same phrase in the same fields, refused on the same terms, every candidate confirmed by its kind and by the same substring rule, so it narrows exactly as a task's does; a document query scoped to one project sends no search, reads that project's sub-issues and confirms its text over them by the substring rule alone, so it is neither narrowed to whole words nor refused for a text with no letter or digit. A board draft is not an issue, so no text search lists one, a draft titled as a document included. A project or document text more issues hold than the 1,000 results GitHub's search answers is answered from the listing that names no text instead, confirmed by the same substring rule, so none is left out. |
 //! | `search_content` | **Supported,** on the same terms, `in:body`, over the visible body — the trailing metadata comment is not part of what the substring rule confirms. |
 //! | `task_dependencies` | **Supported and proven,** in both directions: `blockedBy` and `blocking`. |
 //! | `project_dependencies` | **Supported and proven,** in both directions, over the same two connections, because a project here is an issue. |
@@ -249,12 +249,13 @@
 //! | several tasks with their comments, for `task show-many` | [`graphql::ISSUE_DETAILS`] — [`DETAIL_BATCH`] aliased `node(id:)` fields per request | each item and a page of its comments |
 //! | the board's own id and field definitions, for a write whose item does not carry them | [`graphql::BOARD_FIELDS`] — the board's `id` and `fields`, and no `items` — or, for a create that needs the repository's id too, [`graphql::CREATION_CONTEXT`], both in one request | the board's fields |
 //! | one project's tasks or documents | [`graphql::SUB_ISSUES`] — that issue's own `subIssues` | that project |
-//! | which projects this board holds | [`graphql::SEARCH_ISSUES`] — an issue search scoped to the board | the board's issues, without their board items |
+//! | which projects this board holds | [`graphql::LISTED_ITEMS`] — the board's own filter for what is filed nowhere, its newest items and the newest hits of its issue search, each by the few fields that tell a project — then [`graphql::LISTED_FORWARD`] and [`graphql::LISTED_BACKWARD`] for more of the first, [`graphql::LISTED_BODIES`] for what only a body tells, and [`graphql::LISTED_DETAILS`] for the items of the caller's page; see `listing.rs` | the items that may be projects, and the page |
+//! | which documents this board holds | [`graphql::LISTED_DOCUMENTS`] — the issue search for the title template a body records, and for the issues its index holds no metadata slot of — beside [`graphql::LISTED_NEWEST`], the board's drafts and newest items, then [`graphql::LISTED_DOCUMENTS_PAGE`] for more of either search and [`graphql::LISTED_DETAILS`] for the items of the caller's page; the whole board only when the search holds fewer issues than the board; see `listing.rs` | the issues that may be documents, and the page |
 //! | which projects hold a text, or which documents do when no project narrows the question | [`graphql::SEARCH_ISSUES`] — the board-scoped search with the text as one quoted phrase, `in:title`, `in:body` or both, as a task's text is sent — walked to its end in pages of twenty | the issues that match |
 //! | which tasks were commented on since an instant | [`graphql::SEARCH_ISSUES`] — the same board-scoped search with an `updated:>=` qualifier — then [`graphql::ISSUE_COMMENTS`] for each candidate it names | the issues updated since, and their comments |
 //! | which tasks hold a text, or a metadata value | [`graphql::SEARCH_ISSUES`] — the board-scoped search with the text and each value as quoted phrases, `in:title`, `in:body` or both, and an `updated:>=` qualifier too when comment activity is asked for — in pages of twenty, only as many as the caller's rows need | the issues that match |
 //! | which tasks were copied from one origin | [`graphql::ORIGIN_LOOKUP`] — the board's own `items` under its field filter on the origin field, and the same board-scoped search for the id `in:body`, in one request, each paged at three | the carriers of that origin, which is one item |
-//! | every task, every document, every label, when nothing above narrows the question | [`graphql::BOARD`] — the board's own `items` — **and** [`graphql::SEARCH_ISSUES`], because neither enumeration of a board is complete alone; see [`GitHubProjectsSource::board`] | the board, twice over |
+//! | every task, every label, when nothing above narrows the question | [`graphql::BOARD`] — the board's own `items` — **and** [`graphql::SEARCH_ISSUES`], because neither enumeration of a board is complete alone; see [`GitHubProjectsSource::board`] | the board, twice over |
 //! | which board item one issue is, past the page that came with it | [`graphql::ISSUE_BOARD_ITEMS`] — that issue's own `projectItems` | one issue's memberships |
 //!
 //! The following standalone-ticket requests are pinned by the real CLI fixture journeys
@@ -688,6 +689,7 @@ mod assignees;
 mod batch;
 pub mod change_token;
 mod expected;
+mod listing;
 pub use expected::{CONTEXT_VERSION, WHOLE_MEMBERS, context_shapes};
 pub use reporting::IDLE_CONNECTION_BOUND;
 mod pacing;
@@ -721,6 +723,15 @@ pub const SEARCH_PAGE_SIZE: u32 = 20;
 /// twenty-five come to 150, which rounds to two. `tests/point_cost.rs` prices the document at
 /// one point and fails if one item more would still be priced at one.
 pub const DETAIL_BATCH: usize = 24;
+/// How many repositories one [`graphql::REPOSITORIES`] request reads the node ids of. It selects
+/// no connection, so it is one point however many it names.
+pub const REPOSITORY_BATCH: usize = 25;
+/// How many bodies one [`graphql::LISTED_BODIES`] request reads.
+const LISTED_BODY_BATCH: usize = 100;
+/// How many of a listing's items one [`graphql::LISTED_DETAILS`] request reads whole. Fifty cost
+/// the same one point and took about twice as long — 6.2 seconds against 3.1 on a public board on
+/// 2027-01-01 — so a page of fifty is two requests sent side by side.
+const LISTED_DETAIL_BATCH: usize = 25;
 /// How many issue references one [`graphql::ISSUES_BY_REFERENCE`] request reads.
 ///
 /// Each reference asks GitHub for one connection — a page of its board memberships, each with
@@ -1370,15 +1381,14 @@ pub mod graphql {
     /// body: what a retried copy reads to find the issue its earlier attempt created, by the
     /// create key in that body's metadata slot — never through search, whose index lags.
     pub const ISSUES_BY_CREATION: &str = "query($owner:String!,$name:String!,$first:Int!,$after:String){repository(owner:$owner,name:$name){issues(first:$first,after:$after,orderBy:{field:CREATED_AT,direction:DESC}){nodes{id createdAt body}pageInfo{hasNextPage endCursor}}}}";
-    /// Every issue of one board, found by a search scoped to that board.
+    /// The issues a search scoped to one board finds.
     ///
-    /// This is how the projects a board holds are listed, and it selects no `items`
-    /// connection on `ProjectV2`: the board is a *qualifier of the search* rather than a
-    /// container walked page by page, so nothing nested inside a board item is paid for.
-    /// Which of the issues it returns is a project is then read off `parent` — GitHub
-    /// accepts `-has:parent` as a search qualifier and silently ignores it, so the
-    /// discriminator has to be applied to the field, which is a scalar on the issue and
-    /// costs nothing.
+    /// It selects no `items` connection on `ProjectV2`: the board is a *qualifier of the search*
+    /// rather than a container walked page by page, so nothing nested inside a board item is paid
+    /// for. Which of the issues it returns is a project is then read off `parent` — GitHub
+    /// accepts `-has:parent` as a search qualifier and silently ignores it. GitHub answers no
+    /// more than a thousand results of a search, however many match, so this completes or
+    /// narrows a read of a board and is never the whole of one.
     pub const SEARCH_ISSUES: &str = concat!(
         r#"query($search:String!,$type:SearchType!,$first:Int!,$after:String,$nestedFirst:Int!,$boardItems:Int!,$duplicates:Boolean!"#,
         relationship_events_variable!(),
@@ -1682,6 +1692,166 @@ pub mod graphql {
     }"#
     );
 
+    /// What tells a listed project, and nothing heavier: its parent, how many sub-issues it has,
+    /// and its place. A search finds no drafts, so it is asked for issues alone.
+    macro_rules! listed_row {
+        (issue) => {
+            "{__typename ... on Issue{id createdAt number parent{id} subIssuesSummary{total}}}"
+        };
+        () => {
+            "{__typename ... on Issue{id createdAt number parent{id} subIssuesSummary{total}} ... on DraftIssue{id createdAt}}"
+        };
+    }
+
+    /// What tells a listed document: its body, whose slot records the title template that makes
+    /// it one. Found by a search, it names its board items too, so it can be read by its own.
+    macro_rules! listed_document {
+        (issue) => {
+            "{__typename ... on Issue{id createdAt parent{id} body projectItems(first:$boardItems){nodes{id fullDatabaseId project{id}} pageInfo{hasNextPage}}}}"
+        };
+        () => {
+            "{__typename ... on Issue{id createdAt parent{id} body} ... on DraftIssue{id createdAt body}}"
+        };
+    }
+
+    /// Where a listing of a board's projects begins, in one request: the first page of the items
+    /// `$filter` answers and how many it answers in all, the board's newest items by no filter,
+    /// and the first page of the issue search — each item by its light fields alone.
+    ///
+    /// `listing.rs` says what each is for and what it was measured at. The root is aliased
+    /// `listedItems`, so nothing counting the board's whole reads counts this one among them.
+    pub const LISTED_ITEMS: &str = concat!(
+        r#"query($owner:String!,$number:Int!,$first:Int!,$filter:String!,$search:String!,$type:SearchType!){
+      listedItems:repositoryOwner(login:$owner){
+        ... on ProjectV2Owner{projectV2(number:$number){id
+          matching:items(first:$first,query:$filter){totalCount nodes{id fullDatabaseId content"#,
+        listed_row!(),
+        r#"} pageInfo{hasNextPage endCursor}}
+          newest:items(last:$first){nodes{id fullDatabaseId content"#,
+        listed_row!(),
+        r#"}}
+        }}
+      }
+      search(query:$search,type:$type,first:$first){issueCount nodes"#,
+        listed_row!(issue),
+        r#" pageInfo{hasNextPage endCursor}}
+    }"#
+    );
+
+    /// The half of a document listing's beginning the board itself answers: how many issues it
+    /// holds, its drafts, which no search finds, and its newest items by no filter.
+    pub const LISTED_NEWEST: &str = concat!(
+        r#"query($owner:String!,$number:Int!,$first:Int!,$issues:String!,$drafts:String!){
+      listedItems:repositoryOwner(login:$owner){
+        ... on ProjectV2Owner{projectV2(number:$number){id
+          issues:items(first:1,query:$issues){totalCount}
+          drafts:items(first:$first,query:$drafts){nodes{id fullDatabaseId content"#,
+        listed_row!(),
+        r#"} pageInfo{hasNextPage endCursor}}
+          newest:items(last:$first){nodes{id fullDatabaseId content"#,
+        listed_document!(),
+        r#"}}
+        }}
+      }
+    }"#
+    );
+
+    /// The half the issue search answers, sent beside [`LISTED_NEWEST`]: the issues whose body
+    /// names a title template, those its index holds no metadata slot for, and the newest it
+    /// holds at all beside how many that is.
+    pub const LISTED_DOCUMENTS: &str = concat!(
+        r#"query($search:String!,$unslotted:String!,$indexed:String!,$type:SearchType!,$first:Int!,$boardItems:Int!){
+      search(query:$search,type:$type,first:$first){issueCount nodes"#,
+        listed_document!(issue),
+        r#" pageInfo{hasNextPage endCursor}}
+      unslotted:search(query:$unslotted,type:$type,first:$first){issueCount nodes"#,
+        listed_document!(issue),
+        r#" pageInfo{hasNextPage endCursor}}
+      indexed:search(query:$indexed,type:$type,first:$first){issueCount nodes{... on Issue{id createdAt}}}
+    }"#
+    );
+
+    /// One later page of either search [`LISTED_DOCUMENTS`] began, from either end of it.
+    pub const LISTED_DOCUMENTS_PAGE: &str = concat!(
+        r#"query($search:String!,$type:SearchType!,$first:Int!,$after:String,$boardItems:Int!){
+      search(query:$search,type:$type,first:$first,after:$after){issueCount nodes"#,
+        listed_document!(issue),
+        r#" pageInfo{hasNextPage endCursor}}
+    }"#
+    );
+
+    /// One later page of the light rows a board filter answers, from where the last one ended.
+    pub const LISTED_FORWARD: &str = concat!(
+        r#"query($owner:String!,$number:Int!,$filter:String!,$first:Int!,$after:String){
+      listedItems:repositoryOwner(login:$owner){
+        ... on ProjectV2Owner{projectV2(number:$number){id
+          items(first:$first,after:$after,query:$filter){nodes{id fullDatabaseId content"#,
+        listed_row!(),
+        r#"} pageInfo{hasNextPage endCursor}}
+        }}
+      }
+    }"#
+    );
+
+    /// [`LISTED_FORWARD`] from the other end: the page before `$before`, or the last one.
+    pub const LISTED_BACKWARD: &str = concat!(
+        r#"query($owner:String!,$number:Int!,$filter:String!,$first:Int!,$before:String){
+      listedItems:repositoryOwner(login:$owner){
+        ... on ProjectV2Owner{projectV2(number:$number){id
+          items(last:$first,before:$before,query:$filter){nodes{id fullDatabaseId content"#,
+        listed_row!(),
+        r#"} pageInfo{hasPreviousPage startCursor}}
+        }}
+      }
+    }"#
+    );
+
+    /// One later page of the issue search [`LISTED_ITEMS`] began.
+    pub const LISTED_SEARCH: &str = concat!(
+        r#"query($search:String!,$type:SearchType!,$first:Int!,$after:String){
+      search(query:$search,type:$type,first:$first,after:$after){issueCount nodes"#,
+        listed_row!(issue),
+        r#" pageInfo{hasNextPage endCursor}}
+    }"#
+    );
+
+    /// The variables and the slots of a batch reading nodes by their ids, each slot left out by
+    /// its `@include` when nothing fills it: `node(id:)` a slot rather than `nodes(ids:)`, whose
+    /// every id GitHub counts as a node of its own.
+    macro_rules! listed_slots {
+        ($fragment:literal $($n:literal)*) => { concat!($("\n      i", stringify!($n), ":node(id:$id", stringify!($n),
+            ") @include(if:$send", stringify!($n), "){...", $fragment, "}",)*) };
+    }
+    macro_rules! listed_variables {
+        ($($n:literal)*) => { concat!($("$id", stringify!($n), ":ID!,$send", stringify!($n), ":Boolean!,",)*) };
+    }
+
+    /// The bodies of the issues a listing cannot tell the kind of without one,
+    /// [`LISTED_BODY_BATCH`](super::LISTED_BODY_BATCH) at once.
+    pub const LISTED_BODIES: &str = concat!(
+        "query(",
+        listed_variables!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99),
+        "){",
+        listed_slots!("ListedBody" 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32 33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48 49 50 51 52 53 54 55 56 57 58 59 60 61 62 63 64 65 66 67 68 69 70 71 72 73 74 75 76 77 78 79 80 81 82 83 84 85 86 87 88 89 90 91 92 93 94 95 96 97 98 99),
+        "\n    } fragment ListedBody on Issue{__typename id body}"
+    );
+
+    /// The items of one page of a listing, each by its board item's own id and selecting what a
+    /// page of the board selects of it, so one resolver reads both:
+    /// [`LISTED_DETAIL_BATCH`](super::LISTED_DETAIL_BATCH) at once.
+    pub const LISTED_DETAILS: &str = concat!(
+        "query(",
+        listed_variables!(0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24),
+        "$nestedFirst:Int!,$duplicates:Boolean!",
+        relationship_events_variable!(),
+        "){",
+        listed_slots!("ListedItem" 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24),
+        "\n    } fragment ListedItem on ProjectV2Item{__typename id fullDatabaseId updatedAt ",
+        board_item_values!(),
+        board_item_content!(),
+        "}"
+    );
+
     /// The board's items one projected text field's filter answers — what a task listing
     /// narrowed by a projected value reads, and nothing else of the board.
     ///
@@ -1885,6 +2055,55 @@ pub mod graphql {
     pub const PROJECT_VISIBILITY: &str = r#"query($owner:String!,$number:Int!){visibility:repositoryOwner(login:$owner){... on ProjectV2Owner{projectV2(number:$number){public}}}}"#;
     /// Resolves the configured repository's node id, which creating an issue requires.
     pub const REPOSITORY: &str = r#"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id nameWithOwner}}"#;
+    /// One alias of [`REPOSITORIES`]: the repository `$owner<n>/$name<n>` names.
+    macro_rules! repository_alias {
+        ($n:literal) => {
+            concat!(
+                "\n      r",
+                stringify!($n),
+                ":repository(owner:$owner",
+                stringify!($n),
+                ",name:$name",
+                stringify!($n),
+                ") @include(if:$ask",
+                stringify!($n),
+                "){id nameWithOwner}"
+            )
+        };
+    }
+
+    /// [`REPOSITORY_BATCH`](super::REPOSITORY_BATCH) repositories' node ids at once, each as
+    /// [`REPOSITORY`] reads one: what a copy whose tasks name many repositories asks before it
+    /// creates them. A slot no repository fills is left out by its `@include`.
+    pub const REPOSITORIES: &str = concat!(
+        r#"query($owner0:String!,$name0:String!,$ask0:Boolean!,$owner1:String!,$name1:String!,$ask1:Boolean!,$owner2:String!,$name2:String!,$ask2:Boolean!,$owner3:String!,$name3:String!,$ask3:Boolean!,$owner4:String!,$name4:String!,$ask4:Boolean!,$owner5:String!,$name5:String!,$ask5:Boolean!,$owner6:String!,$name6:String!,$ask6:Boolean!,$owner7:String!,$name7:String!,$ask7:Boolean!,$owner8:String!,$name8:String!,$ask8:Boolean!,$owner9:String!,$name9:String!,$ask9:Boolean!,$owner10:String!,$name10:String!,$ask10:Boolean!,$owner11:String!,$name11:String!,$ask11:Boolean!,$owner12:String!,$name12:String!,$ask12:Boolean!,$owner13:String!,$name13:String!,$ask13:Boolean!,$owner14:String!,$name14:String!,$ask14:Boolean!,$owner15:String!,$name15:String!,$ask15:Boolean!,$owner16:String!,$name16:String!,$ask16:Boolean!,$owner17:String!,$name17:String!,$ask17:Boolean!,$owner18:String!,$name18:String!,$ask18:Boolean!,$owner19:String!,$name19:String!,$ask19:Boolean!,$owner20:String!,$name20:String!,$ask20:Boolean!,$owner21:String!,$name21:String!,$ask21:Boolean!,$owner22:String!,$name22:String!,$ask22:Boolean!,$owner23:String!,$name23:String!,$ask23:Boolean!,$owner24:String!,$name24:String!,$ask24:Boolean!){"#,
+        repository_alias!(0),
+        repository_alias!(1),
+        repository_alias!(2),
+        repository_alias!(3),
+        repository_alias!(4),
+        repository_alias!(5),
+        repository_alias!(6),
+        repository_alias!(7),
+        repository_alias!(8),
+        repository_alias!(9),
+        repository_alias!(10),
+        repository_alias!(11),
+        repository_alias!(12),
+        repository_alias!(13),
+        repository_alias!(14),
+        repository_alias!(15),
+        repository_alias!(16),
+        repository_alias!(17),
+        repository_alias!(18),
+        repository_alias!(19),
+        repository_alias!(20),
+        repository_alias!(21),
+        repository_alias!(22),
+        repository_alias!(23),
+        repository_alias!(24),
+        "\n    }"
+    );
     /// What creating an issue needs and has not read yet: the board's own id and field
     /// definitions, as [`BOARD_FIELDS`] reads them, and the node id of the repository the
     /// issue is created in, as [`REPOSITORY`] reads it — in one request.
@@ -3488,7 +3707,7 @@ pub mod graphql {
     /// `documents_are_all_inventoried` reads this file back and fails naming any `pub
     /// const` here that this list omits, so the two cannot part — which is the same guard
     /// `CATEGORIES` carries, in the one shape available to a set of `&str` constants.
-    pub const DOCUMENTS: [(&str, &str); 80] = [
+    pub const DOCUMENTS: [(&str, &str); 90] = [
         (PLAN_WHOLE, "reading a project whole"),
         (
             PLAN_OF_DOCUMENT,
@@ -3551,6 +3770,37 @@ pub mod graphql {
         (BOARD_FIELDS, "reading the board's fields"),
         (DRAFT, "reading one draft"),
         (REPOSITORY, "reading the destination repository"),
+        (REPOSITORIES, "reading several destination repositories"),
+        (
+            LISTED_ITEMS,
+            "finding which of the board's items a listing is of",
+        ),
+        (
+            LISTED_NEWEST,
+            "finding the newest of the documents a listing is of",
+        ),
+        (
+            LISTED_DOCUMENTS,
+            "finding which of the board's issues are documents",
+        ),
+        (
+            LISTED_DOCUMENTS_PAGE,
+            "finding more of the board's documents",
+        ),
+        (LISTED_FORWARD, "finding more of the items a listing is of"),
+        (
+            LISTED_BACKWARD,
+            "finding more of the items a listing is of, from its end",
+        ),
+        (
+            LISTED_SEARCH,
+            "finding the listed items the board itself is behind on",
+        ),
+        (
+            LISTED_BODIES,
+            "reading which of the items a listing found are projects",
+        ),
+        (LISTED_DETAILS, "reading the items of one page of a listing"),
         (
             PROJECT_VISIBILITY,
             "reading whether the board's project is public",
@@ -5573,6 +5823,10 @@ pub struct GitHubProjectsSource {
     /// [`Self::board_cache`]. One read answers every question a command asks, so a command
     /// that lists this board's projects and its tasks pays for one search rather than two.
     search_cache: Mutex<Option<Vec<Resolved>>>,
+    /// Which projects, and which documents, a listing naming no project found on the board, and
+    /// the ones of them read whole so far — held on the terms [`Self::narrowed_cache`] is, so a
+    /// caller paging through a listing finds its rows once. See [`listing`].
+    listings: Mutex<BTreeMap<listing::Listing, listing::Listed>>,
     /// What each narrowed question GitHub was asked answered, keyed by that question, for
     /// the length of one command — dropped by [`TaskSource::end_command`].
     ///
@@ -6868,6 +7122,7 @@ impl GitHubProjectsSource {
             numeric_repositories: tokio::sync::Mutex::new(BTreeMap::new()),
             board_cache: Mutex::new(None),
             search_cache: Mutex::new(None),
+            listings: Mutex::new(BTreeMap::new()),
             narrowed_cache: Mutex::new(BTreeMap::new()),
             resolved_cache: Mutex::new(BTreeMap::new()),
             read_ahead: Mutex::new(BTreeMap::new()),
@@ -7586,8 +7841,10 @@ impl GitHubProjectsSource {
         }
         // A lookup is read as the inventoried document it was sized from.
         let query = graphql::inventoried(query);
-        let answered = if query == graphql::ISSUES_BY_REFERENCE {
+        let answered = if [graphql::ISSUES_BY_REFERENCE, graphql::REPOSITORIES].contains(&query) {
             self.answer_unresolved(&body)
+        } else if [graphql::LISTED_BODIES, graphql::LISTED_DETAILS].contains(&query) {
+            self.answer_missing_nodes(&body)
         } else if [
             graphql::CREATE_ISSUES,
             graphql::SEARCH_BATCH,
@@ -7620,19 +7877,17 @@ impl GitHubProjectsSource {
         Ok(data)
     }
 
-    /// What one successful HTTP response says, once its GraphQL errors are read.
-    /// [`Self::answer`], for a read of issues by reference: a reference GitHub cannot resolve
+    /// [`Self::answer`], for a read of issues or repositories by reference: a reference GitHub cannot resolve
     /// for this credential — a repository it cannot see, an issue number it does not hold —
     /// is answered `null` beside a `NOT_FOUND` error naming it, and that is an answer about
     /// that reference rather than a failure of the others. Any other error refuses the read,
     /// as there.
     fn answer_unresolved(&self, body: &str) -> Result<Value, SourceError> {
-        let parsed: Option<Value> = serde_json::from_str(body).ok();
         // Each error is a `NOT_FOUND` whose path names one slot of the batch, `r<n>` or its
         // `issue`, and the answer holds `null` at exactly that path: anything else — another
         // kind of error, one naming no slot, or one beside a value it says is not there — is a
         // refusal of the whole read.
-        let unresolved = |data: &Value, error: &Value| {
+        self.answer_without(body, |data: &Value, error: &Value| {
             error.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
                 && error
                     .get("path")
@@ -7654,22 +7909,54 @@ impl GitHubProjectsSource {
                             _ => false,
                         }
                     })
-        };
-        let unresolved_only = parsed.as_ref().is_some_and(|parsed| {
+        })
+    }
+
+    /// [`Self::answer`], for a batch of nodes read by their ids: one GitHub no longer holds —
+    /// deleted, or taken off the board, since its id was read — is answered `null` beside a
+    /// `NOT_FOUND` error naming its alias, and the others are answered. Any other error refuses
+    /// the read.
+    fn answer_missing_nodes(&self, body: &str) -> Result<Value, SourceError> {
+        self.answer_without(body, |data: &Value, error: &Value| {
+            error.get("type").and_then(Value::as_str) == Some("NOT_FOUND")
+                && match error
+                    .get("path")
+                    .and_then(Value::as_array)
+                    .map(Vec::as_slice)
+                {
+                    Some([alias]) => alias
+                        .as_str()
+                        .and_then(|alias| data.get(alias))
+                        .is_some_and(Value::is_null),
+                    _ => false,
+                }
+        })
+    }
+
+    /// The `data` of `body` when every error beside it is one `absent` says names something that
+    /// is not there, and otherwise what [`Self::answer`] makes of it.
+    fn answer_without(
+        &self,
+        body: &str,
+        absent: impl Fn(&Value, &Value) -> bool,
+    ) -> Result<Value, SourceError> {
+        let parsed: Option<Value> = serde_json::from_str(body).ok();
+        let absent_only = parsed.as_ref().is_some_and(|parsed| {
             parsed.get("data").is_some_and(|data| {
                 data.is_object()
                     && parsed
                         .get("errors")
                         .and_then(Value::as_array)
-                        .is_some_and(|errors| errors.iter().all(|error| unresolved(data, error)))
+                        .is_some_and(|errors| errors.iter().all(|error| absent(data, error)))
             })
         });
         match parsed {
-            Some(parsed) if unresolved_only => Ok(parsed["data"].clone()),
+            Some(parsed) if absent_only => Ok(parsed["data"].clone()),
             _ => self.answer(body),
         }
     }
 
+    /// What one successful HTTP response says, once its GraphQL errors are read.
     fn answer(&self, body: &str) -> Result<Value, SourceError> {
         let body: Value = serde_json::from_str(body).map_err(|e| SourceError::Malformed {
             message: format!("GitHub returned invalid JSON: {e}"),
@@ -7959,24 +8246,11 @@ impl GitHubProjectsSource {
         Ok((found, next))
     }
 
-    /// Every issue this board holds, completed with what this run wrote.
-    ///
-    /// The completion is not an optimisation and it is not a cache: GitHub's issue search
-    /// is an index and is eventually consistent, so an issue this run created seconds ago
-    /// can be absent from it, and a project listed straight after being written would
-    /// otherwise be missing from its own board. What is added back is only what this
-    /// process itself wrote, out of [`Self::created`], which lives and dies with the
-    /// process.
-    async fn board_issues(&self) -> Result<Vec<Resolved>, SourceError> {
-        let found = self.searched_issues().await?;
-        self.completed_with_written(found, |_| true)
-    }
-
     /// Every issue this board's own search reports, walked to exhaustion, read once per
     /// source.
     ///
-    /// The uncompleted half of [`Self::board_issues`], separated because [`Self::board`]
-    /// needs it too and the two would otherwise walk the same search twice in one command.
+    /// The half of [`Self::board`] that completes the board's own items, and no answer alone:
+    /// GitHub's search stops at [`listing::SEARCH_RESULT_LIMIT`] results.
     /// See [`Self::search_cache`] for why holding it is the same bargain holding the board
     /// is.
     async fn searched_issues(&self) -> Result<Vec<Resolved>, SourceError> {
@@ -8035,7 +8309,7 @@ impl GitHubProjectsSource {
     /// `found`, with everything this run wrote that `keep` accepts and the read did not
     /// report.
     ///
-    /// See [`Self::created`] and [`Self::board_issues`] for why a read has to be completed
+    /// See [`Self::created`] and [`Self::board`] for why a read has to be completed
     /// at all: the search index is behind, and a node read of an item filed moments ago can
     /// be too.
     fn completed_with_written(
@@ -8864,10 +9138,13 @@ impl GitHubProjectsSource {
     /// reads from the start of the connection. So a project or document query carrying the
     /// very text a task query of this command already searched for — every record kind a
     /// sweep searches for one term — asks GitHub nothing more.
-    async fn searched_by_pages(&self, also: &str) -> Result<Vec<Resolved>, SourceError> {
+    ///
+    /// Answers how many results GitHub gave beside the items of this board among them.
+    async fn searched_by_pages(&self, also: &str) -> Result<(Vec<Resolved>, usize), SourceError> {
         let search = self.board_search(Some(also));
         let mut after: Option<String> = None;
         let mut found = Vec::new();
+        let mut results = 0;
         loop {
             let key = serde_json::to_string(&("page", &search, &after, SEARCH_PAGE_SIZE))
                 .expect("search page key is serializable");
@@ -8903,10 +9180,11 @@ impl GitHubProjectsSource {
                     (rows, next)
                 }
             };
+            results += rows.len();
             found.extend(rows.into_iter().flatten());
             match next {
                 Some(next) => after = Some(next),
-                None => return Ok(found),
+                None => return Ok((found, results)),
             }
         }
     }
@@ -9154,7 +9432,8 @@ impl GitHubProjectsSource {
 
     /// The candidates for a project or unscoped document query carrying a searchable text,
     /// read without enumerating the board — or `None` for a query with no text or a blank one,
-    /// which keeps the read it always had.
+    /// and for a text more issues hold than GitHub's search answers, each of which the listing
+    /// that names no text answers.
     ///
     /// The text is sent as the very phrase a task query's text is — see [`text_qualifiers`] —
     /// in one board-scoped issue search walked to its end at [`SEARCH_PAGE_SIZE`], so what it
@@ -9175,7 +9454,13 @@ impl GitHubProjectsSource {
         let found = match cached {
             Some(found) => found,
             None => {
-                let found = self.searched_by_pages(&also).await?;
+                let (found, rows) = self.searched_by_pages(&also).await?;
+                // GitHub stops there however many more match, so a full answer may leave some
+                // out: the listing that no search bounds is read instead, and confirmed by the
+                // same substring rule.
+                if rows >= listing::SEARCH_RESULT_LIMIT {
+                    return Ok(None);
+                }
                 self.narrowed_cache()?.insert(key, found.clone());
                 found
             }
@@ -9732,6 +10017,9 @@ impl GitHubProjectsSource {
         {
             *held = item.clone();
         }
+        for listed in self.listings()?.values_mut() {
+            listed.written(&item);
+        }
         for found in self.narrowed_cache()?.values_mut() {
             if let Some(held) = found.iter_mut().find(|held| held.id == item.id) {
                 *held = item.clone();
@@ -9780,6 +10068,9 @@ impl GitHubProjectsSource {
         if let Some(found) = self.search_cache()?.as_mut() {
             found.retain(|item| item.id != *id);
         }
+        for listed in self.listings()?.values_mut() {
+            listed.forget(id);
+        }
         for found in self.narrowed_cache()?.values_mut() {
             found.retain(|item| item.id != *id);
         }
@@ -9821,6 +10112,19 @@ impl GitHubProjectsSource {
                 .map(Some),
             _ => Ok(None),
         }
+    }
+
+    /// Every item of the board, when a read of the whole of it in this command already holds them:
+    /// the walk [`Self::walked_whole`] completes, or [`Self::board`] — and `None` when neither was
+    /// made, which is a reason to read less and never to make one.
+    async fn whole_board_held(&self) -> Result<Option<Vec<Resolved>>, SourceError> {
+        if let Some(walked) = self.walked_whole()? {
+            return Ok(Some(walked));
+        }
+        if self.board_cache()?.is_some() {
+            return Ok(Some(self.board().await?.items));
+        }
+        Ok(None)
     }
 
     /// This process's own record of each page of a narrowed search's own read, row for row, or
@@ -12294,6 +12598,52 @@ impl GitHubProjectsSource {
         self.repository_read(&data, repository, incoming)
     }
 
+    /// Learn the node id of each of `repositories` not learned yet, [`REPOSITORY_BATCH`] to a
+    /// request, so that [`Self::repository_id`] answers for each from what is held.
+    ///
+    /// One GitHub does not know is left unlearned, and its own read then refuses the item naming
+    /// it, in the words it always did. One left to learn is left to that read too, which costs
+    /// what this would.
+    async fn learn_repositories(
+        &self,
+        repositories: impl Iterator<Item = &RepositoryTarget>,
+    ) -> Result<(), SourceError> {
+        let unread: Vec<RepositoryTarget> = {
+            let known = self.repository_cache()?;
+            repositories
+                .filter(|repository| !known.contains_key(*repository))
+                .cloned()
+                .collect::<std::collections::BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        };
+        if unread.len() < 2 {
+            return Ok(());
+        }
+        for batch in unread.chunks(REPOSITORY_BATCH) {
+            let mut variables = serde_json::Map::new();
+            for slot in 0..REPOSITORY_BATCH {
+                let asked = batch.get(slot).unwrap_or(&batch[0]);
+                variables.insert(format!("owner{slot}"), json!(asked.owner));
+                variables.insert(format!("name{slot}"), json!(asked.name));
+                variables.insert(format!("ask{slot}"), json!(slot < batch.len()));
+            }
+            let data = self
+                .graphql(graphql::REPOSITORIES, Value::Object(variables))
+                .await?;
+            let mut known = self.repository_cache()?;
+            for (slot, repository) in batch.iter().enumerate() {
+                if let Some(node) = data
+                    .get(format!("r{slot}"))
+                    .filter(|value| !value.is_null())
+                {
+                    known.insert(repository.clone(), required_str(node, "id")?.to_owned());
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The repository's node id out of an answer carrying the `repository` root, held for
     /// the rest of this command, or the refusal naming the item that cannot be created in it.
     fn repository_read(
@@ -13164,6 +13514,14 @@ impl GitHubProjectsSource {
                     .await?,
             );
         }
+        // Every repository these creates are filed in, asked for together rather than one a task.
+        self.learn_repositories(prepared.iter().filter_map(
+            |prepared| match &prepared.destination {
+                WriteDestination::New(target) => Some(target),
+                WriteDestination::Existing(_) => None,
+            },
+        ))
+        .await?;
         let mut inputs = Vec::with_capacity(prepared.len());
         for (incoming, prepared) in incomings.iter().zip(&prepared) {
             let WriteDestination::New(target) = &prepared.destination else {
@@ -17486,34 +17844,45 @@ impl TaskSource for GitHubProjectsSource {
         usage::operation("query_projects", async move {
             validate_page(page)?;
             refuse_unsearchable_text(query.text.as_ref())?;
-            // The projects a board holds are found by an issue search scoped to that board,
-            // never by walking the board's own item connection: what tells a project from a
-            // task is the `parent` each issue carries, which costs nothing to read. A query
-            // carrying a text asks that search for the text too, so it reads the issues that
-            // hold it rather than every issue of the board. One carrying none, after a walk of the
-            // board's own items this command already finished, is answered from that walk's
-            // issues — the search's own answer, a draft being no issue — and reads nothing more.
+            let (offset, limit) = (
+                numeric_cursor(page.cursor.as_ref())?,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            );
+            // A query carrying a text asks the board-scoped issue search for it, so it reads the
+            // issues that hold it. One carrying none is answered from a read of the whole board
+            // this command already made, when it made one, and otherwise reads which items are
+            // projects and then the ones its page holds — never the board. See [`listing`].
             let held = match self.text_searched(query.text.as_ref()).await? {
-                Some(searched) => searched,
-                None => match self.walked_whole()? {
-                    Some(walked) => walked
-                        .into_iter()
-                        .filter(|item| item.content_kind == ContentKind::Issue)
-                        .collect(),
-                    None => self.board_issues().await?,
-                },
+                Some(searched) => Some(searched),
+                None => self.whole_board_held().await?,
+            };
+            let Some(held) = held else {
+                let wanted = |item: &Resolved| project_matches(&item.project(), query);
+                let (items, next) = self
+                    .listed_page(
+                        listing::Listing::Projects,
+                        |_| true,
+                        (*query != ProjectQuery::default()).then_some(&wanted),
+                        offset,
+                        limit,
+                    )
+                    .await?;
+                return Ok(Page {
+                    items: items.iter().map(Resolved::project).collect(),
+                    next,
+                });
             };
             let projects = held
                 .iter()
-                .filter(|item| item.kind == BoardKind::Work(ItemKind::Project))
+                .filter(|item| {
+                    item.kind == BoardKind::Work(ItemKind::Project)
+                        // A board draft is no issue, and only an issue is listed as a project.
+                        && item.content_kind == ContentKind::Issue
+                })
                 .map(Resolved::project)
                 .filter(|project| project_matches(project, query))
                 .collect();
-            Ok(offset_page(
-                projects,
-                numeric_cursor(page.cursor.as_ref())?,
-                page.limit.min(MAX_PAGE_SIZE) as usize,
-            ))
+            Ok(offset_page(projects, offset, limit))
         })
         .await
     }
@@ -17584,7 +17953,12 @@ impl TaskSource for GitHubProjectsSource {
             // that project makes — a document filed under a project is a sub-issue of it too,
             // and which of them come back is the kind this caller asked for. Unscoped, a query
             // carrying a text asks the board-scoped issue search for it, as a task query does,
-            // and only one carrying none reads the board.
+            // and one carrying none reads which items are documents and then the ones its page
+            // holds, never the board. See [`listing`].
+            let (offset, limit) = (
+                numeric_cursor(page.cursor.as_ref())?,
+                page.limit.min(MAX_PAGE_SIZE) as usize,
+            );
             let (held, membership) = match &query.project {
                 ProjectFilter::Is(project) => (
                     self.project_children(project).await?,
@@ -17593,15 +17967,34 @@ impl TaskSource for GitHubProjectsSource {
                 ),
                 ProjectFilter::Any | ProjectFilter::Orphans => {
                     refuse_unsearchable_text(query.text.as_ref())?;
-                    match self.text_searched(query.text.as_ref()).await? {
-                        Some(searched) => (searched, &query.project),
-                        // A walk of the board's own items this command already finished holds
-                        // every document the board read would: see `Self::walked`.
-                        None => match self.walked_whole()? {
-                            Some(walked) => (walked, &query.project),
-                            None => (self.board().await?.items, &query.project),
-                        },
-                    }
+                    let held = match self.text_searched(query.text.as_ref()).await? {
+                        Some(searched) => Some(searched),
+                        // Once listed in this command, every page of them is of that listing.
+                        None if self.listings()?.contains_key(&listing::Listing::Documents) => None,
+                        None => self.whole_board_held().await?,
+                    };
+                    let Some(held) = held else {
+                        let orphans = query.project == ProjectFilter::Orphans;
+                        let selective =
+                            query.labels != LabelFilter::default() || query.text.is_some();
+                        let wanted = |item: &Resolved| {
+                            document_matches(&item.document(), query, &query.project)
+                        };
+                        let (items, next) = self
+                            .listed_page(
+                                listing::Listing::Documents,
+                                |filed| !(orphans && filed),
+                                selective.then_some(&wanted),
+                                offset,
+                                limit,
+                            )
+                            .await?;
+                        return Ok(Page {
+                            items: items.iter().map(Resolved::document).collect(),
+                            next,
+                        });
+                    };
+                    (held, &query.project)
                 }
             };
             // Filtered before paged, exactly as a task read is: a page of a filtered result is
@@ -17612,11 +18005,7 @@ impl TaskSource for GitHubProjectsSource {
                 .map(Resolved::document)
                 .filter(|document| document_matches(document, query, membership))
                 .collect();
-            Ok(offset_page(
-                documents,
-                numeric_cursor(page.cursor.as_ref())?,
-                page.limit.min(MAX_PAGE_SIZE) as usize,
-            ))
+            Ok(offset_page(documents, offset, limit))
         })
         .await
     }
@@ -19220,6 +19609,7 @@ impl TaskSource for GitHubProjectsSource {
         clear(&self.commented);
         clear(&self.board_cache);
         clear(&self.search_cache);
+        clear(&self.listings);
         clear(&self.narrowed_cache);
         clear(&self.search_rows);
         clear(&self.search_next);

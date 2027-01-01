@@ -405,6 +405,37 @@ budgets:
     unit: requests
     direction: max
     threshold: 8
+  - id: github-unscoped-list-seconds
+    description: >-
+      The seconds a person or an agent waits for the slower of one `document list` and one
+      `project list` naming no project, on a fresh process with nothing cached, over a loopback
+      board of 2,000 items holding 150 projects and 150 documents, the rest tasks. An inner
+      measure, because no check may spend the shared board token: the built binary's own seconds
+      from spawn to exit against a loopback that answers at once, plus the seconds GitHub was
+      recorded taking for each request by its kind and size, added once, those sent side by side
+      counted as the longest of them.
+    labels: [github]
+    measure: reported
+    # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects its own report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with; this one reads only the telemetry `unscoped_list.rs` recorded during the crate's test run, refuses a recording of another workload or a figure that is not its slower command's, and hands the figure to onebudgetspec, which alone judges it.
+    command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-github-projects-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report_unscoped_list", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-github-projects-e2e"]
+    unit: seconds
+    direction: max
+    threshold: 20
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The task registering it fixes this budget, its unit and its workload. `github-plan-copy-points-first` prices a copy in points over a plan whose tasks name no repository, so a read per repository moved nothing it holds; this one counts the requests of a plan naming eight, which the secondary limiter meters per request and the wait follows.
+  - id: github-copy-requests-many-repositories
+    description: >-
+      The GitHub requests one first `project copy` sends the board for a plan of 8 tasks, each
+      naming a repository of its own, visibility reads apart. An inner measure of what a copy
+      costs the allowance every manager on a host shares: whether each repository is public is
+      asked through onevcs, which answers from the host and is held by a budget of its own, so
+      counting it here would hide a growth in the requests the copy itself sends.
+    labels: [github]
+    measure: reported
+    # llmlint: ignore[budget_commands_measure_directly] As above: this one reads only the telemetry `copy_repositories.rs` recorded during the crate's test run, refuses a recording of another workload or a figure that is not the requests it names, and hands the figure to onebudgetspec, which alone judges it.
+    command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-github-projects-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report_copy_many_repositories", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-github-projects-e2e"]
+    unit: requests
+    direction: max
+    threshold: 8
   # llmlint: ignore[budgets_track_product_owner_outcomes] The user ruled that every store operation the engine uses carries its own per-backend request bound, and the task registering this one states its target and workload; an hourly, point or whole-command total cannot show one operation's requests regressing, which is what this bound is for.
   - id: github-plan-document-read-requests
     description: >-

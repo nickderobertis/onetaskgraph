@@ -421,7 +421,8 @@ changing a budget limit.
 Reading a plan became one request — `graphql::PLAN_LIGHT` for what may have moved, and
 `graphql::PLAN_WHOLE`, `graphql::PLAN_OF_DOCUMENT` or `graphql::PLAN_MOVED` where a body is
 needed — and the reconciliation of every document's node count and price now covers the four of
-them: four more pricing probes, each charged nothing by its `dryRun`, to 246 requests and 393,075
-nodes. The journey itself reads no project this way, so no other request moved. Two are priced at
-four points in `tests/point_cost.rs` because their page variable can name a hundred items; what a
-plan is first asked for is a page of forty-five, two points whole and one light.
+them: four more pricing probes, each charged nothing by its `dryRun`, taking the session from 240
+requests and 350,958 nodes to 244 and 397,976. The journey itself reads no project this way, so no
+other request moved. Two are priced at four points in `tests/point_cost.rs` because their page
+variable can name a hundred items; what a plan is first asked for is a page of forty-five, two
+points whole and one light.

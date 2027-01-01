@@ -66,6 +66,18 @@ const PRICES: &[(&str, u64)] = &[
     (graphql::CLOSED_ITEMS, 2),
     (graphql::OPEN_ITEMS, 2),
     (graphql::FIELD_ITEMS, 2),
+    // What a listing naming no project finds its rows with, and then reads the ones its page holds
+    // with: light rows are a point a page of a hundred.
+    (graphql::LISTED_ITEMS, 1),
+    (graphql::LISTED_NEWEST, 1),
+    (graphql::LISTED_DOCUMENTS, 2),
+    (graphql::LISTED_DOCUMENTS_PAGE, 1),
+    (graphql::LISTED_FORWARD, 1),
+    (graphql::LISTED_BACKWARD, 1),
+    (graphql::LISTED_SEARCH, 1),
+    (graphql::LISTED_BODIES, 1),
+    (graphql::LISTED_DETAILS, 1),
+    (graphql::REPOSITORIES, 1),
     (graphql::ISSUES_BY_REFERENCE, 1),
     // llmlint: ignore-end[tests_hold_no_nonfunctional_thresholds]
     (graphql::BOARD_FIELDS, 1),

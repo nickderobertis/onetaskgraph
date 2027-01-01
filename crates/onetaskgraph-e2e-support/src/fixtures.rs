@@ -1253,6 +1253,20 @@ struct GitHubBoard {
     /// How many seconds of the board's own clock an issue's latest change stays out of its
     /// issue search: GitHub's index lagging the writes it indexes. `None` indexes at once.
     search_lag: Option<u64>,
+    /// Issues and drafts no index of GitHub's holds yet — every filter of this board's items and
+    /// its issue search leave them out — and which its unfiltered items still list.
+    unindexed: Vec<String>,
+    /// Issues this board's own items are behind on, filtered or not, which its issue search
+    /// names all the same.
+    missing_items: Vec<String>,
+    /// Whether the issue search stops at [`GITHUB_SEARCH_LIMIT`] results, as GitHub's does.
+    search_stops: bool,
+    /// Repositories the token cannot see, by their `owner/name`.
+    unknown_repositories: Vec<String>,
+    /// Items a listing found that are gone from the board by the time it reads them whole.
+    vanishing: Vec<String>,
+    /// Items a listing found that a person rewrites before it reads them whole, and the body.
+    rewriting: Vec<(String, String)>,
     /// Every GraphQL document this board has received, in order.
     documents: Vec<String>,
     /// The bearer token each of those requests carried, at the same index — which of the
@@ -2766,6 +2780,70 @@ impl GitHubBoardFields {
         self.board.lock().unwrap().search_lag = Some(seconds);
     }
 
+    // llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] Controls of the loopback board's private state, which only this handle reaches, beside `lag_search_index`: AGENTS.md puts every loopback server in this shared harness, once.
+    /// Leave `id` out of every index GitHub reads a filter or a search from, as it leaves out an
+    /// item added a moment ago: only the board's unfiltered items list it.
+    pub fn leave_unindexed(&self, id: &str) {
+        self.board.lock().unwrap().unindexed.push(id.to_owned());
+    }
+
+    /// Leave `id` out of the board's own items, filtered or not, as `ProjectV2.items` is behind on
+    /// an issue the issue search already names.
+    pub fn leave_out_of_the_items(&self, id: &str) {
+        self.board.lock().unwrap().missing_items.push(id.to_owned());
+    }
+
+    /// Have the issue search hold `id` without the text of its body: no phrase in a body finds it,
+    /// and it is among those a search for a body without one answers.
+    pub fn omit_from_body_index(&self, id: &str) {
+        let mut board = self.board.lock().unwrap();
+        board.find(&json!(id))["body_index_omits"] = json!(true);
+    }
+
+    /// Have the issue search hold nothing at all of `id`, however long ago it was filed, while the
+    /// board's own items and filters have it.
+    pub fn omit_from_the_search(&self, id: &str) {
+        let mut board = self.board.lock().unwrap();
+        board.find(&json!(id))["search_omits"] = json!(true);
+    }
+
+    /// Have the index of parents hold none for `id`, which `no:parent-issue` then answers though
+    /// the issue is filed under one.
+    pub fn omit_from_parent_index(&self, id: &str) {
+        let mut board = self.board.lock().unwrap();
+        board.find(&json!(id))["parent_index_omits"] = json!(true);
+    }
+
+    /// Whether this board's issue search stops at [`GITHUB_SEARCH_LIMIT`] results, as GitHub's
+    /// does — not, for a journey comparing with what reading every item there is would answer.
+    pub fn stop_the_search_at_its_limit(&self, stops: bool) {
+        self.board.lock().unwrap().search_stops = stops;
+    }
+
+    /// Have GitHub know nothing of the repository `slug` names, `owner/name`, from now on.
+    pub fn hide_repository(&self, slug: &str) {
+        self.board
+            .lock()
+            .unwrap()
+            .unknown_repositories
+            .push(slug.to_owned());
+    }
+
+    /// Give `id` the body `body` once a listing has found it, before it is read whole.
+    pub fn rewrite_before_it_is_read(&self, id: &str, body: &str) {
+        self.board
+            .lock()
+            .unwrap()
+            .rewriting
+            .push((id.to_owned(), body.to_owned()));
+    }
+
+    /// Take `id` off the board once a listing has found it, before it is read whole.
+    pub fn vanish_before_it_is_read(&self, id: &str) {
+        self.board.lock().unwrap().vanishing.push(id.to_owned());
+    }
+    // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
+
     /// Move this board's clock on by `seconds`, as time passing with no change to any issue.
     pub fn pass_time(&self, seconds: u64) {
         let mut board = self.board.lock().unwrap();
@@ -3832,6 +3910,369 @@ impl GitHubBoard {
                                                 "endCursor":end.to_string()}}}}})
     }
 
+    /// The items this board's own `items` connection lists, in its order: every item, but the
+    /// newest a lagging read has yet to see and those it is behind on.
+    // llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] Reads the loopback GitHub board answers, beside its `FIELD_ITEMS` filter: AGENTS.md puts every loopback server in this shared harness, once, for the reason recorded on `GitHubBoard` itself.
+    fn listed_by_items(&self) -> Vec<&Value> {
+        let visible = self.items.len().saturating_sub(self.lagging_reads);
+        self.items[..visible]
+            .iter()
+            .filter(|item| Self::on_board(item) && !Self::among(&self.missing_items, item))
+            .collect()
+    }
+
+    fn among(ids: &[String], item: &Value) -> bool {
+        ids.iter().any(|id| item["id"] == **id)
+    }
+
+    /// Whether this board's filter `filter` answers `item`, as GitHub was measured answering each
+    /// on a public board on 2027-01-01: `no:parent-issue` every item its index has no parent for.
+    fn filter_answers(&self, filter: &str, item: &Value) -> bool {
+        if Self::among(&self.unindexed, item) {
+            return false;
+        }
+        match filter {
+            "is:issue" => !Self::is_draft(item),
+            "is:draft" => Self::is_draft(item),
+            "no:parent-issue" => {
+                item["parent"].is_null() || item["parent_index_omits"] == json!(true)
+            }
+            other => panic!("a filter this board models, not {other:?}"),
+        }
+    }
+
+    /// When each item was created, by its id: as it says, or in the order of the board.
+    fn creations(&self) -> std::collections::HashMap<&str, String> {
+        let began = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").expect("a time");
+        self.items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| {
+                let after = chrono::TimeDelta::seconds(i64::try_from(at).expect("a place"));
+                (
+                    item["id"].as_str().expect("an id"),
+                    item["createdAt"].as_str().map_or_else(
+                        || (began + after).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+                        str::to_owned,
+                    ),
+                )
+            })
+            .collect()
+    }
+
+    /// The database id of the board item `id`, which GitHub numbers as items are added and so in
+    /// the order the board holds them — one on another board here before any of this one's.
+    fn added(&self, id: &Value) -> String {
+        self.items
+            .iter()
+            .position(|item| item["item"] == *id)
+            .map_or(0, |at| at + 1)
+            .to_string()
+    }
+
+    /// What a listing of projects first reads of `item`: what tells one and nothing else.
+    fn light(item: &Value, created: &str, tallies: &Tallies) -> Value {
+        if Self::is_draft(item) {
+            return json!({"__typename":"DraftIssue","id":item["id"],"createdAt":created});
+        }
+        json!({"__typename":"Issue","id":item["id"],"createdAt":created,
+               "number":github_number(item["id"].as_str().expect("an id")),
+               "parent":item["parent"].as_str().map(|id| json!({"id":id})),
+               "subIssuesSummary":{"total":tallies.subs(&item["id"])}})
+    }
+
+    /// What a listing of documents first reads of `item`: its body, and, where the issue search
+    /// found it, the board items it is.
+    fn light_document(&self, item: &Value, created: &str, searched: bool) -> Value {
+        if Self::is_draft(item) {
+            return json!({"__typename":"DraftIssue","id":item["id"],"createdAt":created,
+                          "body":item["body"]});
+        }
+        let mut row = json!({"__typename":"Issue","id":item["id"],"createdAt":created,
+                             "body":item["body"],
+                             "parent":item["parent"].as_str().map(|id| json!({"id":id}))});
+        if searched {
+            row["projectItems"] =
+                Self::membership_page(self.memberships(item), 0, self.membership_first);
+            for node in row["projectItems"]["nodes"].as_array_mut().expect("nodes") {
+                node["fullDatabaseId"] = json!(self.added(&node["id"]));
+            }
+        }
+        row
+    }
+
+    /// One page of the issues a listing's own search matches, `row` each: in the order it asks
+    /// for, no more than a thousand of them, and how many there are.
+    fn listing_search(
+        &self,
+        search: &str,
+        (first, after): (&Value, &Value),
+        row: impl Fn(&Value, &str) -> Value,
+    ) -> Value {
+        let wanted = search
+            .strip_prefix("project:fixture-owner/7 is:issue ")
+            .unwrap_or_else(|| panic!("a search scoped to the configured board: {search:?}"));
+        let (wanted, newest_first) = match wanted.strip_suffix("sort:created-desc") {
+            Some(wanted) => (wanted, true),
+            None => (
+                wanted
+                    .strip_suffix("sort:created-asc")
+                    .unwrap_or_else(|| panic!("a listing's own search, not {search:?}")),
+                false,
+            ),
+        };
+        let (wanted, bound) = wanted
+            .trim_end()
+            .split_once(" created:")
+            .map_or((wanted.trim_end(), None), |(wanted, bound)| {
+                (wanted, Some(bound))
+            });
+        let within = |created: &str| match bound {
+            None => true,
+            Some(bound) => match (bound.strip_prefix("<="), bound.strip_prefix(">=")) {
+                (Some(latest), _) => created <= latest,
+                (_, Some(earliest)) => created >= earliest,
+                _ => panic!("a bound no listing sends: {search:?}"),
+            },
+        };
+        let orphans = wanted == "no:parent-issue";
+        let (phrase, without) = match wanted.strip_prefix("NOT ") {
+            Some(phrase) => (phrase, true),
+            None => (wanted, false),
+        };
+        let phrase = IssueSearch::parse(if orphans { "" } else { phrase });
+        let creations = self.creations();
+        let mut matched: Vec<(&str, &Value)> = self
+            .items
+            .iter()
+            .filter(|item| !Self::is_draft(item) && Self::on_board(item))
+            .filter(|item| !Self::among(&self.unindexed, item))
+            .filter(|item| item["search_omits"] != json!(true))
+            .filter(|item| self.indexed(&item["updatedAt"]))
+            .filter(|item| !orphans || item["parent"].is_null())
+            .map(|item| {
+                (
+                    creations[item["id"].as_str().expect("an id")].as_str(),
+                    item,
+                )
+            })
+            .filter(|(created, _)| within(created))
+            .filter(|(_, item)| {
+                let body = if item["body_index_omits"] == json!(true) {
+                    ""
+                } else {
+                    item["body"].as_str().unwrap_or_default()
+                };
+                phrase.admits("", body) != without
+            })
+            .collect();
+        // Issues of one second come by their numbers, as GitHub answered three such pairs.
+        matched.sort_by_key(|(created, item)| {
+            (*created, github_number(item["id"].as_str().expect("an id")))
+        });
+        if newest_first {
+            matched.reverse();
+        }
+        let answered = matched.len().min(GITHUB_SEARCH_LIMIT);
+        let offset = after.as_str().map_or(0, |cursor| {
+            cursor.parse::<usize>().expect("a numeric cursor")
+        });
+        let first = usize::try_from(first.as_u64().expect("first")).expect("a page");
+        let end = (offset + first).min(answered);
+        json!({"issueCount":matched.len(),
+               "nodes":matched[offset.min(end)..end].iter()
+                   .map(|(created, item)| row(item, created)).collect::<Vec<_>>(),
+               "pageInfo":{"hasNextPage":end < answered,"endCursor":end.to_string()}})
+    }
+
+    /// Each document a listing naming no project sends, answered as GitHub answers it — or
+    /// `None` for a document that is none of them.
+    fn listed(&mut self, query: &str, variables: &Value) -> Option<Value> {
+        use onetaskgraph_github_projects::graphql;
+        let whole = |number: &str| {
+            usize::try_from(variables[number].as_u64().expect("a page size")).expect("a page size")
+        };
+        let at = |cursor: &str| {
+            variables[cursor]
+                .as_str()
+                .map(|cursor| cursor.parse::<usize>().expect("a numeric cursor"))
+        };
+        if [graphql::LISTED_DOCUMENTS, graphql::LISTED_DOCUMENTS_PAGE].contains(&query) {
+            assert_eq!(variables["type"], "ISSUE");
+            let found = |search: &str, after: &Value| {
+                self.listing_search(
+                    variables[search].as_str().expect("a search"),
+                    (&variables["first"], after),
+                    |item, created| self.light_document(item, created, true),
+                )
+            };
+            return Some(if query == graphql::LISTED_DOCUMENTS {
+                json!({"search":found("search", &Value::Null),
+                       "unslotted":found("unslotted", &Value::Null),
+                       "indexed":found("indexed", &Value::Null)})
+            } else {
+                json!({"search":found("search", &variables["after"])})
+            });
+        }
+        if [
+            graphql::LISTED_ITEMS,
+            graphql::LISTED_NEWEST,
+            graphql::LISTED_FORWARD,
+            graphql::LISTED_BACKWARD,
+        ]
+        .contains(&query)
+        {
+            assert_eq!(variables["owner"], "fixture-owner");
+            assert_eq!(variables["number"], 7);
+            let tallies = self.tallies();
+            let creations = self.creations();
+            let created = |item: &Value| creations[item["id"].as_str().expect("an id")].as_str();
+            let listed = self.listed_by_items();
+            let answered = |filter: &str| -> Vec<&Value> {
+                let filter = variables[filter].as_str().expect("a filter");
+                listed
+                    .iter()
+                    .copied()
+                    .filter(|item| self.filter_answers(filter, item))
+                    .collect()
+            };
+            let rows = |rows: &[&Value]| -> Vec<Value> {
+                rows.iter()
+                    .map(|item| {
+                        json!({"id":item["item"],"fullDatabaseId":self.added(&item["item"]),
+                               "content":Self::light(item, created(item), &tallies)})
+                    })
+                    .collect()
+            };
+            let forward = |kept: &[&Value], from: usize| {
+                let end = (from + whole("first")).min(kept.len());
+                json!({"totalCount":kept.len(),"nodes":rows(&kept[from.min(end)..end]),
+                       "pageInfo":{"hasNextPage":end < kept.len(),"endCursor":end.to_string()}})
+            };
+            let newest = &listed[listed.len().saturating_sub(
+                variables["first"]
+                    .as_u64()
+                    .map_or(0, |first| usize::try_from(first).expect("a page size")),
+            )..];
+            let mut board = json!({"id":"PVT-board"});
+            if query == graphql::LISTED_NEWEST {
+                board["issues"] = json!({"totalCount":answered("issues").len()});
+                board["drafts"] = forward(&answered("drafts"), 0);
+                board["newest"] = json!({"nodes":newest.iter()
+                    .map(|item| json!({"id":item["item"],"fullDatabaseId":self.added(&item["item"]),
+                                       "content":self.light_document(item, created(item), false)}))
+                    .collect::<Vec<_>>()});
+                return Some(json!({"listedItems":{"projectV2":board}}));
+            }
+            if query == graphql::LISTED_ITEMS {
+                assert_eq!(variables["type"], "ISSUE");
+                board["matching"] = forward(&answered("filter"), 0);
+                board["newest"] = json!({"nodes":rows(newest)});
+                return Some(json!({"listedItems":{"projectV2":board},
+                    "search":self.listing_search(
+                        variables["search"].as_str().expect("a search"),
+                        (&variables["first"], &Value::Null),
+                        |item, created| Self::light(item, created, &tallies))}));
+            }
+            let kept = answered("filter");
+            board["items"] = if query == graphql::LISTED_FORWARD {
+                forward(&kept, at("after").expect("a later page names its cursor"))
+            } else {
+                let end = at("before").unwrap_or(kept.len()).min(kept.len());
+                let start = end.saturating_sub(whole("first"));
+                json!({"nodes":rows(&kept[start..end]),
+                       "pageInfo":{"hasPreviousPage":start > 0,"startCursor":start.to_string()}})
+            };
+            return Some(json!({"listedItems":{"projectV2":board}}));
+        }
+        if query == graphql::LISTED_SEARCH {
+            let tallies = self.tallies();
+            return Some(json!({"search":self.listing_search(
+                variables["search"].as_str().expect("a search"),
+                (&variables["first"], &variables["after"]),
+                |item, created| Self::light(item, created, &tallies))}));
+        }
+        let by_id = match query {
+            graphql::LISTED_BODIES => "id",
+            graphql::LISTED_DETAILS => "item",
+            _ => return None,
+        };
+        for (id, body) in std::mem::take(&mut self.rewriting) {
+            self.find(&json!(id))["body"] = json!(body);
+        }
+        let vanishing = std::mem::take(&mut self.vanishing);
+        for id in &vanishing {
+            self.items.retain(|item| item["id"] != **id);
+        }
+        let tallies = self.tallies();
+        let mut answer = serde_json::Map::new();
+        for slot in (0..).take_while(|slot| variables[format!("send{slot}")].is_boolean()) {
+            if variables[format!("send{slot}")] == json!(false) {
+                continue;
+            }
+            let id = &variables[format!("id{slot}")];
+            let held = self.items.iter().find(|item| item[by_id] == *id);
+            let node = match held {
+                Some(item) if by_id == "id" => {
+                    json!({"__typename":"Issue","id":item["id"],"body":item["body"]})
+                }
+                Some(item) => {
+                    let mut node = self.rendered_counted(item, Some(&tallies));
+                    node["__typename"] = json!("ProjectV2Item");
+                    node["fullDatabaseId"] = json!(self.added(&item["item"]));
+                    node
+                }
+                None => {
+                    self.owed_error_objects.push(json!({
+                    "type":"NOT_FOUND","path":[format!("i{slot}")],
+                    "message":format!(
+                        "Could not resolve to a node with the global id of '{}'.",
+                        id.as_str().unwrap_or_default()
+                    )}));
+                    Value::Null
+                }
+            };
+            answer.insert(format!("i{slot}"), node);
+        }
+        Some(Value::Object(answer))
+    }
+
+    /// The node ids of the repositories a batch names, each as a read of one answers it: one
+    /// this board does not know is `null` beside a `NOT_FOUND` naming its alias.
+    fn repositories(&mut self, variables: &Value) -> Value {
+        let mut answer = serde_json::Map::new();
+        for slot in 0.. {
+            let Some(asked) = variables[format!("ask{slot}")].as_bool() else {
+                break;
+            };
+            if !asked {
+                continue;
+            }
+            let part = |name: &str| {
+                variables[format!("{name}{slot}")]
+                    .as_str()
+                    .expect("a repository's owner and name")
+                    .to_owned()
+            };
+            let (owner, slug) = (part("owner"), format!("{}/{}", part("owner"), part("name")));
+            assert_eq!(owner, self.repository_owner());
+            answer.insert(
+                format!("r{slot}"),
+                if self.unknown_repositories.contains(&slug) {
+                    self.owed_error_objects.push(json!({
+                        "type":"NOT_FOUND","path":[format!("r{slot}")],
+                        "message":unknown_repository(&slug)}));
+                    Value::Null
+                } else {
+                    json!({"id":repository_node_id(&self.repository, &slug),
+                           "nameWithOwner":slug})
+                },
+            );
+        }
+        Value::Object(answer)
+    }
+    // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
+
     /// Each reference of a batch read by reference, answered as GitHub answers one: the issue
     /// that repository holds under that number, or `null` beside a `NOT_FOUND` error naming the
     /// alias — its first slot bent once as [`ReferenceFault`] says, when one is armed.
@@ -4328,6 +4769,12 @@ fn github_projects_board_at(
         created: 0,
         lagging_reads,
         search_lag: None,
+        unindexed: Vec::new(),
+        missing_items: Vec::new(),
+        search_stops: false,
+        unknown_repositories: Vec::new(),
+        vanishing: Vec::new(),
+        rewriting: Vec::new(),
         documents: Vec::new(),
         tokens: Vec::new(),
         arrivals: Vec::new(),
@@ -6061,6 +6508,12 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             variables["owner"].as_str().unwrap_or_default(),
             variables["name"].as_str().unwrap_or_default()
         );
+        if board.unknown_repositories.contains(&slug) {
+            board.owed_error_objects.push(json!({
+                "type":"NOT_FOUND","path":["repository"],
+                "message":unknown_repository(&slug)}));
+            return json!({"repository":null});
+        }
         return json!({"repository":{"id":repository_node_id(&board.repository, &slug),
                                     "nameWithOwner":slug}});
     }
@@ -6417,6 +6870,10 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
     if query.contains("originItems:repositoryOwner(") {
         return board.origin_lookup(variables);
     }
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] The loopback board's dispatch of more of the plugin's own documents, in the one dispatcher every GitHub document goes through here, and ahead of the search, whose root one of them also selects.
+    if let Some(answer) = board.listed(query, variables) {
+        return answer;
+    }
     if query.contains("search(query:$search") {
         assert_eq!(variables["type"], "ISSUE");
         let search = variables["search"].as_str().expect("a search query");
@@ -6448,6 +6905,8 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             // An issue search returns issues, and a draft is not one; a search scoped to this
             // board returns only the issues it holds a card for.
             .filter(|item| !GitHubBoard::is_draft(item) && GitHubBoard::on_board(item))
+            .filter(|item| !GitHubBoard::among(&board.unindexed, item))
+            .filter(|item| item["search_omits"] != json!(true))
             .filter(|item| {
                 let indexed = board
                     .search_snapshot
@@ -6466,6 +6925,12 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
                     && wanted.recent(&item["updatedAt"])
                     && board.indexed(&item["updatedAt"])
                     && wanted.state.is_none_or(|state| item["state"] == state)
+            })
+            // However many more match, GitHub's search answers a thousand and then says it ended.
+            .take(if board.search_stops {
+                GITHUB_SEARCH_LIMIT
+            } else {
+                usize::MAX
             })
             .collect::<Vec<_>>();
         let end = (offset + first).min(matched.len());
@@ -6593,6 +7058,11 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
     if query == onetaskgraph_github_projects::graphql::OPEN_ITEMS {
         return board.open_items(variables);
     }
+    // llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] The loopback board's dispatch of more of the plugin's own documents, in the one dispatcher every GitHub document goes through here, beside `CLOSED_ITEMS` and `OPEN_ITEMS`.
+    if query == onetaskgraph_github_projects::graphql::REPOSITORIES {
+        return board.repositories(variables);
+    }
+    // llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
     // llmlint: ignore[code_lands_in_the_domain_that_owns_it] The loopback board's dispatch of one more of the plugin's own documents, in the one dispatcher every GitHub document goes through here, beside `CLOSED_ITEMS` and `OPEN_ITEMS`.
     if query == onetaskgraph_github_projects::graphql::FIELD_ITEMS {
         return board.field_items(variables);
@@ -6771,7 +7241,9 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
     let tallies = board.tallies();
     let nodes = board.items[offset.min(visible)..end]
         .iter()
-        .filter(|item| GitHubBoard::on_board(item))
+        .filter(|item| {
+            GitHubBoard::on_board(item) && !GitHubBoard::among(&board.missing_items, item)
+        })
         .map(|item| {
             let mut node = board.rendered_counted(item, Some(&tallies));
             if query == onetaskgraph_github_projects::graphql::BOARD_WITH_COMMENTS
@@ -6798,6 +7270,17 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
     json!({"owner":{"projectV2":{"id":"PVT-board","title":title,
         "fields":board.fields(),
         "items":{"nodes":nodes,"pageInfo":{"hasNextPage":more,"endCursor":cursor}}}}})
+}
+
+/// How many results GitHub's search answers at most, as it documents and as the public board's
+/// own search was watched doing on 2027-01-01: 4,458 issues matched, and the tenth page of a
+/// hundred said it was the last.
+pub const GITHUB_SEARCH_LIMIT: usize = 1_000;
+
+/// What GitHub says of a repository the token cannot see.
+// llmlint: ignore[code_lands_in_the_domain_that_owns_it] Part of the loopback GitHub board, which AGENTS.md keeps in this shared harness, once: its single and its batched repository read refuse one in these words.
+fn unknown_repository(slug: &str) -> String {
+    format!("Could not resolve to a Repository with the name '{slug}'.")
 }
 
 /// GitHub's issue search, as far as this board models it: the qualifiers the source sends,

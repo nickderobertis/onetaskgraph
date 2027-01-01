@@ -155,13 +155,29 @@ impl CachedSource {
         if comments && let Some(reason) = self.cache.coverage.comments.reason() {
             return Err(Miss::Bypassed(reason.to_owned()));
         }
-        let entry = self.entry(id).ok_or(Miss::Behind)?;
+        let entry = self
+            .entry(id)
+            .filter(|entry| self.projects_as(entry))
+            .ok_or(Miss::Behind)?;
         let fresh = entry.version().is_some_and(|held| self.fresh(held, &pin));
         if fresh && (!comments || entry.comments.is_some()) {
             Ok(entry)
         } else {
             Err(Miss::Behind)
         }
+    }
+
+    /// Whether `entry` holds one field for each location the source projects now, in the order it
+    /// projects them: an entry written under other projections, or from an answer that showed
+    /// none, cannot answer what [`TaskSource::projected_fields`] is asked of a task it served.
+    fn projects_as(&self, entry: &Entry) -> bool {
+        let locations = self.inner.projected_locations();
+        entry.projected.len() == locations.len()
+            && entry
+                .projected
+                .iter()
+                .zip(&locations)
+                .all(|(field, (key, path))| field.key == *key && field.path == *path)
     }
 
     /// Record that the read of `id` was answered from `entry`.
@@ -231,6 +247,7 @@ impl CachedSource {
             assets,
             edges,
             context: self.inner.write_context(&task.id),
+            projected: self.inner.projected_fields(&task.id),
         });
     }
 
@@ -588,6 +605,7 @@ impl CachedSource {
                     assets: Some(whole.assets().to_vec()),
                     edges: whole.edges().map(<[DependencyEdge]>::to_vec),
                     context: self.inner.write_context(id),
+                    projected: self.inner.projected_fields(id),
                 });
                 let mut command = self.cache.command();
                 command.served.remove(id);
@@ -1051,7 +1069,15 @@ impl TaskSource for CachedSource {
     }
 
     fn projected_fields(&self, task: &NativeId) -> Vec<onetaskgraph_plugin_api::ProjectedField> {
-        self.inner.projected_fields(task)
+        // A task this command answered from its entry was read by whichever read filled it, and
+        // the source's own record is of no read at all, or of an earlier one.
+        let served = self
+            .cache
+            .command()
+            .served
+            .get(task)
+            .map(|entry| entry.projected.clone());
+        served.unwrap_or_else(|| self.inner.projected_fields(task))
     }
 
     fn version_coverage(&self) -> VersionCoverage {
@@ -3028,6 +3054,7 @@ mod tests {
             assets: None,
             edges: None,
             context: None,
+            projected: Vec::new(),
         });
         let written = source.settle(
             &id("T-1"),
@@ -3080,6 +3107,7 @@ mod tests {
             assets: None,
             edges: None,
             context: Some(serde_json::json!({"node": "I_1"})),
+            projected: Vec::new(),
         });
         assert!(cache.read(&id("T-1")).is_some(), "the entry starts served");
     }
@@ -3537,6 +3565,7 @@ mod tests {
             assets: None,
             edges: None,
             context: None,
+            projected: Vec::new(),
         });
         assert_eq!(
             cache.read(&id("T-1")).and_then(|entry| entry.task.version),
@@ -3827,6 +3856,7 @@ mod tests {
             assets: None,
             edges: None,
             context: None,
+            projected: Vec::new(),
         });
         let path = cache.task_path(&id("T-2"));
         let tasks = path.parent().expect("the entries' directory").to_path_buf();

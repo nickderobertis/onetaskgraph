@@ -366,7 +366,7 @@ class QualifiedProject(BaseModel):
     projected: Annotated[
         list[ProjectedField] | None,
         Field(
-            description="What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item."
+            description="What each field the source projects a metadata location onto held when the read that\nanswered this task found it, one per projection in configuration order. Present on every\ntask a listing narrowed by a projected field answers — `[]` from a source projecting\nnothing — and on every task a projecting source's listing or a read of it by its id\nanswers; left out of every other item."
         ),
     ] = None
 
@@ -380,7 +380,7 @@ class SearchHitProject(BaseModel):
     projected: Annotated[
         list[ProjectedField] | None,
         Field(
-            description="What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item."
+            description="What each field the source projects a metadata location onto held when the read that\nanswered this task found it, one per projection in configuration order. Present on every\ntask a listing narrowed by a projected field answers — `[]` from a source projecting\nnothing — and on every task a projecting source's listing or a read of it by its id\nanswers; left out of every other item."
         ),
     ] = None
     kind: Literal["project"]
@@ -499,7 +499,7 @@ class QualifiedTask(BaseModel):
     projected: Annotated[
         list[ProjectedField] | None,
         Field(
-            description="What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item."
+            description="What each field the source projects a metadata location onto held when the read that\nanswered this task found it, one per projection in configuration order. Present on every\ntask a listing narrowed by a projected field answers — `[]` from a source projecting\nnothing — and on every task a projecting source's listing or a read of it by its id\nanswers; left out of every other item."
         ),
     ] = None
 
@@ -513,7 +513,7 @@ class SearchHitTask(BaseModel):
     projected: Annotated[
         list[ProjectedField] | None,
         Field(
-            description="What each field the source projects a metadata location onto held when the listing\nthat answered this task read it, one per projection in configuration order. Present on\nevery task a listing narrowed by a projected field answers — `[]` from a source\nprojecting nothing — and on every task a projecting source's listing answers; left out\nof every other item."
+            description="What each field the source projects a metadata location onto held when the read that\nanswered this task found it, one per projection in configuration order. Present on every\ntask a listing narrowed by a projected field answers — `[]` from a source projecting\nnothing — and on every task a projecting source's listing or a read of it by its id\nanswers; left out of every other item."
         ),
     ] = None
     kind: Literal["task"]
