@@ -40,14 +40,14 @@ def main(arguments: list[str]) -> int:
     try:
         tracked = subprocess.run(
             ["git", "-C", str(tree), "ls-files", "-z", "--", "*project.json"],
-            check=True, capture_output=True, encoding="utf-8",
+            check=True, stdout=subprocess.PIPE, encoding="utf-8",
         ).stdout.split("\0")
         strip(tree / "nx.json", "targetDefaults")
         for name in filter(None, tracked):
             strip(tree / name, "targets")
     except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError) as error:
         print(f"drop-runtime-inputs: could not rewrite the Nx configuration under {tree}: {error}", file=sys.stderr)
-        print("drop-runtime-inputs: next: fix the file it names, then rerun the guard that called this", file=sys.stderr)
+        print("drop-runtime-inputs: next: fix the file named above, or what git says above it, then rerun the guard that called this", file=sys.stderr)
         return 1
     return 0
 
