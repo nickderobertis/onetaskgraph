@@ -80,6 +80,12 @@ pub(super) struct PlanBoard {
     pub plain: Sandbox,
     pub github: GitHubBoardFields,
     pub cache: PathBuf,
+    /// Whether an instrumented binary writes its coverage profile. It does so as it exits, once
+    /// it holds a file every other process writes too, which is no part of a command's own
+    /// seconds: a journey that records those turns this off, and others cover the same lines.
+    pub profiled: bool,
+    /// The binary its commands run.
+    pub binary: PathBuf,
 }
 
 /// The issue `id` as a plan's copy leaves one on the board.
@@ -224,6 +230,8 @@ impl PlanBoard {
             plain,
             github,
             cache,
+            profiled: true,
+            binary: onetaskgraph_e2e_support::binary().to_path_buf(),
         }
     }
 
@@ -317,13 +325,16 @@ impl PlanBoard {
     /// [`Self::timed`], on the host of `sandbox`.
     pub fn timed_on(&self, sandbox: &Sandbox, arguments: &[&str], input: &str) -> Timed {
         let mark = self.github.served_count();
-        let mut command = sandbox.subprocess(onetaskgraph_e2e_support::binary());
+        let mut command = sandbox.subprocess(&self.binary);
         command
             .args(arguments)
             .current_dir(sandbox.project())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if !self.profiled {
+            command.env("LLVM_PROFILE_FILE", "/dev/null");
+        }
         let started = Instant::now();
         let mut child = command.spawn().expect("the binary starts");
         child

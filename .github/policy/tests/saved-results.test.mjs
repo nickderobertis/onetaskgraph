@@ -134,6 +134,36 @@ test("the other platforms run the same targets and upload nothing, so a figure s
     assert.deepEqual(uploads(ci().jobs[name]), [], name);
 });
 
+// Seconds a person waits for a command leave no room for another task's work beside them.
+test("test-linux alone times commands, and judges that project's budgets in a phase of their own", () => {
+  const text = read("scripts/ci-job.sh");
+  const jobs = text.split(/^ {2}(?=(?:lint|test-linux|test-macos|test-windows)\)$)/m).slice(1);
+  const timing = jobs.filter((job) => /^ *export ONETASKGRAPH_TIMES_COMMANDS=1$/m.test(job));
+  assert.deepEqual(
+    timing.map((job) => job.split(")")[0]),
+    ["test-linux"],
+  );
+  assert.match(text, /^readonly TIMING_PROJECT=onetaskgraph-github-projects-e2e$/m);
+  const phases = [...text.matchAll(/^(\d) affected budgets (\S+) /gm)].map(([, group, rest]) => [
+    group,
+    rest,
+  ]);
+  assert.deepEqual(phases, [
+    ["2", "*,!$TIMING_PROJECT"],
+    ["3", "$coverage_budget_exclusions"],
+  ]);
+  const file = "crates/onetaskgraph-github-projects-e2e/budgets.yaml";
+  assert.deepEqual(
+    parse(read(file))
+      .budgets.filter(({ labels }) => labels?.includes("timed"))
+      .map(({ id, threshold, unit }) => [id, threshold, unit]),
+    [
+      ["plan-approval-seconds", 1, "seconds"],
+      ["plan-read-seconds", 1, "seconds"],
+    ],
+  );
+});
+
 test("every target test-linux runs saves its own file, and Nx restores it where Nx caches it", () => {
   const command = (target) => target.options.command;
   for (const [name, { file, cached }] of Object.entries(SAVING)) {

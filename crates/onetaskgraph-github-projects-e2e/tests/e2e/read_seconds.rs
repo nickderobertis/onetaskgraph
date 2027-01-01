@@ -2,7 +2,7 @@
 //! of the plan-reading journeys, which `plan-read-seconds` is taken from.
 
 use super::plan_board::{MEASURED, PlanBoard, READ_BUDGET, SETTLED, Timed};
-use super::{record, workload};
+use super::{record, timing, workload};
 use serde_json::Value;
 
 /// The one request an unchanged plan is read with.
@@ -11,7 +11,7 @@ const LIGHT: &str = "reading what moved in a project";
 #[test]
 fn an_unchanged_plan_is_read_and_checked_in_one_light_request() {
     let _alone = super::alone();
-    let board = PlanBoard::new(&MEASURED).reviewed(MEASURED.tasks);
+    let board = timing(PlanBoard::new(&MEASURED).reviewed(MEASURED.tasks));
     board.github.pass_time(SETTLED);
     let arguments = [
         "project",

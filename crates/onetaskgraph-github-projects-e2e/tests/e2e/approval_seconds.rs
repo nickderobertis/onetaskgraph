@@ -3,7 +3,7 @@
 //! update each, and nothing read. `plan-approval-seconds` is taken from them.
 
 use super::plan_board::{APPROVAL_BUDGET, DESIGN, MEASURED, PlanBoard, SETTLED};
-use super::{record, workload};
+use super::{record, timing, workload};
 
 /// The one request an approval sends.
 const UPDATE: &str = "adding a comment to a document this host has read";
@@ -11,7 +11,7 @@ const UPDATE: &str = "adding a comment to a document this host has read";
 #[test]
 fn an_approval_of_what_this_host_holds_is_one_update() {
     let _alone = super::alone();
-    let board = PlanBoard::new(&MEASURED);
+    let board = timing(PlanBoard::new(&MEASURED));
     board.github.pass_time(SETTLED);
     let held = board.sandbox.subdirectory("held-before");
     let mut runs = Vec::new();

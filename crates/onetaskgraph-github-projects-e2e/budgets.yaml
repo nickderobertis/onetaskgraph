@@ -244,22 +244,28 @@ budgets:
     unit: writes
     direction: max
     threshold: 40
+  # Labelled `timed`: elapsed time, of which GitHub's own latency leaves under a fifth of a second
+  # for the command. So `lane_runner.py budgets` times it itself, with the ordinary build of the
+  # binary, just before it is judged, and judges it in test-linux alone, in the phase scripts/ci-job.sh
+  # gives it after every suite has ended. Taken while the suites ran, the same command measured up to
+  # 1.6 s of waiting for a core or a coverage profile. Its journey runs as a test on every platform.
   - id: plan-approval-seconds
     description: >-
       Seconds the slowest of ten `document approval record` of a plan's design takes: the built binary from spawn to exit against a loopback board of 2,000 items that holds nothing back, plus each request's recorded GitHub latency once, the plan held by this host. It protects the time a person waits to approve a plan's design.
-    labels: [github]
+    labels: [github, timed]
     measure: reported
-    # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects a report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with, and the task registering this one names that command. It reads only the telemetry `approval_seconds.rs` recorded during the crate's test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
+    # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects a report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with, and the task registering this one names that command. It reads only the telemetry `approval_seconds.rs` recorded in the same step, moments before, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
     command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-github-projects-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report_plan_approval", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-github-projects-e2e"]
     unit: seconds
     direction: max
     threshold: 1
+  # Labelled `timed`, as the budget above and for the same reason.
   - id: plan-read-seconds
     description: >-
       Seconds the slowest of ten `project attestation check-all` of an unchanged plan takes, its 20 tasks, its design and its approval checked together: the built binary from spawn to exit against a loopback board of 2,000 items that holds nothing back, plus each request's recorded GitHub latency once, the plan held by this host. It protects the time everybody launching a plan waits for it to be read and checked.
-    labels: [github]
+    labels: [github, timed]
     measure: reported
-    # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects a report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with, and the task registering this one names that command. It reads only the telemetry `plan_reading.rs` recorded during the crate's test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
+    # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects a report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with, and the task registering this one names that command. It reads only the telemetry `read_seconds.rs` recorded in the same step, moments before, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
     command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-github-projects-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report_plan_read", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-github-projects-e2e"]
     unit: seconds
     direction: max

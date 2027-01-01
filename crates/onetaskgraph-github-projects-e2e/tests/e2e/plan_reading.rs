@@ -37,13 +37,20 @@ fn held() -> PlanBoard {
 /// A reading of the plan is what the separate reads and single checks say of the board now.
 #[track_caller]
 fn agrees(board: &PlanBoard, what: &str) -> Vec<&'static str> {
+    agrees_with(board, what, &separately(board))
+}
+
+/// [`agrees`], with what was `said` separately of a board nobody has changed since: it takes a
+/// process for each record and kind, so a journey reading one state again asks for it once.
+#[track_caller]
+fn agrees_with(board: &PlanBoard, what: &str, said: &(Value, Vec<Value>)) -> Vec<&'static str> {
     let (reading, sent) = board.sending(|| board.read());
-    let (separate, entries) = separately(board);
-    readings::assert_told_alike(what, &reading_told!(reading), &separate);
+    let (separate, entries) = said;
+    readings::assert_told_alike(what, &reading_told!(reading), separate);
     readings::assert_told_alike(
         &format!("{what}, checked"),
         &Value::from(checked(board, &reading)),
-        &Value::from(entries),
+        &Value::from(entries.clone()),
     );
     sent
 }
@@ -205,15 +212,20 @@ fn any_one_change_somebody_else_makes_is_read_as_the_board_holds_it() {
                 for (what, change, sends) in changes {
                     let board = held();
                     change(&board);
+                    let said = separately(&board);
                     assert_eq!(
-                        agrees(&board, what),
+                        agrees_with(&board, what, &said),
                         *sends,
                         "{what}: what it was read with"
                     );
                     // Once every time has settled again, what was read stands like the rest.
                     board.github.pass_time(SETTLED);
-                    agrees(&board, what);
-                    assert_eq!(agrees(&board, what), ONE, "{what}: and is then held");
+                    agrees_with(&board, what, &said);
+                    assert_eq!(
+                        agrees_with(&board, what, &said),
+                        ONE,
+                        "{what}: and is then held"
+                    );
                 }
             });
         }
@@ -286,6 +298,7 @@ fn plan_file(board: &PlanBoard) -> std::path::PathBuf {
 #[test]
 fn a_plan_held_unreadably_is_read_whole_and_nothing_is_answered_as_held() {
     let board = held();
+    let said = separately(&board);
     let path = plan_file(&board);
     let whole = std::fs::read(&path).unwrap();
     let line = whole.iter().position(|byte| *byte == b'\n').unwrap();
@@ -307,8 +320,12 @@ fn a_plan_held_unreadably_is_read_whole_and_nothing_is_answered_as_held() {
     ] {
         std::fs::write(&path, bytes).unwrap();
         assert!(board.held().is_none(), "{what}: nothing readable is held");
-        assert_eq!(agrees(&board, what), [WHOLE], "{what}");
-        assert_eq!(agrees(&board, what), ONE, "{what}: and is then held");
+        assert_eq!(agrees_with(&board, what, &said), [WHOLE], "{what}");
+        assert_eq!(
+            agrees_with(&board, what, &said),
+            ONE,
+            "{what}: and is then held"
+        );
     }
     // The context the plugin keeps is its own to read, and one it cannot is nothing held.
     let mut header: Value = serde_json::from_slice(&whole[..line]).unwrap();
@@ -316,7 +333,10 @@ fn a_plan_held_unreadably_is_read_whole_and_nothing_is_answered_as_held() {
     let mut odd = header.to_string().into_bytes();
     odd.extend_from_slice(&whole[line..]);
     std::fs::write(&path, odd).unwrap();
-    assert_eq!(agrees(&board, "a context no build wrote"), [WHOLE]);
+    assert_eq!(
+        agrees_with(&board, "a context no build wrote", &said),
+        [WHOLE]
+    );
 
     // What the store keeps, it clears: nothing of a plan is left behind.
     answered(&board.timed(&["cache", "clear", "--json"], ""));
@@ -415,6 +435,7 @@ fn a_task_blocked_by_more_than_a_page_carries_every_edge() {
     let blockers: Vec<String> = (1..=55).map(|n| format!("STEP-{n}")).collect();
     board.github.block("STEP-60", &blockers);
     board.github.pass_time(SETTLED);
+    let said = separately(&board);
     for what in ["with nothing held", "and held"] {
         let reading = board.read();
         let edges = reading.edges_of(&id("STEP-60"));
@@ -425,7 +446,7 @@ fn a_task_blocked_by_more_than_a_page_carries_every_edge() {
                 edges.len()
             );
         }
-        agrees(&board, what);
+        agrees_with(&board, what, &said);
     }
 }
 

@@ -1,8 +1,9 @@
 //! The journeys whose telemetry is seconds of the built binary's own.
 //!
 //! They prove what the journeys of `tests/e2e` prove and sit beside them, and are an executable
-//! of their own for one reason: cargo runs one test executable at a time, so what these time is
-//! the command and not the hundreds of journeys it would otherwise share the machine with.
+//! of their own for one reason: `lane_runner.py budgets` runs them alone, once every suite has
+//! ended, and judges what that run records. In the suite's own run they are tests like the rest,
+//! and the seconds they record there are judged by nothing.
 
 // What both suites share of a plan on a board, of which this one uses a part.
 #[allow(dead_code)]
@@ -20,12 +21,24 @@ use plan_board::{
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-/// Held by each journey while it times anything, so they do not time each other either.
-fn alone() -> std::sync::MutexGuard<'static, ()> {
-    static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    ALONE
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+/// Held by each journey while it times anything, so they do not time each other either: a lock on
+/// a file, because nextest runs each test in a process of its own. It goes with the handle.
+fn alone() -> std::fs::File {
+    let directory = telemetry_directory();
+    std::fs::create_dir_all(&directory).unwrap();
+    let held = std::fs::File::create(directory.join("seconds.lock")).unwrap();
+    held.lock().expect("the lock is taken");
+    held
+}
+
+/// `board`, its commands timed: run without the coverage profile, and with the binary that
+/// `lane_runner.py` names, the ordinary build, where it does.
+fn timing(mut board: PlanBoard) -> PlanBoard {
+    board.profiled = false;
+    if let Some(binary) = std::env::var_os("ONETASKGRAPH_TIMED_BINARY") {
+        board.binary = binary.into();
+    }
+    board
 }
 
 impl Timed {
