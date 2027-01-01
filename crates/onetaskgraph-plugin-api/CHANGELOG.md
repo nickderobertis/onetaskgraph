@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.22.0...onetaskgraph-plugin-api-v0.23.0) - 2027-01-01
+
+### Added
+
+- *(documents)* [**breaking**] title a document in a tracker from its own title template ([#4273](https://github.com/nickderobertis/onetaskgraph/pull/4273))
+- *(copy)* [**breaking**] refuse a copy that would void a review by dropping a link's title ([#4264](https://github.com/nickderobertis/onetaskgraph/pull/4264))
+
 ## [0.21.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-plugin-api-v0.20.4...onetaskgraph-plugin-api-v0.21.0) - 2026-12-21
 
 ### Added

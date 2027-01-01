@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-in-memory-v0.22.0...onetaskgraph-in-memory-v0.23.0) - 2027-01-01
+
+### Added
+
+- *(documents)* [**breaking**] title a document in a tracker from its own title template ([#4273](https://github.com/nickderobertis/onetaskgraph/pull/4273))
+
 ## [0.18.3](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-in-memory-v0.18.2...onetaskgraph-in-memory-v0.18.3) - 2026-12-08
 
 ### Added
