@@ -36,7 +36,7 @@ use super::{
 ///
 /// `tests/context.rs` pins it beside the shape [`context_shapes`] answers, so a change to what a
 /// context holds that does not move this number fails there.
-pub const CONTEXT_VERSION: u64 = 7;
+pub const CONTEXT_VERSION: u64 = 8;
 
 /// The JSON Schema of the task context and the board context this source hands the store.
 #[must_use]
@@ -75,7 +75,7 @@ pub(super) struct Held {
     learnt: Mutex<BTreeMap<NativeId, BTreeMap<NativeId, String>>>,
     /// The comments a primed context says each issue holds, `None` where it read none.
     primed: Mutex<BTreeMap<NativeId, Option<BTreeMap<NativeId, String>>>>,
-    /// The design documents this process read by id, as it resolved them: what a write of one
+    /// The documents this process read by id, as it resolved them: what a write of one
     /// the engine has just held to that read's version takes instead of reading it again, handed
     /// back through [`GitHubProjectsSource::context_of`]. Dropped with the command.
     documents: Mutex<BTreeMap<NativeId, Resolved>>,
@@ -151,7 +151,7 @@ impl Held {
         held(&self.documents).clear();
     }
 
-    /// Keep `item`, a design document a read by id resolved, as what an expected write of it
+    /// Keep `item`, a document a read by id resolved, as what an expected write of it
     /// may take.
     pub(super) fn read_document(&self, item: &Resolved) {
         if item.kind == BoardKind::Document {
@@ -254,7 +254,7 @@ fn outcome(sent: &Result<Value, SourceError>) -> PartOutcome {
 
 impl GitHubProjectsSource {
     /// The context of `id`: the record this process last resolved for it, and the comments it
-    /// read on it — or, for a design document, the record its last read by id resolved, which
+    /// read on it — or, for a document, the record its last read by id resolved, which
     /// carries no comments because a document's write never touches one.
     pub(super) fn context_of(&self, id: &NativeId) -> Option<Value> {
         let task = self
@@ -306,7 +306,7 @@ impl GitHubProjectsSource {
         let Ok(context) = serde_json::from_value::<Context>(context.clone()) else {
             return false;
         };
-        // Only a task or a design document of this board primes a write: a context naming a
+        // Only a task or a document of this board primes a write: a context naming a
         // project is not one any write may take. A write of the other kind than the context's
         // finds no item of its own kind in it, and answers exactly as it would after a read.
         if context.version != CONTEXT_VERSION

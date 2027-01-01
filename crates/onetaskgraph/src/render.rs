@@ -1441,7 +1441,8 @@ pub fn quota(answer: &onetaskgraph_core::SourceQuota) -> String {
 
 /// What `sources migrate` did: one line for the source and how many items were already current,
 /// then one per item rewritten — or under `--dry-run` that would be — naming the form it left,
-/// and one per item it could not rewrite, with why.
+/// and one per item it could not rewrite, with why. An item recorded as a document is named by
+/// the title its tracker shows as well.
 pub fn migrated(report: &onetaskgraph_core::StoredFormsMigrated) -> String {
     let mut out = format!(
         "{}: {} {}, {} already current, {} failed{}",
@@ -1467,22 +1468,29 @@ pub fn migrated(report: &onetaskgraph_core::StoredFormsMigrated) -> String {
     };
     for item in &report.rewritten {
         out.push_str(&format!(
-            "\n{} {} {verb} (from {})",
+            "\n{} {} {verb} (from {}){}",
             kind_noun(item.kind),
             item.id,
-            item.from
+            item.from,
+            shown_title(item.title.as_deref())
         ));
     }
     for item in &report.failed {
         out.push_str(&format!(
-            "\n{} {} failed (from {}): {}",
+            "\n{} {} failed (from {}){}: {}",
             kind_noun(item.kind),
             item.id,
             item.from,
+            shown_title(item.title.as_deref()),
             item.reason
         ));
     }
     out
+}
+
+/// A title a tracker shows, after the id it is under: quoted, so its ends are plain.
+fn shown_title(title: Option<&str>) -> String {
+    title.map_or_else(String::new, |title| format!(" {title:?}"))
 }
 
 /// A migrated record's kind, as a line of `sources migrate` names it.

@@ -107,6 +107,9 @@ NOT_METHODS = {
     "drops_link_titles": (
         "settled by the handshake response's `drops_link_titles` field, which §3.19 specifies"
     ),
+    "titles_documents": (
+        "settled by the handshake response's `titles_documents` field, which §3.20 specifies"
+    ),
     "get_task_details": (
         "not a message: §4.4 says the engine answers it for a hosted source from `get_task` "
         "and `task_comments`, which carry everything it reads"
@@ -317,6 +320,7 @@ NOT_METHODS = {
     "set_project_rendering": NOT_CARRIED_REASON,
     "set_task_rendering_with_assets": NOT_CARRIED_REASON,
     "set_document_rendering_with_assets": NOT_CARRIED_REASON,
+    "set_document_rendering_titled": NOT_CARRIED_REASON,
     "write_task_with_assets": (
         "not a message of its own: the paragraph after §4's method table says it crosses as "
         "`write_task` carrying the `assets` member §4.9a specifies"
@@ -384,6 +388,10 @@ NOT_METHODS = {
     "migrate_stored_forms": (
         "not carried: the paragraph after §4's method table says a source over this protocol "
         "holds nothing to migrate, so `sources migrate` sends it nothing"
+    ),
+    "record_document_titles": (
+        "not carried: the paragraph after §4's method table says a source over this protocol "
+        "has nothing recorded, and is refused by name when it declares `titles_documents`"
     ),
     "stored_content": (
         "not a message: the paragraph after §4's method table says it crosses as the "

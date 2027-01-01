@@ -19,7 +19,7 @@ Keys are free-form, with two prefixes reserved:
      in `crates/onetaskgraph-e2e/tests/e2e/surface.rs` reads this bullet, and fails when the keys it
      lists or the count it states in words differ from the constants each key is spelled once
      as — `MetadataKey::COPIES_KEY` among them. -->
-- `onetaskgraph.` belongs to this product. It defines exactly twenty keys, each spelled
+- `onetaskgraph.` belongs to this product. It defines exactly twenty-one keys, each spelled
   once so no source can invent its own: `onetaskgraph.repositories`
   (`Repository::METADATA_KEY`), `onetaskgraph.depends_on`
   (`DependencyEdge::RECORDED_KEY`), `onetaskgraph.delivers` (`TaskRef::DELIVERS_KEY`),
@@ -39,7 +39,8 @@ Keys are free-form, with two prefixes reserved:
   (`MetadataKey::CREATE_KEY`), which an item a copy created keeps (README, "A create safe to
   retry") — and the typed links an item holds, `onetaskgraph.links`
   (`TaskLink::METADATA_KEY`; README, "Relations: a parent, and typed links"), which every
-  endpoint of a link holds and no copy carries —
+  endpoint of a link holds and no copy carries — and how a document held as an issue is titled,
+  `onetaskgraph.title_template` (`TitleTemplate::METADATA_KEY`; below) —
   in the contract crate, and
   `onetaskgraph.origin` (`GlobalId::ORIGIN_KEY`) and `onetaskgraph.lineage`
   (`GlobalId::LINEAGE_KEY`) in the engine —
@@ -137,32 +138,57 @@ folder per kind and Linear has native projects, so each already knows which kind
 is without being told. To them the key is ordinary caller metadata: they hand it back with
 its value and JSON type intact, exactly as they hand back every other key they do not own.
 
-### A `github-projects` document is told by its title, not by a key
+### `onetaskgraph.title_template`: a document held as an issue, and how it is titled
 
-A board has no document type either, and this one is **not** solved with a metadata key. A
-document there is an ordinary issue whose title begins `DESIGN: ` — spelled once, as
-`onetaskgraph_github_projects::DESIGN_TITLE_PREFIX`, and never guessed at elsewhere. An
-issue whose title starts with it is a document; every other issue is the task or the
-project the sub-issue rule above makes it.
+A GitHub Projects board has no document type, and a `linear` source with `plans: issue` holds a
+plan's documents among its sub-issues, so in both a document is an ordinary issue. What makes it
+one is this entry, a JSON string:
 
-Three consequences, settled here rather than discovered:
+```json
+{"onetaskgraph.title_template": "SPIKE: {{ title }}"}
+```
 
-- **The reported title is the title a person wrote**, with the prefix taken off — the same
-  way this source takes its metadata slot off the body so `content` is what the person
-  wrote. Writing a document puts the prefix back on, so a document copied out and copied
-  back returns the title it started with.
-- **The prefix is read before the sub-issue rule.** A document is never a project and never
-  a task, whatever sub-issues it has or does not have; reading the prefix later would make
-  a design issue with no sub-issues an *empty project*, which is the one state the
-  `onetaskgraph.item_kind` marker exists to make readable.
-- **A document carries no `onetaskgraph.item_kind`.** That key names what a dependency
-  endpoint points at, and nothing may point at a document, so writing one neither sets the
-  marker nor keeps a marker an earlier write left behind. A caller's own keys travel in the
-  body slot exactly as a task's do.
+It says two things at once: **the issue is a document**, and **its title is made by putting the
+document's own title where `{{ title }}` stands**. Every document written to either source
+carries one; a document that states none is written with `"{{ title }}"`, its own title alone.
+The store names no label of its own: what text goes round a title is whatever the template a
+document was rendered from declares (README, "Titling a document").
 
-The prefix is a *title*, so it is visible to a person reading the board — which is the
-point: a design document on a board a person reviews should read as one in GitHub's own
-interface, not only through this product.
+**Its grammar** is one line of literal text with exactly one `{{ title }}`, the spaces inside the
+braces optional. A value that is not a string, a missing or second `{{ title }}`, any other `{{`,
+`}}`, `{%`, `%}`, `{#` or `#}`, a line break or control character, and white space at either end
+are each refused, naming the key and the rule broken — in a template's front matter, on a write of
+a document to either source before anything is sent, and, as malformed, on a read of an issue that
+holds one. The own title is put in as it is, braces included, and never rendered. The grammar,
+the titling and the recovery of an own title are one type, `TitleTemplate`, in the contract crate.
+
+**Reading** looks at the entry before every other rule of what an issue is:
+
+| The issue records | Its title | Reads as |
+| --- | --- | --- |
+| a title template | the template's text around a title `X` | a document titled `X` |
+| a title template | any other title `T` | a document titled `T`, whole |
+| none | anything at all, `SPIKE: X` included | the task or project the sub-issue rule and `onetaskgraph.item_kind` make it, its title whole |
+
+The text is matched exactly, case included. A person who retitles a document on the tracker has
+therefore renamed it and never turned it into a task, and its next write puts the label back. One
+who cuts the title down to exactly the document's own title has changed nothing this store
+reports, so the label returns with the next write that document is owed for another reason.
+
+**Writing** titles the issue through the template it states, else the one the issue already
+holds, else the title alone. A write that adds or changes the entry retitles that same issue in
+the same write; nothing is created. A task or a project may be titled anything, and no write of
+one stores the entry; `metadata set` refuses it everywhere, as it does every key of this product's. An issue that is a document records no
+`onetaskgraph.item_kind`, which names what a dependency points at, and nothing may point at a
+document: a dependency on one is refused, naming it as a document.
+
+**Every other source keeps the entry as ordinary metadata** — a folder of Markdown, an in-memory
+source, a `linear` source with `plans: project` — and titles nothing from it, so a document
+carries its template with it wherever it is copied.
+
+An issue an earlier release wrote as a document, known only by its title, is a task until
+`sources migrate --document-title` records it (below, and README, "Recording the documents a
+tracker already holds").
 
 ## Repositories
 
@@ -220,7 +246,7 @@ and will not accept:
 A document is the one row that holds nothing at either end, and that is the contract
 rather than a limit of this backend: a document is not work, so it takes part in no
 dependency graph. A write naming a dependency for one is refused, and a board relationship
-this source finds pointing at a design issue is refused by name too — reporting it as a
+this source finds pointing at a document's issue is refused by name too — reporting it as a
 task or as a project would name an id no task or project read of that source can find.
 
 ### The opaque far end
@@ -375,10 +401,10 @@ third comment spelling cannot appear in silence.
 #### Rewriting the legacy spellings: `sources migrate`
 
 ```text
-onetaskgraph sources migrate <SOURCE> [--dry-run]
+onetaskgraph sources migrate <SOURCE> [--document-title <TITLE_TEMPLATE> [--except <ID>]...] [--dry-run]
 ```
 
-lists every issue, project and document of a `linear` source through the reads its queries send,
+without `--document-title` lists every issue, project and document of a `linear` source through the reads its queries send,
 and sends one update for each item still holding its metadata in a spelling the source no longer
 writes — `html-comment-slot`, `multi-line-comment-slot` or `fields-comment-marker` — through the
 same composition every other write uses, so its `Fields` section is regenerated and its content
@@ -390,6 +416,16 @@ with why; the command exits 0 when nothing failed and 1 when anything did. A sou
 plugin — a folder of Markdown, a board, a plugin served over the stdio protocol — has only ever
 written one form, answers that it has nothing to migrate, and is sent nothing. The machine answer
 is the `StoredFormsMigrated` schema root.
+
+With `--document-title` it rewrites no stored form and records documents instead: every item of a
+source that holds its documents as issues, open or closed, that records no
+`onetaskgraph.title_template` and whose title is the given template's text around a title, is
+given that one entry and nothing else, sent in one update. It is found in the listing the
+source's own reads send — a `linear` source's covers the team or the Linear project it is
+configured with, or every team where it names none — and `current` counts the items whose title
+fits and that already record one. Each item is reported as a `document` left from
+`titled-document`, with the `title` the tracker shows. README, "Recording the documents a tracker
+already holds", states the command and the order to upgrade a host in.
 
 **`github-projects` keeps its slot in the issue body for the same reason plus one of its own:
 length.** A ProjectV2 custom field is only `TEXT`, `NUMBER`, `DATE`,
@@ -674,6 +710,7 @@ The reserved keys keep the owners they had:
 | `onetaskgraph.links` | the destination, which keeps the links it holds of its own: a link names its two endpoints, and the copy is neither |
 | `onetaskgraph.repositories`, `onetaskgraph.depends_on`, `onetaskgraph.delivers`, `onetaskgraph.delivered_by` | neither: the typed fields carry them, so they are dropped from both sides' metadata (above) |
 | `onetaskgraph.template`, `onetaskgraph.item_kind` | the source: where the source holds none, the destination's is dropped, so provenance that no longer describes the content does not survive it |
+| `onetaskgraph.title_template` | the source where it states one; where it states none the destination keeps its own |
 | `onetaskgraph.copied_version`, `onetaskgraph.copied_with_comments`, `onetaskgraph.copied_destination_version` | the copy, which writes its own record of itself on every task, project and document it writes and keeps neither end's (below) |
 <!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
 

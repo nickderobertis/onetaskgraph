@@ -11,6 +11,7 @@
 //! ---
 //! onetaskgraph_template: 1          # required when front matter is present
 //! description: <string>             # optional
+//! title_template: "SPIKE: {{ title }}"  # optional: how a document rendered from it is titled
 //! variables:                        # optional; name -> declaration
 //!   <name>:                         # ^[a-z][a-z0-9_]*$
 //!     description: <string>         # required, non-empty: what a prompt shows
@@ -24,6 +25,10 @@
 //!
 //! Nothing here restricts how the body uses a variable: it is minijinja, whole.
 //!
+//! `title_template` is not minijinja but one line of literal text with exactly one
+//! `{{ title }}`, held to [`TitleTemplate`]'s grammar. A document rendered from the template
+//! records it; a rendering of anything else leaves it be.
+//!
 //! # The chain
 //!
 //! `extends`, `include` and `import` resolve names over a [`TemplateLoader`]'s search path —
@@ -32,7 +37,7 @@
 //! front matter. When two files declare one variable, the file nearer the rendered one (fewer
 //! references away from it, then loaded first) gives its `description`, `default`,
 //! `required` and `schema`; its `type` and `items` must be the other's, or the chain is refused naming both
-//! files.
+//! files. The `title_template` is the one of the nearest file that declares one.
 //!
 //! # Rendering
 //!
@@ -73,6 +78,7 @@ use std::fmt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 
+use onetaskgraph_plugin_api::TitleTemplate;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -886,6 +892,7 @@ impl TemplateLoader {
                 offset_lines: split.offset_lines,
                 declarations: split.declarations,
                 members: split.members,
+                title_template: split.title_template,
                 names,
             });
         }
@@ -1020,16 +1027,16 @@ struct ChainFile {
     declarations: Vec<TemplateVariable>,
     /// The plan-graph members its front matter declares: only the rendered file may.
     members: Vec<MemberDeclaration>,
+    /// How its front matter says a document rendered from it is titled.
+    title_template: Option<TitleTemplate>,
     /// The chain files its tags name, in the order they name them: what nearness is measured
     /// over.
     names: Vec<String>,
 }
 
-/// Merge every chain file's declarations into the declared set.
-///
-/// Nearness is the fewest references from the rendered file, ties going to the file earlier
-/// in `files`; the order is theirs, each variable where it was first declared.
-fn merge(files: &[ChainFile]) -> Result<Vec<TemplateVariable>, TemplateError> {
+/// The indexes of `files`, nearest the rendered file first: nearness is the fewest references
+/// from it, ties going to the file earlier in `files`.
+fn by_nearness(files: &[ChainFile]) -> Vec<usize> {
     let index_of: HashMap<&str, usize> = files
         .iter()
         .enumerate()
@@ -1052,9 +1059,15 @@ fn merge(files: &[ChainFile]) -> Result<Vec<TemplateVariable>, TemplateError> {
     }
     let mut nearness: Vec<usize> = (0..files.len()).collect();
     nearness.sort_by_key(|&index| (depth[index], index));
+    nearness
+}
 
+/// Merge every chain file's declarations into the declared set: each variable as the file
+/// [nearest](by_nearness) the rendered one declares it, in the order of `files`, where it was
+/// first declared.
+fn merge(files: &[ChainFile]) -> Result<Vec<TemplateVariable>, TemplateError> {
     let mut merged: BTreeMap<&str, TemplateVariable> = BTreeMap::new();
-    for &index in &nearness {
+    for index in by_nearness(files) {
         let file = &files[index];
         for declaration in &file.declarations {
             match merged.get(declaration.name.as_str()) {
@@ -1292,6 +1305,10 @@ pub struct RenderedTemplate {
     /// Every declared variable and the value it rendered with — an answer, a default, or
     /// `null` for an optional variable given neither.
     pub answers: BTreeMap<String, Value>,
+    /// How a document holding this rendering is titled: the `title_template` of the file of
+    /// the chain nearest the rendered one that declares it, and absent when none does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_template: Option<TitleTemplate>,
 }
 
 impl Template {
@@ -1437,6 +1454,16 @@ impl Template {
             .map_or(&[], |file| file.members.as_slice())
     }
 
+    /// How a document rendered from this template is titled: the `title_template` of the chain
+    /// file nearest the rendered one that declares it. A file an expression names is of the
+    /// chain only once [`Template::expand`] has reached it, which a render does.
+    #[must_use]
+    pub fn title_template(&self) -> Option<&TitleTemplate> {
+        by_nearness(&self.files)
+            .into_iter()
+            .find_map(|index| self.files[index].title_template.as_ref())
+    }
+
     /// Render every member from `answers` — this template's resolved answers, as a rendering
     /// of it answers them — and each member's body from its own template, looking for a
     /// relative member template in `base`; see [`members`](self::members).
@@ -1558,6 +1585,7 @@ impl Template {
             body: rendered,
             digest: self.digest.clone(),
             answers: resolved,
+            title_template: self.title_template().cloned(),
         })
     }
 

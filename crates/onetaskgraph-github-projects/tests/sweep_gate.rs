@@ -1396,7 +1396,7 @@ async fn ci_cleanup_leaves_another_process_of_the_same_attempt_alone() {
                 Some("I_design"),
                 format!(
                     "{}{}",
-                    onetaskgraph_github_projects::DESIGN_TITLE_PREFIX,
+                    onetaskgraph_github_live::DOCUMENT_LABEL,
                     own.title(NOW + 2)
                 ),
             ),

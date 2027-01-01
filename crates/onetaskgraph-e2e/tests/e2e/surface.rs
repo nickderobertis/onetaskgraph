@@ -335,7 +335,10 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 84);
+    assert_eq!(bundle["version"], 85);
+    // Version 85: an item a migration recorded as a document carries the title its tracker shows.
+    let migrated = bundle["roots"]["StoredFormsMigrated"].to_string();
+    assert!(migrated.contains(r#""title":"#), "{migrated}");
     // Version 84: a review binds the image content it approved, and a record that predates
     // that is void `images-unbound` over a local image.
     assert!(
@@ -1407,6 +1410,7 @@ fn the_reserved_key_inventory_names_exactly_the_keys_the_code_spells() {
         onetaskgraph_core::GlobalId::ORIGIN_KEY,
         onetaskgraph_core::GlobalId::LINEAGE_KEY,
         onetaskgraph_plugin_api::TaskLink::METADATA_KEY,
+        onetaskgraph_plugin_api::TitleTemplate::METADATA_KEY,
     ]
     .into_iter()
     .collect();
@@ -1450,6 +1454,7 @@ fn the_reserved_key_inventory_names_exactly_the_keys_the_code_spells() {
         "eighteen",
         "nineteen",
         "twenty",
+        "twenty-one",
     ];
     assert!(
         bullet.contains(&format!("defines exactly {} keys", words[spelled.len()])),

@@ -21,12 +21,12 @@ use std::process::Command;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 
+use onetaskgraph_github_live::DOCUMENT_LABEL;
 use onetaskgraph_github_live::quota::{EntryPoint, reference_workload};
 use onetaskgraph_github_live::{
     ARTIFACT_PREFIX, BOARD_WORKLOAD_DOCUMENT, CORE_REPOSITORY, DELETE_FIELD_DOCUMENT,
     RESIDUE_ITEMS_DOCUMENT,
 };
-use onetaskgraph_github_projects::DESIGN_TITLE_PREFIX;
 use onetaskgraph_github_projects::accounting::Accounting;
 use serde_json::{Value, json};
 
@@ -257,7 +257,7 @@ fn board(scenario: &str) -> Board {
 fn stamped_items(run: u64, count: usize) -> Vec<Item> {
     (0..count)
         .map(|n| {
-            let design = if n == 0 { DESIGN_TITLE_PREFIX } else { "" };
+            let design = if n == 0 { DOCUMENT_LABEL } else { "" };
             (
                 format!("PVTI_{run}_{n}"),
                 Some((format!("I_{run}_{n}"), REPOSITORY.to_owned())),

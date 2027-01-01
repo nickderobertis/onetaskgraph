@@ -8804,6 +8804,9 @@ impl Engine {
         carriers: Option<&mut Vec<NativeId>>,
     ) -> Result<(Target, Option<Prior>), EngineError> {
         let (title, metadata) = described(item);
+        if item.level() == Level::Document {
+            super::titles::held_to_grammar(destination, id, metadata)?;
+        }
         // An intent an earlier attempt recorded is resolved before every other rule, and before
         // `--create` is believed: the item its create made, when the destination holds it,
         // is this item's counterpart rather than a reason to create a second.
@@ -8922,12 +8925,16 @@ impl Engine {
                     ));
                 }
                 Some(_) => {}
-                None if request.recreate => {}
                 None => {
-                    return Err(EngineError::StaleLink {
-                        item: id.to_string(),
-                        link: link.to_string(),
-                    });
+                    self.recorded_as_document(destination, item.level(), id, &link.native)
+                        .await?;
+                    // `--recreate` creates one anew below, unless the rules there find one.
+                    if !request.recreate {
+                        return Err(EngineError::StaleLink {
+                            item: id.to_string(),
+                            link: link.to_string(),
+                        });
+                    }
                 }
             }
         }
@@ -8948,6 +8955,8 @@ impl Engine {
                     Some(held),
                 ));
             }
+            self.recorded_as_document(destination, item.level(), id, &origin.native)
+                .await?;
             if !request.recreate {
                 return Err(EngineError::StaleOrigin {
                     item: id.to_string(),
@@ -9032,6 +9041,41 @@ impl Engine {
             ));
         }
         Ok((Target::Create, None))
+    }
+
+    /// Refuse the document `id` when `native`, which `destination` holds no document at, is an
+    /// issue it holds as work: a document an earlier release told by its title alone, which a
+    /// create would leave behind as a task of the plan. Asked only of a destination that holds
+    /// its documents as issues, and only once the document was not found.
+    async fn recorded_as_document(
+        &self,
+        destination: &ResolvedSource,
+        level: Level,
+        id: &GlobalId,
+        native: &NativeId,
+    ) -> Result<(), EngineError> {
+        if level != Level::Document || !destination.source().titles_documents() {
+            return Ok(());
+        }
+        let source = destination.source();
+        let held = source
+            .get_task(native)
+            .await
+            .map_err(|error| refused(destination, error))?
+            .is_some()
+            || source
+                .get_project(native)
+                .await
+                .map_err(|error| refused(destination, error))?
+                .is_some();
+        if held {
+            return Err(EngineError::DocumentUnrecorded {
+                item: id.clone(),
+                held: GlobalId::new(destination.name().clone(), native.clone()),
+                destination: destination.name().clone(),
+            });
+        }
+        Ok(())
     }
 
     /// Walk the destination one page at a time, looking for `wanted`.
@@ -12198,6 +12242,8 @@ fn changes(
 /// reads `todo` back as `Todo`, and comparing the spelling the source gave would call every
 /// such item changed on every copy, and record a digest no later read of it could match.
 fn as_written(destination: &ResolvedSource, planned: &Planned, mut item: Item) -> Item {
+    let document = item.level() == Level::Document;
+    super::titles::settle(destination, document, metadata_of(&mut item), None);
     if planned.status_policy == StatusPolicy::PreserveDestination && planned.held.is_some() {
         return item;
     }

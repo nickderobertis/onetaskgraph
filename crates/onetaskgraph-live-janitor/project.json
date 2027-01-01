@@ -4,7 +4,15 @@
   "projectType": "library",
   "tags": ["lang:rust", "layer:testing"],
   "//": "Unpublished scheduled cleanup executable. Test and coverage invoke offline tests only; neither runs the janitor against GitHub.",
+  "// inputs": "The pinned GitHub schema is `tests/schema.rs`'s: it holds this crate's GraphQL to it, and no Cargo edge reaches the plugin that pins it.",
   "namedInputs": {
+    "default": [
+      "{projectRoot}/**/*",
+      "!{projectRoot}/Cargo.toml",
+      "sharedGlobals",
+      "cargoInputs",
+      "{workspaceRoot}/crates/onetaskgraph-github-projects/tests/fixtures/schema.graphql"
+    ],
     "cargoInputs": [
       {
         "runtime": "node scripts/nx-cargo-closure.mjs --crate onetaskgraph-live-janitor"
@@ -115,12 +123,7 @@
       ]
     }
   },
-  "// ownership": "llmlint: ignore-block[new_command_or_client_gets_its_own_project] The existing scheduled janitor owns both hosted sweeps; this dependency mirrors its GitHub plugin dependency rather than introducing another scheduled command.",
-  "implicitDependencies": [
-    "onetaskgraph-live",
-    "onetaskgraph-linear",
-    "onetaskgraph-github-live",
-    "onetaskgraph-github-projects"
-  ],
+  "// ownership": "llmlint: ignore-block[new_command_or_client_gets_its_own_project] The existing scheduled janitor owns both hosted sweeps; its Linear plugin dependency adds a source to that command rather than introducing another scheduled command.",
+  "implicitDependencies": ["onetaskgraph-live", "onetaskgraph-linear", "onetaskgraph-github-live"],
   "// ownership end": "llmlint: ignore-end[new_command_or_client_gets_its_own_project]"
 }

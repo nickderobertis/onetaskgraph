@@ -623,7 +623,7 @@ pub const ROWS: &[Row] = &[
             // documentation records why that is what `Native` means here.
             //
             // `documents` included: a board has no document type, so this source spells
-            // one as an issue whose title begins its own design prefix — which is what the
+            // one as an issue whose metadata records a title template — which is what the
             // three `D-*` items of the fixture board above are.
             declared: Declared {
                 documents: Support::Native,
@@ -883,9 +883,8 @@ fn github_dataset(recorded: Option<&Value>) -> Vec<Value> {
             marked(json!({})),
         ),
         // The shared dataset's three documents. A board has no document type, so each is an
-        // ordinary issue whose title begins with this source's own design prefix — taken
-        // from the plugin rather than spelled again here, so this fixture cannot drift from
-        // what the source reads. The prefix is what makes them documents: `D-1` carries the
+        // ordinary issue whose metadata records the title template its title is made from.
+        // That record is what makes them documents: `D-1` carries the
         // *project* marker and sub-issues of its own, `D-3` has neither and would otherwise
         // be an empty project, and `D-2` is a sub-issue, so each of the three arms that
         // separate a project from a task is present on one of them and each must lose.
@@ -916,7 +915,22 @@ fn github_dataset(recorded: Option<&Value>) -> Vec<Value> {
     ]
 }
 
-/// One document on the fixture board: an issue titled the way this source spells one.
+/// The label the fixture's documents carry on a tracker that holds them as issues: a caller's
+/// own text, which the store names nowhere.
+pub const DOCUMENT_LABEL: &str = "DESIGN: ";
+
+/// The title a tracker shows for the fixture document titled `title`.
+pub fn labelled(title: &str) -> String {
+    format!("{DOCUMENT_LABEL}{title}")
+}
+
+/// `slot` recording its issue as a document titled by [`labelled`].
+pub fn recorded_as_document(mut slot: Value) -> Value {
+    slot["onetaskgraph.title_template"] = json!(labelled("{{ title }}"));
+    slot
+}
+
+/// One document on the fixture board: an issue whose metadata records it as one.
 ///
 /// A document has no status, so this takes none — the issue sits open in whatever column
 /// the board gives it, and nothing this source reports about a document reads it.
@@ -930,10 +944,7 @@ fn github_document(
 ) -> Value {
     github_item(
         id,
-        &format!(
-            "{}{title}",
-            onetaskgraph_github_projects::DESIGN_TITLE_PREFIX
-        ),
+        &labelled(title),
         body,
         Placement {
             status: "Todo",
@@ -942,7 +953,7 @@ fn github_document(
             priority: None,
         },
         labels,
-        slot,
+        recorded_as_document(slot),
     )
 }
 
@@ -1816,10 +1827,11 @@ impl GitHubBoardFields {
             .push((fragment.to_owned(), answered));
     }
 
-    /// Refuse every aliased mutation of the next batched write naming the item `id` — a
-    /// comment on it, a field of its card, an update of its issue — at that alias's path,
-    /// applying none of them, as GitHub refuses one field of a mutation request with an error
-    /// naming its path and runs the others.
+    /// Refuse the next write naming the item `id`. In a batched one that is every aliased
+    /// mutation naming it — a comment on it, a field of its card, an update of its issue — at
+    /// that alias's path, applying none of them, as GitHub refuses one field of a mutation
+    /// request with an error naming its path and runs the others; an update of its issue alone
+    /// is refused whole.
     // llmlint: ignore[code_lands_in_the_domain_that_owns_it] A control of the loopback board's own answer to a batched write, which only its request loop here answers: that state is private to the loopback, so a suite can set it only through this handle, beside `fail_field_alias`.
     pub fn reject_mutation_of(&self, id: &str) {
         let mut board = self.board.lock().unwrap();
@@ -2677,6 +2689,17 @@ impl GitHubBoardFields {
         }
     }
 
+    /// Rewrite the text of one issue's body as [`edit_body`](Self::edit_body) does, leaving the
+    /// metadata slot at its end as it stands.
+    pub fn edit_text(&self, id: &str, text: &str) {
+        let body = self.body(id);
+        let body = body.as_str().expect("a body");
+        let slot = body
+            .rfind("\n\n<!-- onetaskgraph.metadata\n")
+            .expect("a metadata slot");
+        self.edit_body(id, &format!("{text}{}", &body[slot..]));
+    }
+
     /// Set one caller key in the metadata slot at the end of one issue's body, adding the slot
     /// when it holds none, as a person editing the body on GitHub would.
     pub fn set_metadata(&self, id: &str, key: &str, value: Value) {
@@ -3122,6 +3145,17 @@ fn board_client(endpoint: &str) -> Arc<Mutex<loopback::Upstream>> {
 }
 
 impl GitHubBoard {
+    /// The issue [`GitHubBoardFields::reject_mutation_of`] refuses the next write of, when
+    /// `query` is a mutation whose one input names it — a refusal spent by this answer.
+    fn rejects(&mut self, query: &str, variables: &Value) -> Option<String> {
+        let named = variables["input"]["id"].as_str()?;
+        if !query.starts_with("mutation") {
+            return None;
+        }
+        let at = self.rejecting.iter().position(|(id, _)| id == named)?;
+        Some(self.rejecting.remove(at).0)
+    }
+
     fn issue_url(&self, id: &str, repository: &str) -> String {
         if self.insecure_issue_urls {
             return format!("http://example.invalid/{id}");
@@ -4576,6 +4610,10 @@ fn github_projects_board_at(
                        "errors":[{"message":format!(
                            "Something went wrong while executing your query: {operation}")}]})
             .to_string()
+        } else if let Some(id) = board.lock().unwrap().rejects(query, &variables) {
+            json!({"data":Value::Null,
+                   "errors":[{"message":format!("Something went wrong while updating {id}")}]})
+            .to_string()
         } else if let Some(refused) = github_assignees::refused(&board, query, &variables) {
             refused.to_string()
         } else {
@@ -5889,14 +5927,14 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             }
             answered.insert(format!("i{slot}"), node);
         }
-        // The sub-issues of the issue `$project` names, each its id and title, when asked.
+        // The sub-issues of the issue `$project` names, each its id, title and body, when asked.
         if variables["children"] == true {
             let project = variables["project"].clone();
             let visible = board.items.len().saturating_sub(board.lagging_reads);
             let children: Vec<Value> = board.items[..visible]
                 .iter()
                 .filter(|item| item["parent"] == project && !GitHubBoard::is_draft(item))
-                .map(|item| json!({"id": item["id"], "title": item["title"]}))
+                .map(|item| json!({"id": item["id"], "title": item["title"], "body": item["body"]}))
                 .collect();
             let held = board.items.iter().any(|item| item["id"] == project);
             let mut sub_issues = json!({"nodes": children, "pageInfo": {"hasNextPage": false}});
@@ -7591,6 +7629,14 @@ impl LinearWorkspace {
             .filter(|row| row[on] == id)
             .map(|row| json!({"id": row["id"], "body": row["body"], "author": row["user"]["id"]}))
             .collect()
+    }
+
+    /// Replace everything one held item's long-form field holds, its metadata slot included, as a
+    /// person editing the item's body in Linear could.
+    pub fn rewrite_long_form(&self, collection: &str, id: &str, text: &str) {
+        self.change(collection, id, collection != "documents", |row| {
+            row["_linear_description"] = json!(text);
+        });
     }
 
     /// Put `text` before everything one held item's long-form field holds — an issue's or a

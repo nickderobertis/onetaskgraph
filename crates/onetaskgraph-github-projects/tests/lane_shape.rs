@@ -16,7 +16,7 @@ use lane::{
     is_orphan_label, is_orphan_title, is_run_artifact_label, is_run_artifact_title, live_lane,
     live_write_config, rest_outcome, run_then_cleanup,
 };
-use onetaskgraph_github_projects::DESIGN_TITLE_PREFIX;
+use onetaskgraph_github_live::DOCUMENT_LABEL;
 use onetaskgraph_github_projects::accounting::{Outcome, StatusCode};
 use onetaskgraph_live::artifact::{Registration, Registry, Run, Sweep, WIDEST_STAMP};
 use onetaskgraph_live::{Credential, Exclusivity, Session};
@@ -429,22 +429,19 @@ fn a_sweep_takes_an_ended_runs_artifacts_and_leaves_every_live_runs_alone() {
     // real board.
     assert!(is_orphan_title(
         &sweep,
-        &format!("{DESIGN_TITLE_PREFIX}{}", artifact_title(ended, aged(2)))
+        &format!("{DOCUMENT_LABEL}{}", artifact_title(ended, aged(2)))
     ));
     assert!(
         !is_orphan_title(
             &sweep,
-            &format!("{DESIGN_TITLE_PREFIX}{}", artifact_title(mine, aged(2)))
+            &format!("{DOCUMENT_LABEL}{}", artifact_title(mine, aged(2)))
         ),
         "and this run's own document is this run's, exactly as its issue is"
     );
     for foreign in [
-        format!("{DESIGN_TITLE_PREFIX}AI Orchestrator plan"),
-        format!("{DESIGN_TITLE_PREFIX}onetaskgraph live cleanup 9999"),
-        format!(
-            "copy of {DESIGN_TITLE_PREFIX}{}",
-            artifact_title(ended, aged(2))
-        ),
+        format!("{DOCUMENT_LABEL}AI Orchestrator plan"),
+        format!("{DOCUMENT_LABEL}onetaskgraph live cleanup 9999"),
+        format!("copy of {DOCUMENT_LABEL}{}", artifact_title(ended, aged(2))),
     ] {
         assert!(
             !is_orphan_title(&sweep, &foreign),
@@ -492,7 +489,7 @@ fn a_run_names_its_own_artifacts_and_no_other_runs() {
     assert!(is_run_artifact_title(mine, &artifact_title(mine, 17)));
     assert!(is_run_artifact_title(
         mine,
-        &format!("{DESIGN_TITLE_PREFIX}{}", artifact_title(mine, 17))
+        &format!("{DOCUMENT_LABEL}{}", artifact_title(mine, 17))
     ));
     assert!(is_run_artifact_label(mine, &artifact_label(mine, 17)));
     for other in [
@@ -503,7 +500,7 @@ fn a_run_names_its_own_artifacts_and_no_other_runs() {
         // process id alone could not tell apart.
         artifact_title(Run::vouched(host(42), process(2533)), 17),
         format!(
-            "{DESIGN_TITLE_PREFIX}{}",
+            "{DOCUMENT_LABEL}{}",
             artifact_title(Run::vouched(host(41), process(25330)), 17)
         ),
         "onetaskgraph live cleanup 2533".to_owned(),

@@ -16,7 +16,6 @@ use onetaskgraph_github_live::{
     CORE_REPOSITORY, GITHUB_ACTIONS_VARIABLE, RUN_ATTEMPT_VARIABLE, RUN_ID_VARIABLE,
     SCRATCH_REPOSITORY, ci_run, labelled_stamp, titled_stamp,
 };
-use onetaskgraph_github_projects::DESIGN_TITLE_PREFIX;
 use onetaskgraph_github_projects::accounting::{Outcome, StatusCode};
 use onetaskgraph_live::artifact::{CiRun, CiStamp, Run, Stamp, Sweep};
 use onetaskgraph_live::{Credential, REQUIRED_VARIABLE, missing, required};
@@ -160,13 +159,12 @@ pub fn artifact_title(writer: impl Into<Writer>, stamp_micros: u64) -> String {
 /// The stamp inside one board issue's own title, when it is spelled the way this lane
 /// spells one.
 ///
-/// A *document* this lane writes carries [`DESIGN_TITLE_PREFIX`] in front of the title it
-/// was given, because that is how this source spells a document and the source puts it
-/// there rather than the caller. Cleanup reads the board's raw titles, so recognition takes
-/// that prefix off first — `onetaskgraph_github_live::titled_stamp` is that grammar,
-/// shared with the janitor.
+/// A *document* this lane writes may carry the lane's own label in front of the title it was
+/// given, through the title template it states. Cleanup reads the board's raw titles, so
+/// recognition takes that label off first — `onetaskgraph_github_live::titled_stamp` is that
+/// grammar, shared with the janitor.
 pub fn artifact_stamp(title: &str) -> Option<&str> {
-    titled_stamp(title, DESIGN_TITLE_PREFIX)
+    titled_stamp(title)
 }
 
 /// Whether a board item is an artifact `sweep` may remove.

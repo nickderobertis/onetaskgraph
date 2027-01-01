@@ -30,8 +30,8 @@ use onetaskgraph_plugin_api::{
     Metering, NativeId, NewComment, Page, PageRequest, Priority, Project, ProjectQuery,
     ProjectVersionCoverage, SharedClock, SourceError, SourceName, Status, StatusCategory,
     StatusContradiction, StoredFormMigration, Task, TaskDetailRead, TaskQuery, TaskRef, TaskSource,
-    TaskUpdate, TaskUpdateOutcome, VersionCoverage, Visibility, WriteJournal, WriteSupport,
-    WriteTarget,
+    TaskUpdate, TaskUpdateOutcome, TitleTemplate, VersionCoverage, Visibility, WriteJournal,
+    WriteSupport, WriteTarget,
 };
 use serde_json::Value;
 
@@ -245,6 +245,10 @@ impl TaskSource for HeldOff {
 
     fn drops_link_titles(&self) -> bool {
         self.inner.drops_link_titles()
+    }
+
+    fn titles_documents(&self) -> bool {
+        self.inner.titles_documents()
     }
 
     fn adopts_into(&self) -> bool {
@@ -1521,6 +1525,33 @@ impl TaskSource for HeldOff {
         .await
     }
 
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &Value,
+        answers: &BTreeMap<String, Value>,
+        assets: Option<&AssetWrite>,
+        title_template: &TitleTemplate,
+    ) -> Result<Option<AssetsWritten>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(
+                self.inner
+                    .set_document_rendering_titled(
+                        id,
+                        content,
+                        provenance,
+                        answers,
+                        assets,
+                        title_template,
+                    )
+                    .await,
+            )
+        })
+        .await
+    }
+
     async fn metering(&self) -> Result<Option<Metering>, SourceError> {
         self.gated(async {
             self.refused()?;
@@ -1548,6 +1579,23 @@ impl TaskSource for HeldOff {
         self.gated(async {
             self.refused()?;
             self.noted(self.inner.migrate_stored_forms(dry_run).await)
+        })
+        .await
+    }
+
+    async fn record_document_titles(
+        &self,
+        title: &TitleTemplate,
+        except: &[NativeId],
+        dry_run: bool,
+    ) -> Result<StoredFormMigration, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(
+                self.inner
+                    .record_document_titles(title, except, dry_run)
+                    .await,
+            )
         })
         .await
     }

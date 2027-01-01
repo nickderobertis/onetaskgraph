@@ -131,7 +131,6 @@
       ".cargo/config.toml",
       "Cargo.lock",
       "crates/onetaskgraph-github-live/src/lib.rs",
-      "crates/onetaskgraph-github-projects/src/lib.rs",
       "crates/onetaskgraph-github-projects/tests/fixtures/schema.graphql",
       "crates/onetaskgraph-linear/tests/document_lifecycle/complexity.rs",
       "rust-toolchain.toml"

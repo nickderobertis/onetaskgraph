@@ -22,13 +22,14 @@
 
 use std::path::PathBuf;
 
+use onetaskgraph_e2e_support::fixtures::{labelled, recorded_as_document};
 use onetaskgraph_e2e_support::{
     clock::SimulatedClock,
     common::{Sandbox, stderr, stdout},
     fixtures::{GitHubBoardFields, document, github_projects_with_items},
     images,
 };
-use onetaskgraph_github_projects::{DESIGN_TITLE_PREFIX, DETAIL_BATCH, worst_case_point_cost};
+use onetaskgraph_github_projects::{DETAIL_BATCH, worst_case_point_cost};
 use serde_json::{Value, json};
 
 use super::asset_board::Board;
@@ -191,8 +192,8 @@ impl Workload {
         for n in 0..scale.documents() - scale.images() {
             items.push(item(
                 &document_id(n),
-                &format!("{DESIGN_TITLE_PREFIX}Budget document {n}"),
-                &json!({}),
+                &labelled(&format!("Budget document {n}")),
+                &recorded_as_document(json!({})),
             ));
         }
         for n in 0..scale.tasks() {
@@ -499,8 +500,8 @@ impl Workload {
     }
 
     /// Change the first `changed` items of `kind` a pass loads, as a person would: a task's
-    /// body, and a project's or a document's title — the document's keeping the prefix that
-    /// makes it one, and the project's body keeping the marker that makes it one.
+    /// body, and a project's or a document's title — the document's body keeping the title
+    /// template that makes it one, and the project's body keeping the marker that makes it one.
     fn edit(&self, kind: &str) {
         for id in self.loaded(kind).iter().take(self.scale.changed()) {
             let native = id.strip_prefix("board:").unwrap();
@@ -511,10 +512,9 @@ impl Workload {
                 "projects" => self
                     .github
                     .edit_title(native, &format!("{native}, changed by a person")),
-                _ => self.github.edit_title(
-                    native,
-                    &format!("{DESIGN_TITLE_PREFIX}{native}, changed by a person"),
-                ),
+                _ => self
+                    .github
+                    .edit_title(native, &labelled(&format!("{native}, changed by a person"))),
             }
         }
     }

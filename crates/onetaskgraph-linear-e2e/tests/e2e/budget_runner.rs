@@ -107,6 +107,82 @@ fn each_named_runner_hands_over_the_figure_its_budget_recorded() {
     }
 }
 
+/// The budget `titled_documents.rs` records, and the workload the budget states, which
+/// [`telemetry::recorded`] refuses any other recording of.
+pub(crate) const PLAN_DOCUMENT_READS: (&str, &str) = (
+    "linear-plan-document-read-requests",
+    "one plan of 8 tasks and 4 documents in a workspace holding 600 other issues, its plans \
+     kept as issues; one listing and one look-up by origin, each a fresh process",
+);
+
+/// Save what `reads` sent as that budget's telemetry, and no judgement of it.
+pub(crate) fn record_plan_document_reads(
+    reads: &onetaskgraph_e2e_support::titled_documents::DocumentReads,
+) {
+    let (budget, workload) = PLAN_DOCUMENT_READS;
+    let directory = telemetry::directory();
+    std::fs::create_dir_all(&directory).expect("the telemetry directory is writable");
+    std::fs::write(
+        telemetry::file_in(&directory, budget),
+        reads.recording(budget, workload, selected_root).to_string(),
+    )
+    .expect("the telemetry file is writable");
+}
+
+/// The root field a Linear query selects, which is what it reads: `issues`, say.
+fn selected_root(query: &str) -> String {
+    use graphql_parser::query::{Definition, OperationDefinition, Selection, parse_query};
+    let document = parse_query::<String>(query).expect("a query of the source");
+    let sets = document.definitions.iter().filter_map(|held| match held {
+        Definition::Operation(OperationDefinition::Query(query)) => Some(&query.selection_set),
+        Definition::Operation(OperationDefinition::SelectionSet(set)) => Some(set),
+        _ => None,
+    });
+    let roots: Vec<&str> = sets
+        .flat_map(|set| &set.items)
+        .filter_map(|selection| match selection {
+            Selection::Field(field) => Some(field.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    format!("{} query", roots.join(" + "))
+}
+
+#[test]
+fn the_plan_document_reads_are_reported_at_their_workload_and_refused_at_another() {
+    let sandbox = Sandbox::new();
+    let (budget, workload) = PLAN_DOCUMENT_READS;
+    let recorded = sandbox.subdirectory("telemetry");
+    let result = sandbox.subdirectory("result").join("result.json");
+    let report = |recording: &Value| {
+        std::fs::write(telemetry::file_in(&recorded, budget), recording.to_string())
+            .expect("writable");
+        std::fs::write(&result, "").expect("an empty result file, as onebudgetspec makes one");
+        run_report(&recorded, |command| {
+            command
+                .env("ONEBUDGETSPEC_BUDGET_ID", budget)
+                .env("ONEBUDGETSPEC_RESULT", &result);
+        })
+    };
+    let (valid, refused) =
+        onetaskgraph_e2e_support::titled_documents::malformed_reads(budget, workload);
+    let output = report(&valid);
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+    let handed: Value = serde_json::from_str(&std::fs::read_to_string(&result).expect("a result"))
+        .expect("the result is JSON");
+    assert_eq!(handed["value"], 3.0, "{handed}");
+    for (recording, message) in refused {
+        let output = report(&recording);
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{message}: {said}");
+        assert!(
+            said.contains(&format!("{budget}: ")) && said.contains(message),
+            "{message}: {said}"
+        );
+    }
+}
+
 /// End the runner with `reason` as the last of its stderr, and nothing after it.
 ///
 /// onebudgetspec keeps only the tail of a failed command's stderr, so a panic would not do: the

@@ -540,6 +540,10 @@ COMMAND_OPTIONS: dict[tuple[str, ...], dict[str, OptionShape]] = {
         "pin": OptionShape(type="list[str] | tuple[str, ...]", placeholder="ID=VERSION")
     },
     # `task status reconcile` brings one source's cards in line, and names it once.
+    ("sources", "migrate"): {
+        "document_title": OptionShape(type="str", placeholder="TITLE_TEMPLATE"),
+        "except_": OptionShape(type="list[str] | tuple[str, ...]", placeholder="ID"),
+    },
     ("task", "status", "reconcile"): {"source": OptionShape(type="str", placeholder="SOURCE")},
     # `task status complete` narrows the sources it asks, each by name.
     ("task", "status", "complete"): {

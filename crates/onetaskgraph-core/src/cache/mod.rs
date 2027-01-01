@@ -66,8 +66,10 @@ pub(crate) use source::CachedSource;
 /// 5 admits the `in-review` status category, which an earlier release cannot read. Version 6
 /// admits an asset's `image/svg+xml` content type, which an earlier release cannot read.
 /// Version 7 admits the content type of a file asset that is not an image — `text/html` and the
-/// rest — which an earlier release cannot read.
-pub const ENTRY_SCHEMA: u32 = 7;
+/// rest — which an earlier release cannot read. Version 8 changes no byte an entry holds: a source
+/// keeping its documents as issues now tells one by its metadata and never by its title, so an
+/// entry version 7 wrote may hold an issue as the kind its title made it, and is read as a miss.
+pub const ENTRY_SCHEMA: u32 = 8;
 
 /// Where a source's cache lives, and what names the remote it caches.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,7 +358,8 @@ pub struct WriteFallback {
 }
 // llmlint: ignore-end[invalid_states_unrepresentable]
 
-/// One task as the cache keeps it.
+/// One task as the cache keeps it: an issue whose metadata does not record it as a document,
+/// whatever its title.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct Entry {
     /// [`ENTRY_SCHEMA`].

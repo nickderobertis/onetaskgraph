@@ -10,9 +10,9 @@ use std::process::Output;
 
 use crate::common::{SOURCE_BOUNDARIES, Sandbox, stderr, stdout};
 use crate::fixtures::{
-    Declared, Placed, ROWS, Row, SOURCE, dataset, document, github_projects_with_board, qualified,
+    DOCUMENT_LABEL, Declared, Placed, ROWS, Row, SOURCE, dataset, document,
+    github_projects_with_board, qualified,
 };
-use onetaskgraph_github_projects::DESIGN_TITLE_PREFIX;
 use onetaskgraph_plugin_api::Capabilities;
 use serde_json::json;
 
@@ -273,9 +273,9 @@ fn a_github_read_about_one_project_never_asks_that_board_for_its_items() {
 }
 
 #[test]
-fn a_github_board_serves_its_design_issues_as_documents_over_both_source_boundaries() {
-    // A board has no document type, so a document there is an issue whose title begins
-    // this source's own design prefix. Driven at both boundaries because that is journey
+fn a_github_board_serves_its_recorded_issues_as_documents_over_both_source_boundaries() {
+    // A board has no document type, so a document there is an issue whose metadata records
+    // its title template. Driven at both boundaries because that is journey
     // 19's claim about every journey: what a source can do must not change because it is a
     // process away, and a title read on one side of a pipe and rewritten on the other is
     // exactly the kind of thing a transport can lose.
@@ -300,12 +300,12 @@ fn a_github_board_serves_its_design_issues_as_documents_over_both_source_boundar
         assert_eq!(
             listed(&listing),
             ours(&["D-1", "D-2", "D-3"]),
-            "{boundary:?}: every design-titled issue on the board is a document:\n{listing}"
+            "{boundary:?}: every issue recorded as a document on the board is one:\n{listing}"
         );
         assert!(
-            listing.contains("Alpha design") && !listing.contains(DESIGN_TITLE_PREFIX),
+            listing.contains("Alpha design") && !listing.contains(DOCUMENT_LABEL),
             "{boundary:?}: a document is listed under the title a person wrote, with the \
-             prefix taken off:\n{listing}"
+             template's text taken off:\n{listing}"
         );
 
         let shown = ok_as(
@@ -321,18 +321,18 @@ fn a_github_board_serves_its_design_issues_as_documents_over_both_source_boundar
         assert_eq!(
             field(&shown, "project").as_deref(),
             Some(qualified(SOURCE, "P-1").as_str()),
-            "{boundary:?}: a design issue filed under a project issue is in that \
+            "{boundary:?}: a document's issue filed under a project issue is in that \
              project:\n{shown}"
         );
 
-        // An issue without the prefix is not a document, and a design issue is not work —
+        // An issue recording no title template is not a document, and a document is not work —
         // whatever sub-issues it has. `D-1` carries the project marker and sub-issues of
         // its own, and `D-3` has neither, so both arms of the rule that separates a
-        // project from a task are present and both lose to the prefix.
+        // project from a task are present and both lose to the template.
         assert_eq!(
             listed(&ok_as(&run_of, &sandbox, &["task", "list"])),
             ours(&["T-1", "T-2", "T-3", "T-4"]),
-            "{boundary:?}: no design issue is a task"
+            "{boundary:?}: no document is a task"
         );
         assert_eq!(
             listed(&ok_as(&run_of, &sandbox, &["project", "list"])),

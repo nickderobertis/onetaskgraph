@@ -614,6 +614,97 @@ fn the_open_list_report_hands_over_the_recorded_figure_and_refuses_another_workl
     }
 }
 
+/// The budget `titled_documents.rs` records, and the workload the budget states.
+const PLAN_DOCUMENT_READS: (&str, &str) = (
+    "github-plan-document-read-requests",
+    "one plan of 8 tasks and 4 documents on a board holding 2,000 other items; one listing and \
+     one look-up by origin, each a fresh process",
+);
+
+/// Save what `reads` sent as that budget's telemetry, and no judgement of it.
+pub(super) fn record_plan_document_reads(
+    reads: &onetaskgraph_e2e_support::titled_documents::DocumentReads,
+) {
+    let (budget, workload) = PLAN_DOCUMENT_READS;
+    let directory = directory();
+    std::fs::create_dir_all(&directory).unwrap();
+    std::fs::write(
+        onetaskgraph_e2e_support::telemetry::file_in(&directory, budget),
+        reads
+            .recording(budget, workload, |query| {
+                super::plan_copy::operation_name(query).to_owned()
+            })
+            .to_string(),
+    )
+    .unwrap();
+}
+
+// llmlint: ignore-block[tests_assert_real_behavior] A report-only command entry point budgets.yaml selects, which reports nothing without ONEBUDGETSPEC_BUDGET_ID; `the_plan_document_reads_report_hands_over_the_recorded_figure_and_refuses_another_workload` below asserts what it hands over and refuses.
+// llmlint: ignore-block[budget_commands_measure_directly] Every budget of this crate selects its own report-only entry here, the harness-runner convention it landed with (report_open_list, report_project_copy_back_requests), and the task registering this one names this entry. It reads only the telemetry `titled_documents.rs` recorded during the crate's ordinary test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
+#[test]
+fn report_plan_document_reads() {
+    let Some(budget) = selected() else {
+        return;
+    };
+    let (value, detail) = recorded(&budget)
+        .and_then(|recording| {
+            onetaskgraph_e2e_support::titled_documents::recorded_reads(
+                &recording,
+                PLAN_DOCUMENT_READS.1,
+            )
+        })
+        .unwrap_or_else(|error| refuse(&error));
+    hand_over(value, &detail);
+}
+// llmlint: ignore-end[budget_commands_measure_directly]
+// llmlint: ignore-end[tests_assert_real_behavior]
+
+#[test]
+fn the_plan_document_reads_report_hands_over_the_recorded_figure_and_refuses_another_workload() {
+    use onetaskgraph_e2e_support::common::Sandbox;
+    let sandbox = Sandbox::new();
+    let directory = sandbox.subdirectory("plan-document-reads");
+    let (budget, workload) = PLAN_DOCUMENT_READS;
+    let run = |recorded: &Value| {
+        std::fs::write(
+            onetaskgraph_e2e_support::telemetry::file_in(&directory, budget),
+            recorded.to_string(),
+        )
+        .unwrap();
+        let result = directory.join("result.json");
+        let _ = std::fs::remove_file(&result);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "budget_runner::report_plan_document_reads",
+                "--exact",
+                "--nocapture",
+            ])
+            .env("GITHUB_ASSET_TELEMETRY_DIR", &directory)
+            .env("ONEBUDGETSPEC_BUDGET_ID", budget)
+            .env("ONEBUDGETSPEC_RESULT", &result)
+            .output()
+            .unwrap();
+        (output, std::fs::read_to_string(&result).ok())
+    };
+    let (valid, refused) =
+        onetaskgraph_e2e_support::titled_documents::malformed_reads(budget, workload);
+    let (output, result) = run(&valid);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let handed: Value = serde_json::from_str(&result.expect("a figure")).unwrap();
+    assert_eq!(handed["value"], 3.0, "{handed}");
+    for (recording, message) in refused {
+        let (output, result) = run(&recording);
+        let said = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(!output.status.success(), "{message}");
+        assert!(result.is_none(), "{message}: a figure was written");
+        assert!(said.contains(message), "{message}: {said}");
+    }
+}
+
 // llmlint: ignore-block[tests_assert_real_behavior] A report-only command entry point budgets.yaml selects, which reports nothing without ONEBUDGETSPEC_BUDGET_ID; `the_project_copy_back_report_hands_over_the_recorded_figure_and_refuses_another_workload` below asserts what it hands over and refuses.
 // llmlint: ignore-block[budget_commands_measure_directly] Every budget of this crate selects its own report-only entry here, the harness-runner convention it landed with (report_visibility_reads, report_metadata_fields), and the task registering this one names that pattern. It reads only the telemetry `copy_back_cost.rs` recorded during the crate's ordinary test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
 #[test]

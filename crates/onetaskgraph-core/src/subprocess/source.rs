@@ -19,8 +19,9 @@ use onetaskgraph_plugin_api::{
     Direction, Document, DocumentQuery, Health, IssueHolding, IssueRef, ItemKind, ItemWrite, Label,
     MetadataKey, MetadataRecord, Metering, NativeId, NewComment, Page, PageRequest, Priority,
     Project, ProjectQuery, SourceError, SourceName, Status, StatusCategory, StatusContradiction,
-    Task, TaskDetailRead, TaskQuery, TaskRef, TaskSource, TaskUpdate, TaskUpdateOutcome,
-    WriteSupport, assetless, unwritable_field, unwritable_metadata,
+    StoredFormMigration, Task, TaskDetailRead, TaskQuery, TaskRef, TaskSource, TaskUpdate,
+    TaskUpdateOutcome, TitleTemplate, WriteSupport, assetless, unwritable_field,
+    unwritable_metadata,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -115,6 +116,10 @@ pub struct SubprocessSource {
     /// Whether the plugin said its backend drops link titles (§3.19), read at the same
     /// handshake. A plugin that said nothing is read as keeping them.
     drops_link_titles: bool,
+    /// Whether the plugin said it holds its documents as issues titled through a title template
+    /// (§3.20), read at the same handshake. A plugin that said nothing is read as keeping the
+    /// entry as metadata.
+    titles_documents: bool,
     /// The status categories the plugin's handshake says it was written against (§3.5).
     ///
     /// A plugin that listed none was written against the first vocabulary, and one that lists
@@ -409,6 +414,7 @@ impl SubprocessSource {
             quota,
             duplicate_closes,
             drops_link_titles,
+            titles_documents,
         } = match result {
             Ok(result) => result,
             Err(error) => return Err(with_diagnostics(error, &mut peer)),
@@ -438,6 +444,7 @@ impl SubprocessSource {
             quota,
             duplicate_closes,
             drops_link_titles,
+            titles_documents,
             vocabulary: Vocabulary::listed(statuses.as_deref()),
             task_updates,
             metadata_updates,
@@ -747,6 +754,10 @@ impl TaskSource for SubprocessSource {
         self.drops_link_titles
     }
 
+    fn titles_documents(&self) -> bool {
+        self.titles_documents
+    }
+
     async fn health(&self) -> Result<Health, SourceError> {
         self.ask("health", json!({})).await
     }
@@ -1015,6 +1026,41 @@ impl TaskSource for SubprocessSource {
     ) -> Result<Option<AssetsWritten>, SourceError> {
         let _ = (id, content, provenance, answers, assets);
         Err(self.unrendered("a document's regenerate in place"))
+    }
+
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &Value,
+        answers: &BTreeMap<String, Value>,
+        assets: Option<&AssetWrite>,
+        title_template: &TitleTemplate,
+    ) -> Result<Option<AssetsWritten>, SourceError> {
+        let _ = (id, content, provenance, answers, assets, title_template);
+        Err(self.unrendered("a document's regenerate in place"))
+    }
+
+    /// The protocol carries no such sweep: a plugin that holds its documents as issues is
+    /// refused by name rather than reported as having nothing to record.
+    async fn record_document_titles(
+        &self,
+        title: &TitleTemplate,
+        except: &[NativeId],
+        dry_run: bool,
+    ) -> Result<StoredFormMigration, SourceError> {
+        let _ = (title, except, dry_run);
+        if !self.titles_documents {
+            return Ok(StoredFormMigration::default());
+        }
+        Err(SourceError::Refused {
+            message: format!(
+                "the {} plugin holds its documents as issues and is hosted over the stdio plugin \
+                 protocol, which carries no recording of their title templates; next: run the \
+                 migration with this source configured in process",
+                self.kind
+            ),
+        })
     }
 
     async fn write_project(&self, write: &ItemWrite<Project>) -> Result<NativeId, SourceError> {

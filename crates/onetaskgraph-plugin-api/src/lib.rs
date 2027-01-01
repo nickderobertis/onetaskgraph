@@ -91,6 +91,6 @@ pub use visibility::{Visibility, WriteTarget};
 pub use work::{
     Classification, DependencyEdge, DependencyEndpoint, DependencyKind, Designator, Direction,
     Document, EndpointRefusal, ItemKind, Label, Location, Priority, Project, Repository, Status,
-    StatusCategory, Task, TaskRef,
+    StatusCategory, Task, TaskRef, TitleTemplate,
 };
 pub use write::{BodySize, ItemWrite, WriteSupport, documentless, unwritable, unwritable_field};

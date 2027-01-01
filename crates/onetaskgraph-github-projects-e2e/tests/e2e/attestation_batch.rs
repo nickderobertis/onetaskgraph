@@ -6,7 +6,8 @@ use onetaskgraph_core::attestation::{
     ProjectAttestationBatch, TaskCheckFilter,
 };
 use onetaskgraph_core::{AttestRequest, Engine, GlobalId};
-use onetaskgraph_github_projects::{DESIGN_TITLE_PREFIX, graphql, request_point_cost};
+use onetaskgraph_e2e_support::fixtures::{labelled, recorded_as_document};
+use onetaskgraph_github_projects::{graphql, request_point_cost};
 use onetaskgraph_plugin_api::MetadataRecord;
 use serde_json::{Value, json};
 fn id(native: &str) -> GlobalId {
@@ -22,13 +23,16 @@ fn requirements(count: usize) -> Vec<AttestationRequirement> {
 }
 fn item(native: &str, record: MetadataRecord, parent: Option<&str>) -> Value {
     let title = if record == MetadataRecord::Document {
-        format!("{DESIGN_TITLE_PREFIX}{native}")
+        labelled(native)
     } else {
         native.into()
     };
     let mut metadata = json!({"output":"yes"});
     if record == MetadataRecord::Project {
         metadata["onetaskgraph.item_kind"] = json!("project");
+    }
+    if record == MetadataRecord::Document {
+        metadata = recorded_as_document(metadata);
     }
     json!({"item":format!("ITEM-{native}"),"id":native,"type":"Issue","title":title,
         "body":format!("Content of {native}.\n\n<!-- onetaskgraph.metadata\n{metadata}\n-->"),
@@ -634,13 +638,8 @@ fn attestation_batch_falls_back_to_per_document_reads_with_identical_answers() {
         );
         assert_eq!(native, fallback);
         plan.github.edit_title("BT-0", "Changed");
-        plan.github.edit_title(
-            "BD-0",
-            &format!(
-                "{}Changed document",
-                onetaskgraph_github_projects::DESIGN_TITLE_PREFIX
-            ),
-        );
+        plan.github
+            .edit_title("BD-0", &labelled("Changed document"));
         parity(&plan);
         let native = plan.linked(|engine| async move { batch(&engine, 2).await });
         assert_eq!(

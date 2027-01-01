@@ -72,10 +72,12 @@ onetaskgraph sources status-options <SOURCE> [--apply] [--json]
 onetaskgraph sources route <SOURCE> [--repository R]... [--classification public|private] [--json]
 # Where an item with these repositories and this classification, written to SOURCE, would land
 # by its routes — read from configuration alone, never from a source. See "Routing" below.
-onetaskgraph sources migrate <SOURCE> [--dry-run] [--json]
+onetaskgraph sources migrate <SOURCE> [--document-title <TITLE_TEMPLATE> [--except <ID>]...] [--dry-run] [--json]
 # Rewrites every item of SOURCE still held in a stored form its plugin no longer writes — on a
 # Linear source, metadata in an HTML comment Linear shows as text — into the collapsed block it
 # writes now, changing nothing a read gives back. See "Rewriting a source's stored forms" below.
+# With --document-title it records as documents the issues an earlier release told by their titles
+# alone. See "Recording the documents a tracker already holds" below.
 onetaskgraph sources quota <SOURCE> [--json]
 # What SOURCE's backend says is left of each rate-limit window its credential is metered by,
 # one row per window as the backend reported it. See "A source's quota" below.
@@ -328,7 +330,7 @@ widens the answer. Neither read is a page of the whole board.
 `project list --search`, and `document list --search` without `--project P` — `--no-project`
 included — are the same board-scoped search, each candidate confirmed by its kind and by the
 substring rule, and narrow the same way: whole words only, so `ship` does not find a project
-titled `Shipment plan`, and no board draft — a draft titled as a design document included — is
+titled `Shipment plan`, and no board draft — a draft recorded as a document included — is
 ever returned. A text with no letter or digit, such as `--`, is refused there before anything
 is sent. `document list --project P --search` sends no search: it reads that project's
 sub-issues and matches the text inside words too, as before.
@@ -518,10 +520,13 @@ copy writes nothing and so keeps no delivered task in step: its `delivered` list
 which says nothing about whether a delivered task would have moved.
 
 How a source *spells* a document is its own business. A GitHub Projects board has no
-document type, so `github-projects` reads one as an ordinary issue whose title begins
-`DESIGN: ` — the title you see has that prefix taken off, and writing a document puts it
-back, so a design note copied out of a board and back returns the title it started with.
-`docs/metadata.md` records the whole of that rule.
+document type, and neither has a `linear` source with `plans: issue`, so each holds a document
+as an ordinary issue. **Such an issue is a document because its metadata says so, never because
+of its title**: it records `onetaskgraph.title_template`, and one that does not is a task or a
+project, whatever it is titled. That entry is also how its title is made — `REPORT: {{ title }}`
+titles a document `Cost` as `REPORT: Cost` in the tracker, and every read reports `Cost`. A
+document's own template says which (see [Titling a document](#titling-a-document)); one that says
+nothing is titled with its own title alone. `docs/metadata.md` records the whole of that rule.
 
 ### Relations: a parent, and typed links
 
@@ -1680,6 +1685,7 @@ variables:                        # optional; name -> declaration
     default: <value of `type`>    # optional; `required: true` beside a default is refused
     schema: <JSON Schema>         # object and list only: draft 2020-12, inline; optional
 members: []                       # project templates only: the plan graph (below); optional
+title_template: "SPIKE: {{ title }}"  # optional: how a document rendered from it is titled (below)
 ---
 # {{ title }}
 {% for criterion in criteria %}
@@ -1713,6 +1719,28 @@ refused `render` leaves the item's content and stored answers as they were. A sc
 variable of any other type, or one that does not compile, is refused by its key; a variable
 with no `schema` is held to its type alone, exactly as before. `template variables --json`
 reports each declared schema, and a redeclaration nearer the rendered file gives its own.
+
+#### Titling a document
+
+A template may say how the documents rendered from it are titled, in one front matter key:
+
+```yaml
+title_template: "SPIKE: {{ title }}"
+```
+
+It is one line of literal text with exactly one `{{ title }}` — text before it, after it, both or
+neither — and nothing else of minijinja: a missing or second `{{ title }}`, any other `{{`, `}}`,
+`{%`, `%}`, `{#` or `#}`, a line break or control character, white space at either end, and a
+value that is not a string are each refused, naming the key and the rule. The document's own title
+goes in as it is, braces included, and is never rendered.
+
+`document create` and `document render` record it on the document as
+`onetaskgraph.title_template`, and a source that holds its documents as issues titles the issue
+through it; `docs/metadata.md` says how each source reads it back. In a chain the file nearest the
+rendered one that declares the key gives it. A template that declares none leaves the title
+template of a document it regenerates as it is, and a task or a project rendered from a template
+that declares one ignores it. Changing it retitles the same issue, by the next render or the next
+copy. Release 0.22.0 and earlier refuse a template that declares the key.
 
 A `list` variable declared `items: any` takes entries of every JSON type — string, number,
 boolean, null, list and mapping — and its `schema`, when it declares one, says which it
@@ -2675,9 +2703,10 @@ sources:
 Under `plans: issue`:
 
 - **A project is an issue, and its tasks are that issue's sub-issues.** A document is a sub-issue
-  titled `DESIGN: ` followed by its title, told by that title exactly as a GitHub Projects source
-  tells one: like a board's, it records no `onetaskgraph.item_kind`, because that key names what a
-  dependency can point at and nothing may point at a document. A plan issue records `onetaskgraph.item_kind`
+  that records `onetaskgraph.title_template`, told by that entry and titled through it exactly as
+  a GitHub Projects source does, whatever its title says: like a board's, it records no
+  `onetaskgraph.item_kind`, because that key names what a dependency can point at and nothing may
+  point at a document. A plan issue records `onetaskgraph.item_kind`
   `project`; a task records nothing.
 - **Any issue named by id reads as a project**; `project list` answers only the issues this store
   marked as plans. `task list --project` and `document list --project` read that issue's
@@ -3825,6 +3854,36 @@ served over the stdio protocol included, has nothing to migrate and is sent noth
 
 `from` names the form an item left: `html-comment-slot`, `multi-line-comment-slot` or
 `fields-comment-marker`. Exit 0 when nothing failed, and 1 when any item could not be rewritten.
+
+**Recording the documents a tracker already holds: `onetaskgraph sources migrate <SOURCE>
+--document-title <TITLE_TEMPLATE> [--except <ID>]... [--dry-run] [--json]`.** A GitHub Projects
+board, and a `linear` source with `plans: issue`, hold a document as an issue and tell it by its
+`onetaskgraph.title_template`. Release 0.22.0 and earlier told one by its title instead, so the
+documents they wrote read as tasks until this has run. Give it the label those titles carry:
+
+```console
+$ onetaskgraph sources migrate plans --document-title 'DESIGN: {{ title }}' --dry-run
+$ onetaskgraph sources migrate plans --document-title 'DESIGN: {{ title }}'
+```
+
+Every item of the source, open or closed and in a plan or not, that records no title template and
+whose title is that text around a title is given exactly that template as its
+`onetaskgraph.title_template`. Nothing else of it changes — not its title, text, labels, status or
+any other key — so its reviews and approvals stay valid and an earlier release reads it as it did.
+`--dry-run` sends reads only and names each item by id and title; `--except`, repeatable, leaves
+one alone. An item already recorded is sent nothing, so running it again is safe. One item's
+failure is reported under `failed` and does not stop the rest, and the exit code is then 1. A
+template with no text of its own, `{{ title }}`, would fit every item and is refused before
+anything is read; a source that does not keep its documents as issues is sent nothing. On a source
+not declared private an active write policy is asked about the template first. The answer is the
+one above, each item with `kind` `document`, `from` `titled-document` and its `title` as the
+tracker shows it. From Rust it is `Engine::record_document_titles`.
+
+**Upgrade a host in this order**: install this release's command line on its own; run the command
+above over every tracker the host keeps documents in; move the engines that link the store; then
+run it once more, for anything an earlier release wrote in between. Until an issue is recorded it
+is a task of its plan, and a copy of the document it came from is refused before anything is
+written, `--recreate` or not, naming the issue and this command.
 
 **Closing a task as a duplicate: `task status set <ID> cancelled --duplicate-of <ID>`,
 `task update <ID> --duplicate-of <ID>`, or an `update-many` entry's `duplicate_of`.** A caller
