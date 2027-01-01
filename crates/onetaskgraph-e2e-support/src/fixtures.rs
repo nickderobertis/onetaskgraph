@@ -4038,7 +4038,7 @@ impl GitHubBoard {
                 phrase.admits("", body) != without
             })
             .collect();
-        matched.sort_by(|(one, _), (other, _)| one.cmp(other));
+        matched.sort_by_key(|(created, _)| *created);
         if newest_first {
             matched.reverse();
         }
