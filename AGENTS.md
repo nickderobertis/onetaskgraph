@@ -84,6 +84,7 @@ silence. See the note on `Health` below for the one difference it carries delibe
   `LinkTypeConfig`; the
   comment types `Comment`, `CommentBody`, `NewComment`, `CommentOrigin`, `CommentCopy`,
   `AuthorKind`, `TaskDetailRead`, `DocumentComment` and `WrittenBy`; the section types `StoredHeading`, `BodyMarkup` and `SharedBodyMarkup`; the
+  document-titling type `TitleTemplate`; the
   metering types `Metering` and `Metered`; the quota types `QuotaReading`, `RequestGate`,
   `GatedRequest`, `AdmittedRequest`, `ReportedCost`, `RequestReport` and `RequestOutcome`; the metadata-projection types `ProjectedValue` and `ProjectedField`; the `status_mapping` types `StatusMapping`,
   `StatusNames`, `StatusName` and `UnmappedStatus`; the image-asset types `Asset`,
@@ -1780,6 +1781,23 @@ them do; this is the inventory of what is owed, not a status board.
      the title removed it copies, its review void at both ends until it is reviewed again; and one
      with no review, one into a source that keeps titles or a stdio plugin declaring nothing, and
      `--update-fields status` over a counterpart copy as before.
+187. An issue of a GitHub board, or of a Linear source with `plans: issue`, is a document exactly
+     when its metadata records `onetaskgraph.title_template`, whatever its title: a plan copied
+     with documents titled through four templates — none, two labels and text on both sides — is
+     listed by a process holding no template under each document's own title and found by origin,
+     its tasks may be titled as any document, a template changed at the origin and a title a
+     person changed are written back on the same issue, and `github-plan-document-read-requests`
+     and `linear-plan-document-read-requests` hold the listing and the look-up.
+188. `sources migrate --document-title` over a tracker as 0.22.0 leaves it names each fitting
+     issue under `--dry-run` and writes nothing, then records that one key on each, open or
+     closed, its title, text, reviews and approvals standing; leaves an `--except` and every
+     non-fitting item; repeats with no write; reports a refused item and records the rest; and
+     refuses a template with no text of its own before any read. A copy of a document whose issue
+     is unrecorded is refused naming it and the command, `--recreate` or not.
+189. A template's `title_template` is stored by `document create` and `document render`, the
+     nearest declaration of a chain winning, one declaring none leaving the document's own, and no
+     task keeping it; each form outside its grammar is refused naming the key and the rule — in
+     front matter, on a hosted write before anything is sent, and on a read.
 
 ## The public boundary
 

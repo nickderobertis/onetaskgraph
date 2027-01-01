@@ -20,7 +20,8 @@ use std::path::{Path, PathBuf};
 use onetaskgraph_plugin_api::{
     Asset, AssetPayload, AssetUploads, Classification, DependencyEdge, DependencyEndpoint,
     DependencyKind, Document, ItemKind, ItemWrite, Label, MetadataKey, MetadataRecord, NativeId,
-    Priority, Project, Repository, SourceName, Status, StatusCategory, Task, TaskRef, WriteTarget,
+    Priority, Project, Repository, SourceError, SourceName, Status, StatusCategory, Task, TaskRef,
+    TitleTemplate, WriteTarget,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -119,6 +120,15 @@ impl Body {
         match &self.0 {
             Content::Plain(_) => None,
             Content::Rendered { rendered, .. } => Some(&rendered.answers),
+        }
+    }
+
+    /// How a document holding this body is titled, when the template it is a rendering of says.
+    #[must_use]
+    pub fn title_template(&self) -> Option<&TitleTemplate> {
+        match &self.0 {
+            Content::Plain(_) => None,
+            Content::Rendered { rendered, .. } => rendered.title_template.as_ref(),
         }
     }
 
@@ -464,6 +474,8 @@ pub struct Regeneration {
     recorded_assets: Option<AssetUploads>,
     /// The image assets the regenerate was given.
     given_assets: Vec<AssetPayload>,
+    /// The title template entry a document holds, as it holds it.
+    held_title: Option<Value>,
 }
 
 /// The answers stored beside an item, and whether a render starts from them — one or the
@@ -933,10 +945,19 @@ impl Engine {
         };
         let Parts {
             content,
-            metadata,
+            mut metadata,
             answers,
         } = request.body.parts(&request.metadata);
         let content = Some(content);
+        if let Some(titled) = request.body.title_template() {
+            titled.record(&mut metadata);
+        }
+        super::titles::settle(
+            source,
+            true,
+            &mut metadata,
+            held.as_ref().map(|held| &held.metadata),
+        );
         let declared = request.classification.strictest(
             held.as_ref()
                 .map_or(Classification::Public, |held| held.classification),
@@ -1432,6 +1453,7 @@ impl Engine {
             held_assets,
             recorded_assets,
             given_assets: request.assets.clone(),
+            held_title: metadata.get(TitleTemplate::METADATA_KEY).cloned(),
         })
     }
 
@@ -1483,7 +1505,17 @@ impl Engine {
             }
             _ => assets::same_set(&regeneration.held_assets, &carried),
         };
+        // Only a document is titled: a task or a project rendered from the same template ignores
+        // what it says of a title. One that says nothing leaves the document's as it is.
+        let titled = rendered
+            .title_template
+            .clone()
+            .filter(|_| regeneration.record == RenderedRecord::Document);
+        let titled_as_held = titled.as_ref().is_none_or(|titled| {
+            regeneration.held_title.as_ref().and_then(Value::as_str) == Some(titled.as_str())
+        });
         let changed = !as_recorded
+            || !titled_as_held
             || !same_assets
             // Answers a source keeps and this item does not hold — a block deleted by hand —
             // are a difference the write repairs; a source keeping none holds none by nature.
@@ -1502,6 +1534,9 @@ impl Engine {
                 });
             }
             let value = provenance.to_value();
+            let titling = titled.as_ref().map(|titled| {
+                Exposure::of_entry(TitleTemplate::METADATA_KEY, &Value::from(titled.as_str()))
+            });
             let rewrite = self
                 .admit_existing(
                     source,
@@ -1514,6 +1549,7 @@ impl Engine {
                     },
                     &Exposure::text(rendered.body.clone())
                         .and(Exposure::of_entry(TemplateProvenance::KEY, &value))
+                        .and(titling.unwrap_or_default())
                         .answers(Some(&rendered.answers))
                         .assets(&carried),
                 )
@@ -1532,10 +1568,40 @@ impl Engine {
                 rewrite.value(&mut value);
                 value
             };
+            let titled = titled
+                .map(|titled| {
+                    TitleTemplate::parse(&rewrite.short(titled.as_str())).map_err(|rule| {
+                        source_failed(
+                            source,
+                            SourceError::Refused {
+                                message: format!(
+                                    "the write policy leaves {id} a title template that {rule}"
+                                ),
+                            },
+                        )
+                    })
+                })
+                .transpose()?;
             let record = regeneration.record.metadata_record();
             stored::forget(source, record, &id.native);
             let body = || Some(rendered.body.clone());
             let sent = match (regeneration.record, with_assets) {
+                (RenderedRecord::Document, _) if let Some(titled) = &titled => {
+                    let assets = with_assets
+                        .then(|| assets::write_of(carried, regeneration.recorded_assets.clone()));
+                    source
+                        .source()
+                        .set_document_rendering_titled(
+                            &id.native,
+                            &rendered.body,
+                            &value,
+                            &rendered.answers,
+                            assets.as_ref(),
+                            titled,
+                        )
+                        .await
+                        .map(|written| written.map(|written| written.content))
+                }
                 (RenderedRecord::Task, true) => source
                     .source()
                     .set_task_rendering_with_assets(

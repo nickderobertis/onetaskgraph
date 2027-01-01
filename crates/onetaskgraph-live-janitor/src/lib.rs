@@ -39,7 +39,6 @@ use onetaskgraph_github_live::{
     RUN_BOARDS_DOCUMENT, RunStamp, RunStatus, SCRATCH_REPOSITORY, fielded_stamp, labelled_stamp,
     run_board_stamp, run_path, titled_stamp,
 };
-use onetaskgraph_github_projects::DESIGN_TITLE_PREFIX;
 use onetaskgraph_live::artifact::{CiRun, CiStamp};
 use onetaskgraph_live::{Allowance, Credential, Demand, Metered, affordable};
 use serde_json::{Value, json};
@@ -537,7 +536,7 @@ impl Janitor {
             if issue.get("pull_request").is_some() {
                 continue;
             }
-            if let Some(stamp) = titled_stamp(title, DESIGN_TITLE_PREFIX) {
+            if let Some(stamp) = titled_stamp(title) {
                 self.list(stamp, Delete::Issue(id), listed);
             }
         }
@@ -591,7 +590,7 @@ impl Janitor {
                 if repository != SCRATCH_REPOSITORY {
                     continue;
                 }
-                if let Some(stamp) = titled_stamp(text(content, "title")?, DESIGN_TITLE_PREFIX) {
+                if let Some(stamp) = titled_stamp(text(content, "title")?) {
                     self.list(stamp, Delete::Item(item_id), listed);
                 }
             }

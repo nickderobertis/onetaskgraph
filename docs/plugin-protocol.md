@@ -215,6 +215,7 @@ the source can do natively, and what configuration it is being built with.
 | `quota` | boolean | Whether this plugin answers `quota`. Optional; see §3.17. |
 | `duplicate_closes` | boolean | Whether this plugin closes a task as a duplicate when an update names `duplicate_of`. Optional; see §3.18. |
 | `drops_link_titles` | boolean | Whether this plugin's backend drops the title of a Markdown link it is written. Optional; see §3.19. |
+| `titles_documents` | boolean | Whether this plugin holds a document as an issue told and titled by its `onetaskgraph.title_template`. Optional; see §3.20. |
 
 An `initialize` that fails answers with an `error` envelope, ordinarily
 `{"kind": "config"}` for a `config` block this plugin cannot use, or
@@ -490,6 +491,15 @@ that holds a titled link and a valid review, a dry run's included, before anythi
 because the review would not be of what landed. One that says nothing is copied to as before the
 member existed. This build's own host answers for the plugin it serves. Omitted when `false`.
 
+### 3.20 `titles_documents`
+
+Optional, and absent means `false`: a plugin that holds a document as an issue, tells it by the
+`onetaskgraph.title_template` of its metadata and titles the issue through that template
+(docs/metadata.md) answers `titles_documents: true`. The engine then hands it that entry on every
+document it writes and on no task or project, and refuses a document whose issue the plugin holds
+as a task, before anything is written. To one that says nothing the entry is ordinary metadata,
+carried as any other. This build's own host answers for the plugin it serves. Omitted when `false`.
+
 ## 4. The methods
 
 One method per trait method, named after it. Each is given below as its `params` and
@@ -552,7 +562,8 @@ before sending anything, naming the source and the operation:
   a template;
 - `set_task_rendering`, `set_project_rendering` and `set_document_rendering`, a regenerate in
   place, and `set_task_rendering_with_assets` and `set_document_rendering_with_assets`, the
-  same regenerate storing the item's image assets with it.
+  same regenerate storing the item's image assets with it, and `set_document_rendering_titled`,
+  that of a document whose template says how it is titled.
 
 The engine never stands `write_task` in for a create from a template, which would land the
 content and its provenance without the answers a regenerate needs. A plain-body create is
@@ -599,7 +610,10 @@ default does, and the engine asks it nothing.
 `migrate_stored_forms` — `sources migrate`, which rewrites every item a source holds in a stored
 form its plugin no longer writes — is not carried either. A source hosted over this protocol
 answers as the trait's default does, holding nothing to migrate: the engine reports it so, and
-sends the plugin no request for it and no write.
+sends the plugin no request for it and no write. `record_document_titles` — the same command given
+`--document-title` — is not carried either: a plugin that does not declare `titles_documents`
+holds nothing to record and is sent nothing, and one that does is refused by name rather than
+reported as holding nothing.
 
 `stored_content` — the content a write's own answer says the backend stores — is not a
 method: it crosses as the `stored_content` member of a content write's result (§4.9, §4.9a,
@@ -1527,7 +1541,7 @@ added to any request. Tasks, projects and documents are all issues on the board 
   `{"kind":<"task"|"project"|"document">,"fields":[[<field name>,<option name or text>],...],"labels":[[<id>,<name>,<color>],...]}`,
   each list sorted by its first element: what a person can change about an item without moving
   either time. `kind` is the item's own kind as the plugin derives it from that response — the
-  `DESIGN: ` title prefix, `subIssuesSummary{total}` above zero — rather than the raw total, so
+  title template its metadata records, `subIssuesSummary{total}` above zero — rather than the raw total, so
   a project gaining a task does not move it. `fields` and `labels` come from the item's
   `fieldValues` and its `labels(first:$nestedFirst)`; a connection reporting `hasNextPage` gives
   no token.
@@ -2655,6 +2669,10 @@ any other.
 
 The `drops_link_titles` member of §3.19 was added **without** a bump: it asks nothing of a
 plugin, and one written before it omits it and is copied to exactly as before.
+
+The `titles_documents` member of §3.20 was added **without** a bump, on the same terms: a plugin
+written before it omits it, and is handed `onetaskgraph.title_template` as it is handed any other
+key it does not know.
 
 `quota` (§4.26) and the `quota` member of §3.17 were added **without** a bump, on the terms of
 §3.14: the method reaches only a plugin that answered `quota: true`, which a plugin written before

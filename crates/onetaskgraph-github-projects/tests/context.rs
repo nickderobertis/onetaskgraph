@@ -24,6 +24,8 @@ const PUBLISHED_CONTEXTS: &[(u64, u64)] = &[
     (6, 0xaf7c_9095_88d5_4ea4),
     // Version 7: a status may be `in-review`.
     (7, 0xaeff_5ebc_2544_36cd),
+    // Version 8: an item carries its issue's title as the board holds it, beside its own.
+    (8, 0xf835_ebfc_77c4_aa3e),
 ];
 
 /// `value` with every object's keys sorted, which serde_json's `preserve_order` — on or off as

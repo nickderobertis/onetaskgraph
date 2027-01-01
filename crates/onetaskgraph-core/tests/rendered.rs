@@ -848,6 +848,7 @@ fn a_rendering_assembled_by_hand_with_no_digest_cannot_become_a_body() {
             body: "Forged.".to_owned(),
             digest: "not a digest".to_owned(),
             answers: BTreeMap::new(),
+            title_template: None,
         },
     )
     .expect_err("a digest that is not one");

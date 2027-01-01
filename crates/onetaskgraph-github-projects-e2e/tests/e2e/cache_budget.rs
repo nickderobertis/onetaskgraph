@@ -22,13 +22,14 @@
 
 use std::path::PathBuf;
 
+use onetaskgraph_e2e_support::fixtures::{labelled, recorded_as_document};
 use onetaskgraph_e2e_support::{
     clock::SimulatedClock,
     common::{Sandbox, stderr, stdout},
     fixtures::{GitHubBoardFields, document, github_projects_with_items},
     images,
 };
-use onetaskgraph_github_projects::{DESIGN_TITLE_PREFIX, DETAIL_BATCH, worst_case_point_cost};
+use onetaskgraph_github_projects::{DETAIL_BATCH, worst_case_point_cost};
 use serde_json::{Value, json};
 
 use super::asset_board::Board;
@@ -191,8 +192,8 @@ impl Workload {
         for n in 0..scale.documents() - scale.images() {
             items.push(item(
                 &document_id(n),
-                &format!("{DESIGN_TITLE_PREFIX}Budget document {n}"),
-                &json!({}),
+                &labelled(&format!("Budget document {n}")),
+                &recorded_as_document(json!({})),
             ));
         }
         for n in 0..scale.tasks() {
@@ -511,10 +512,9 @@ impl Workload {
                 "projects" => self
                     .github
                     .edit_title(native, &format!("{native}, changed by a person")),
-                _ => self.github.edit_title(
-                    native,
-                    &format!("{DESIGN_TITLE_PREFIX}{native}, changed by a person"),
-                ),
+                _ => self
+                    .github
+                    .edit_title(native, &labelled(&format!("{native}, changed by a person"))),
             }
         }
     }

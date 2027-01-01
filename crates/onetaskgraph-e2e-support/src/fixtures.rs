@@ -916,7 +916,22 @@ fn github_dataset(recorded: Option<&Value>) -> Vec<Value> {
     ]
 }
 
-/// One document on the fixture board: an issue titled the way this source spells one.
+/// The label the fixture's documents carry on a tracker that holds them as issues: a caller's
+/// own text, which the store names nowhere.
+pub const DOCUMENT_LABEL: &str = "DESIGN: ";
+
+/// The title a tracker shows for the fixture document titled `title`.
+pub fn labelled(title: &str) -> String {
+    format!("{DOCUMENT_LABEL}{title}")
+}
+
+/// `slot` recording its issue as a document titled by [`labelled`].
+pub fn recorded_as_document(mut slot: Value) -> Value {
+    slot["onetaskgraph.title_template"] = json!(labelled("{{ title }}"));
+    slot
+}
+
+/// One document on the fixture board: an issue whose metadata records it as one.
 ///
 /// A document has no status, so this takes none — the issue sits open in whatever column
 /// the board gives it, and nothing this source reports about a document reads it.
@@ -930,10 +945,7 @@ fn github_document(
 ) -> Value {
     github_item(
         id,
-        &format!(
-            "{}{title}",
-            onetaskgraph_github_projects::DESIGN_TITLE_PREFIX
-        ),
+        &labelled(title),
         body,
         Placement {
             status: "Todo",
@@ -942,7 +954,7 @@ fn github_document(
             priority: None,
         },
         labels,
-        slot,
+        recorded_as_document(slot),
     )
 }
 
@@ -2675,6 +2687,17 @@ impl GitHubBoardFields {
                 item["timeline"][kind.name()] = json!(held.saturating_sub(1));
             }
         }
+    }
+
+    /// Rewrite the text of one issue's body as [`edit_body`](Self::edit_body) does, leaving the
+    /// metadata slot at its end as it stands.
+    pub fn edit_text(&self, id: &str, text: &str) {
+        let body = self.body(id);
+        let body = body.as_str().expect("a body");
+        let slot = body
+            .rfind("\n\n<!-- onetaskgraph.metadata\n")
+            .expect("a metadata slot");
+        self.edit_body(id, &format!("{text}{}", &body[slot..]));
     }
 
     /// Set one caller key in the metadata slot at the end of one issue's body, adding the slot
@@ -5889,14 +5912,14 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             }
             answered.insert(format!("i{slot}"), node);
         }
-        // The sub-issues of the issue `$project` names, each its id and title, when asked.
+        // The sub-issues of the issue `$project` names, each its id, title and body, when asked.
         if variables["children"] == true {
             let project = variables["project"].clone();
             let visible = board.items.len().saturating_sub(board.lagging_reads);
             let children: Vec<Value> = board.items[..visible]
                 .iter()
                 .filter(|item| item["parent"] == project && !GitHubBoard::is_draft(item))
-                .map(|item| json!({"id": item["id"], "title": item["title"]}))
+                .map(|item| json!({"id": item["id"], "title": item["title"], "body": item["body"]}))
                 .collect();
             let held = board.items.iter().any(|item| item["id"] == project);
             let mut sub_issues = json!({"nodes": children, "pageInfo": {"hasNextPage": false}});

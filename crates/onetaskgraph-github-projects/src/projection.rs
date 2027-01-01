@@ -226,6 +226,7 @@ impl WrittenIds {
             content_kind: ContentKind::Issue,
             kind: BoardKind::Work(ItemKind::Task),
             title: task.title.clone(),
+            issue_title: task.title.clone(),
             body: task.content.clone(),
             raw_body,
             status: Status {

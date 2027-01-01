@@ -419,10 +419,16 @@ async fn run_inner(
             let Some(source) = usable_source(&args.source, loaded) else {
                 return Ok(EXIT_USAGE);
             };
-            let report = engine(loaded)
-                .migrate_stored_forms(&source, args.dry_run)
-                .await
-                .map_err(|error| Failure::from(&error))?;
+            let engine = engine(loaded);
+            let report = match &args.document_title {
+                Some(title) => {
+                    engine
+                        .record_document_titles(&source, title, &args.except, args.dry_run)
+                        .await
+                }
+                None => engine.migrate_stored_forms(&source, args.dry_run).await,
+            }
+            .map_err(|error| Failure::from(&error))?;
             let rendered = match loaded.config.output() {
                 OutputFormat::Text => render::migrated(&report),
                 OutputFormat::Json => json(&report, "the migration")?,

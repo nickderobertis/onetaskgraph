@@ -10,9 +10,9 @@ use std::process::Output;
 
 use crate::common::{SOURCE_BOUNDARIES, Sandbox, stderr, stdout};
 use crate::fixtures::{
-    Declared, Placed, ROWS, Row, SOURCE, dataset, document, github_projects_with_board, qualified,
+    DOCUMENT_LABEL, Declared, Placed, ROWS, Row, SOURCE, dataset, document,
+    github_projects_with_board, qualified,
 };
-use onetaskgraph_github_projects::DESIGN_TITLE_PREFIX;
 use onetaskgraph_plugin_api::Capabilities;
 use serde_json::json;
 
@@ -300,12 +300,12 @@ fn a_github_board_serves_its_design_issues_as_documents_over_both_source_boundar
         assert_eq!(
             listed(&listing),
             ours(&["D-1", "D-2", "D-3"]),
-            "{boundary:?}: every design-titled issue on the board is a document:\n{listing}"
+            "{boundary:?}: every issue recorded as a document on the board is one:\n{listing}"
         );
         assert!(
-            listing.contains("Alpha design") && !listing.contains(DESIGN_TITLE_PREFIX),
+            listing.contains("Alpha design") && !listing.contains(DOCUMENT_LABEL),
             "{boundary:?}: a document is listed under the title a person wrote, with the \
-             prefix taken off:\n{listing}"
+             template's text taken off:\n{listing}"
         );
 
         let shown = ok_as(

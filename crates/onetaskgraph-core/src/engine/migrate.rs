@@ -6,8 +6,11 @@
 //! the engine owns the command and its report, and qualifies every id the plugin names. A source
 //! whose plugin has only ever written one form — every plugin served over the stdio protocol
 //! among them — answers with nothing to migrate, and is sent nothing.
+//!
+//! `--document-title` asks for another sweep in its place, answered in the same report: see
+//! [`Engine::record_document_titles`].
 
-use onetaskgraph_plugin_api::{MetadataRecord, MigratedItem, SourceName};
+use onetaskgraph_plugin_api::{MetadataRecord, MigratedItem, SourceName, StoredFormMigration};
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -45,6 +48,9 @@ pub struct MigratedRecord {
     pub id: GlobalId,
     /// The superseded stored form it was held in, as its plugin names it.
     pub from: String,
+    /// Its title as its tracker shows it, for an issue recorded as a document by its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
 }
 
 /// One item a migration found in a superseded form and could not rewrite.
@@ -56,6 +62,9 @@ pub struct MigrationRefused {
     pub id: GlobalId,
     /// The superseded stored form it is still held in.
     pub from: String,
+    /// Its title as its tracker shows it, for an issue found to hold a document by its title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// Why it was not rewritten, as the source said it.
     pub reason: String,
 }
@@ -77,6 +86,37 @@ pub struct StoredFormsMigrated {
 }
 
 impl StoredFormsMigrated {
+    /// What `migrated` says a sweep of `source` did, every id qualified.
+    pub(super) fn of(source: &SourceName, dry_run: bool, migrated: StoredFormMigration) -> Self {
+        let qualified = |item: &MigratedItem| GlobalId::new(source.clone(), item.id.clone());
+        Self {
+            source: source.clone(),
+            dry_run,
+            rewritten: migrated
+                .rewritten
+                .iter()
+                .map(|item| MigratedRecord {
+                    kind: item.kind.into(),
+                    id: qualified(item),
+                    from: item.from.clone(),
+                    title: item.title.clone(),
+                })
+                .collect(),
+            current: migrated.current,
+            failed: migrated
+                .failed
+                .iter()
+                .map(|failure| MigrationRefused {
+                    kind: failure.item.kind.into(),
+                    id: qualified(&failure.item),
+                    from: failure.item.from.clone(),
+                    title: failure.item.title.clone(),
+                    reason: failure.reason.clone(),
+                })
+                .collect(),
+        }
+    }
+
     /// The exit status the command line answers with: `1` when any item was left unrewritten,
     /// and `0` otherwise.
     #[must_use]
@@ -108,31 +148,7 @@ impl Engine {
                 name: source.to_string(),
                 error,
             })?;
-        let qualified = |item: &MigratedItem| GlobalId::new(source.clone(), item.id.clone());
-        Ok(StoredFormsMigrated {
-            source: source.clone(),
-            dry_run,
-            rewritten: migrated
-                .rewritten
-                .iter()
-                .map(|item| MigratedRecord {
-                    kind: item.kind.into(),
-                    id: qualified(item),
-                    from: item.from.clone(),
-                })
-                .collect(),
-            current: migrated.current,
-            failed: migrated
-                .failed
-                .iter()
-                .map(|failure| MigrationRefused {
-                    kind: failure.item.kind.into(),
-                    id: qualified(&failure.item),
-                    from: failure.item.from.clone(),
-                    reason: failure.reason.clone(),
-                })
-                .collect(),
-        })
+        Ok(StoredFormsMigrated::of(source, dry_run, migrated))
     }
 }
 

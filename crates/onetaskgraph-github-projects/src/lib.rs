@@ -34,14 +34,16 @@
 //! creation rule agree by construction.
 //! <!-- llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate] -->
 //!
-//! **A document is an ordinary issue whose title begins [`DESIGN_TITLE_PREFIX`].** A
-//! board has no document type and nothing but issues to hold one in, so the title is the
-//! discriminator and it is the whole of it. The title this source *reports* is the one a
-//! person wrote, with the prefix taken off — the same way the metadata slot is taken off
-//! the body so `content` is what the person wrote — and writing a document puts the prefix
-//! back, so a round trip returns the title that went in.
+//! **A document is an ordinary issue whose slot records a title template**
+//! ([`TitleTemplate::METADATA_KEY`]). A board has no document type and nothing but issues to
+//! hold one in, so that entry is the discriminator and it is the whole of it: an issue without
+//! it is never a document, whatever its title says. The issue's title is the document's own put
+//! into that template; the title this source *reports* is the own title taken back out of it —
+//! or the whole of one a person edited so the template no longer fits — and every write of a
+//! document puts the reported title back into the template, so a round trip returns the title
+//! that went in.
 //!
-//! **Telling a document from a project from a task.** The design prefix is read **first**:
+//! **Telling a document from a project from a task.** The title template is read **first**:
 //! a document is never a project and never a task, whatever sub-issues it has or does not
 //! have. Only then does the rest apply — a board issue is a project when *either* it has
 //! sub-issues *or* it carries [`ItemKind::METADATA_KEY`]; otherwise it is a task. A
@@ -49,8 +51,8 @@
 //! necessary: it is what makes an *empty* project — the state a project copy passes
 //! through between creating the project and filing its first task — readable as a
 //! project, while the sub-issue arm lets a person author a project on the board by hand
-//! with no knowledge of this product's metadata at all. Reading the prefix later than the
-//! sub-issue rule would make a design issue with no sub-issues an empty project, which is
+//! with no knowledge of this product's metadata at all. Reading the template later than the
+//! sub-issue rule would make a document with no sub-issues an empty project, which is
 //! exactly the state that rule exists to catch. Pull requests are neither a project nor a
 //! task nor a document and are ignored.
 //!
@@ -154,7 +156,7 @@
 //! | Field | Verdict |
 //! | --- | --- |
 //! | `projects` | **Supported and proven,** and the one predicate here that is pushed down rather than applied in process: a task's project is the issue it is a sub-issue of, so a listing scoped to one *asks that issue* for its own sub-issues. This is the field that was declared and then not applied, which silently returned another project's tasks. |
-//! | `documents` | **Supported and proven.** A board holds issues, so a document is one: the issue whose title begins [`DESIGN_TITLE_PREFIX`]. Reads, filters and paging answer on exactly the terms a task read does, and a write puts the prefix back. |
+//! | `documents` | **Supported and proven.** A board holds issues, so a document is one: the issue whose slot records a title template. Reads, filters and paging answer on exactly the terms a task read does, and a write titles the issue through the template. |
 //! | `comments` | **Supported and proven,** over the task issue's own comment connection, oldest first and paged by GitHub's own cursor; added, edited and removed through GitHub's comment mutations, paced as every other mutation is. A draft item has no comments on GitHub and is refused, and so is an author, because GitHub records the signed-in account as every comment's author. |
 //! | `assets` | **Supported and native.** Image references travel as GitHub user attachments in the repository the task or document issue lives in. Uploads are authenticated and verified before the issue body is written. |
 //! | `priority` | **Supported and proven** by an instance configured with `priority_mapping`, and declared unsupported by one without it, which reports every task's priority as `none` and sends exactly the requests it sent before priorities existed. The priority is the board's single-select `Priority` field: no value is `none`, a mapped option is its level, matched case-insensitively, and an option the mapping does not name fails the read of that task, naming the option. A write selects the mapped option, or clears the value for `none`; a board without the field or the option is refused, pointing at `sources fields`, which is the one thing that creates either. |
@@ -670,8 +672,9 @@ use onetaskgraph_plugin_api::{
     Priority, Project, ProjectFilter, ProjectQuery, ProjectVersionCoverage, Repository,
     SecretResolver, SharedClock, SourceError, SourceName, SourcePlugin, Status, StatusCategory,
     StatusContradiction, StatusMapping, Support, Task, TaskDetailRead, TaskQuery, TaskRef,
-    TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, UnmappedStatus, UpdatedField,
-    VersionCoverage, WaitCause, WriteJournal, WriteSupport, system_clock,
+    TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, TitleTemplate,
+    UnmappedStatus, UpdatedField, VersionCoverage, WaitCause, WriteJournal, WriteSupport,
+    system_clock,
 };
 use reqwest::{Client, StatusCode, Url};
 use schemars::{Schema, schema_for};
@@ -1240,21 +1243,6 @@ fn images_only(assets: &onetaskgraph_plugin_api::AssetWrite) -> Result<(), Sourc
         None => Ok(()),
     }
 }
-
-/// The issue-title prefix that makes a board issue a document.
-///
-/// A GitHub Projects board has no document type — it holds issues — so the discriminator
-/// is the title, and this is the whole of it: an issue whose title begins with these bytes
-/// is a document and every other issue is the task or project the sub-issue rule makes it.
-///
-/// It is spelled **once**, as [`Document::DESIGN_TITLE_PREFIX`](onetaskgraph_plugin_api::Document::DESIGN_TITLE_PREFIX),
-/// which a Linear source holding its plans as issues reads too, and read rather than
-/// restated everywhere else — including by the shared journeys, which take it from this
-/// constant so a board fixture cannot drift from what this source reads. `docs/metadata.md` records the two consequences that
-/// are not obvious from the bytes: the reported title has this prefix taken off, exactly
-/// as the body's metadata slot is taken off `content`, and this prefix is read *before*
-/// the sub-issue rule, so a design issue with no sub-issues is never an empty project.
-pub const DESIGN_TITLE_PREFIX: &str = onetaskgraph_plugin_api::Document::DESIGN_TITLE_PREFIX;
 
 /// The most characters GitHub stores in one issue's body: a longer one is refused as
 /// `body is too long (maximum is 65536 characters)`.
@@ -2521,7 +2509,7 @@ pub mod graphql {
         issue_copy_details_alias!(18),
         issue_copy_details_alias!(19),
         issue_copy_details_alias!(20),
-        "\n      children:node(id:$project) @include(if:$children){... on Issue{id subIssues(first:$nestedFirst){nodes{id title} pageInfo{hasNextPage}}}}",
+        "\n      children:node(id:$project) @include(if:$children){... on Issue{id subIssues(first:$nestedFirst){nodes{id title body} pageInfo{hasNextPage}}}}",
         "\n    }",
         board_issue!(),
         related_issue!()
@@ -9730,17 +9718,18 @@ impl GitHubProjectsSource {
         let marked = ItemKind::from_metadata(&slot).map_err(|message| SourceError::Malformed {
             message: format!("GitHub issue {content_id}: {message}"),
         })?;
-        let raw_title = required_str(content, "title")?;
+        let issue_title = required_str(content, "title")?;
+        let titled = title_template(content_id, &slot)?;
         // Read as children, a sub-issue is filed under no project and nothing is a project: the
         // GitHub parent is the parent relation instead.
         let (kind, parent, issue_parent) = match self.sub_issues {
             SubIssues::Project => (
-                BoardKind::of(raw_title, parent.is_some(), sub_issues, marked),
+                BoardKind::of(titled.as_ref(), parent.is_some(), sub_issues, marked),
                 parent,
                 None,
             ),
             SubIssues::Parent => (
-                if raw_title.starts_with(DESIGN_TITLE_PREFIX) {
+                if titled.is_some() {
                     BoardKind::Document
                 } else {
                     BoardKind::Work(ItemKind::Task)
@@ -9749,12 +9738,12 @@ impl GitHubProjectsSource {
                 parent,
             ),
         };
-        // The title a person wrote, which for a document is the one without the prefix —
+        // A document's own title, taken back out of the template its issue is titled through —
         // the same way `content` above is the body without this source's metadata slot.
-        let title = match kind {
-            BoardKind::Document => raw_title[DESIGN_TITLE_PREFIX.len()..].to_owned(),
-            BoardKind::Work(_) => raw_title.to_owned(),
-        };
+        let title = titled
+            .as_ref()
+            .map_or(issue_title, |titled| titled.reported(issue_title))
+            .to_owned();
         let own_repository = content
             .pointer("/repository/nameWithOwner")
             .and_then(Value::as_str)
@@ -9802,6 +9791,7 @@ impl GitHubProjectsSource {
             content_kind,
             kind,
             title,
+            issue_title: issue_title.to_owned(),
             body: body.filter(|value| !value.is_empty()),
             raw_body,
             status: self
@@ -10231,7 +10221,23 @@ impl GitHubProjectsSource {
         let Some(mut item) = self.bound_item(id).await?.filter(|item| item.kind == kind) else {
             return Ok(None);
         };
+        if key.as_str() == TitleTemplate::METADATA_KEY && kind != BoardKind::Document {
+            return Err(SourceError::Refused {
+                message: format!(
+                    "{} makes an issue a document, and {} is {}; nothing was written; next: \
+                     record it with `sources migrate --document-title`",
+                    TitleTemplate::METADATA_KEY,
+                    item.written_name(),
+                    kind.describes()
+                ),
+            });
+        }
         if item.slot.get(key.as_str()) == Some(value) {
+            // A document a person retitled is put back behind its template by its next write.
+            let mut slot = item.slot.clone();
+            if retitled(&item, &mut slot)?.is_some() {
+                self.write_slot(&mut item, &slot).await?;
+            }
             return Ok(Some(item));
         }
         let mut slot = item.slot.clone();
@@ -10290,22 +10296,111 @@ impl GitHubProjectsSource {
     /// [`with_slot`] — and a body that would not change is not sent at all. It goes through
     /// the mutation the item's content takes, so a board draft's body is written with
     /// `updateProjectV2DraftIssue` exactly as an issue's is with `updateIssue`.
+    ///
+    /// A document's issue takes its title in the same update, when the one the slot's title
+    /// template makes is not the one it has; see [`retitled`].
     async fn write_slot(
         &self,
         item: &mut Resolved,
         slot: &BTreeMap<String, Value>,
     ) -> Result<(), SourceError> {
         let held = item.raw_body.clone().unwrap_or_default();
-        let body = with_slot(&held, slot)?;
-        if body != held {
-            self.update_content(item.content_kind, &item.id, json!({"body": body}))
-                .await?;
-        }
+        let mut slot = slot.clone();
+        let title = retitled(item, &mut slot)?;
+        let body = with_slot(&held, &slot)?;
+        self.update_text(item, title, &held, &body).await?;
         let (visible, slot) = self.visible(Some(body.clone()))?;
         item.body = visible.filter(|value| !value.is_empty());
         item.raw_body = Some(body);
         item.slot = slot;
         Ok(())
+    }
+
+    /// Send what of one item's title and body differs from what it holds, in one update, and
+    /// nothing when neither does.
+    async fn update_text(
+        &self,
+        item: &mut Resolved,
+        title: Option<String>,
+        held: &str,
+        body: &str,
+    ) -> Result<(), SourceError> {
+        let mut fields = serde_json::Map::new();
+        if let Some(title) = &title {
+            fields.insert("title".to_owned(), json!(title));
+        }
+        if body != held {
+            fields.insert("body".to_owned(), json!(body));
+        }
+        if !fields.is_empty() {
+            self.update_content(item.content_kind, &item.id, Value::Object(fields))
+                .await?;
+        }
+        if let Some(title) = title {
+            item.issue_title = title;
+        }
+        Ok(())
+    }
+
+    /// See [`TaskSource::record_document_titles`]: every item of this board, open and closed,
+    /// whose title `title` fits and whose slot records no title template, sent one update of its
+    /// body whose slot gains that one entry.
+    async fn record_titles(
+        &self,
+        title: &TitleTemplate,
+        except: &[NativeId],
+        dry_run: bool,
+    ) -> Result<onetaskgraph_plugin_api::StoredFormMigration, SourceError> {
+        let mut migration = onetaskgraph_plugin_api::StoredFormMigration::default();
+        for mut item in self.board().await?.items {
+            if title.title_within(&item.issue_title).is_none() {
+                continue;
+            }
+            if item.kind == BoardKind::Document {
+                migration.current += 1;
+                continue;
+            }
+            if except.contains(&item.id) {
+                continue;
+            }
+            let found = onetaskgraph_plugin_api::MigratedItem::titled_document(
+                item.id.clone(),
+                item.issue_title.clone(),
+            );
+            let mut slot = item.slot.clone();
+            title.record(&mut slot);
+            let recorded = if dry_run {
+                with_slot(item.raw_body.as_deref().unwrap_or_default(), &slot).map(|_| ())
+            } else {
+                self.recorded_as_document(&mut item, &slot, title).await
+            };
+            match recorded {
+                Ok(()) => migration.rewritten.push(found),
+                Err(error) => {
+                    migration
+                        .failed
+                        .push(onetaskgraph_plugin_api::MigrationFailure::new(
+                            found,
+                            error.to_string(),
+                        ))
+                }
+            }
+        }
+        Ok(migration)
+    }
+
+    /// Put `slot`, which records `title`, in the body of `item`, and read it from here on as the
+    /// document it then is.
+    async fn recorded_as_document(
+        &self,
+        item: &mut Resolved,
+        slot: &BTreeMap<String, Value>,
+        title: &TitleTemplate,
+    ) -> Result<(), SourceError> {
+        self.write_slot(item, slot).await?;
+        item.kind = BoardKind::Document;
+        item.title = title.reported(&item.issue_title).to_owned();
+        self.remember_written(item.clone(), false)
     }
 
     /// This instance's target for a category written to an item of `kind`, refusing one
@@ -10737,20 +10832,6 @@ impl GitHubProjectsSource {
         if update.assignees.is_some() && !self.assignees {
             return Err(onetaskgraph_plugin_api::unwritable_field(KIND, "assignees"));
         }
-        if update
-            .title
-            .as_deref()
-            .is_some_and(|title| title.starts_with(DESIGN_TITLE_PREFIX))
-        {
-            return Err(SourceError::Refused {
-                message: format!(
-                    "the title of this task begins {DESIGN_TITLE_PREFIX:?}, which is how source {} \
-                     spells a document, so it would read back as one rather than as a task; \
-                     retitle it",
-                    self.name
-                ),
-            });
-        }
         if let Some(delivers) = &update.delivers {
             TaskRef::listed(
                 TaskRef::DELIVERS_KEY,
@@ -11156,6 +11237,7 @@ impl GitHubProjectsSource {
         }
         if let Some(title) = &update.title {
             item.title.clone_from(title);
+            item.issue_title.clone_from(title);
         }
         item.body = visible.filter(|value| !value.is_empty());
         item.raw_body = (!body.is_empty() || item.raw_body.is_some()).then_some(body);
@@ -11282,6 +11364,9 @@ impl GitHubProjectsSource {
     /// no room beside itself that is not its body, and answers written there would duplicate
     /// what the content already says and count against GitHub's body limit — so `answers`
     /// reaches nothing here. A body that would not change is not sent at all.
+    ///
+    /// A document's rendering that states how it is `titled` records that in the same update,
+    /// which carries the title it makes; see [`retitled`].
     async fn replace_rendering(
         &self,
         id: &NativeId,
@@ -11289,6 +11374,7 @@ impl GitHubProjectsSource {
         content: &str,
         provenance: &Value,
         assets: Option<&onetaskgraph_plugin_api::AssetWrite>,
+        titled: Option<&TitleTemplate>,
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
         let Some(mut item) = self.bound_item(id).await?.filter(|item| item.kind == kind) else {
             return Ok(None);
@@ -11296,6 +11382,10 @@ impl GitHubProjectsSource {
         let held = item.raw_body.clone().unwrap_or_default();
         let mut slot = item.slot.clone();
         slot.insert(MetadataKey::TEMPLATE_KEY.to_owned(), provenance.clone());
+        if let Some(titled) = titled {
+            titled.record(&mut slot);
+        }
+        let title = retitled(&item, &mut slot)?;
         let rewritten;
         let content = if let Some(assets) = assets {
             let uploads = self
@@ -11322,10 +11412,7 @@ impl GitHubProjectsSource {
                 ),
             });
         }
-        if body != held {
-            self.update_content(item.content_kind, &item.id, json!({"body": body}))
-                .await?;
-        }
+        self.update_text(&mut item, title, &held, &body).await?;
         item.body = visible.filter(|value| !value.is_empty());
         item.raw_body = Some(body);
         // The content as a read answers it: without the `## Links` section of a linked task.
@@ -12003,24 +12090,6 @@ impl GitHubProjectsSource {
         target: Option<&NativeId>,
         depends_on: &[DependencyEdge],
     ) -> Result<Prepared, SourceError> {
-        // Refused before anything is read or written: a task or a project titled the way
-        // this board spells a document would land as an issue this same source reads back
-        // as a document, so the field this destination cannot carry is named rather than
-        // written and silently reclassified.
-        if let Written::Work(kind, _) = incoming.written
-            && incoming.title.starts_with(DESIGN_TITLE_PREFIX)
-        {
-            return Err(SourceError::Refused {
-                message: format!(
-                    "the title of this {} begins {DESIGN_TITLE_PREFIX:?}, which is how source {} \
-                     spells a document, so it would read back as one rather than as a {}; \
-                     retitle it, or copy it as a document",
-                    kind.marker(),
-                    self.name,
-                    kind.marker()
-                ),
-            });
-        }
         // The destination is read by its own id, and whether this board holds it is decided
         // by that read — its own `projectItems` — rather than by whether a listing of the
         // board happens to include it yet. See the module documentation.
@@ -12147,7 +12216,7 @@ impl GitHubProjectsSource {
                 depends_on,
             )
             .await?;
-        let mut slot = slot_metadata(incoming, own_repository.as_ref(), &fallback);
+        let mut slot = slot_metadata(incoming, existing, own_repository.as_ref(), &fallback);
         let content = match incoming.assets {
             Some(assets) => {
                 let uploads = self.upload_assets(own_repository.as_ref(), assets).await?;
@@ -12433,6 +12502,7 @@ impl GitHubProjectsSource {
             content_kind,
             kind: incoming.written.kind(),
             title: incoming.title.to_owned(),
+            issue_title: incoming.written_title(existing),
             // The visible half of the body this write composed, split back off it the
             // way a read splits it — so what this record reports is what a read of the
             // same issue reports, rather than the person's text with the metadata slot
@@ -13970,7 +14040,7 @@ impl GitHubProjectsSource {
             let far = match (same_source, blocking) {
                 (false, _) => None,
                 (true, Some(node)) => Some(FarEnd {
-                    kind: if required_str(node, "title")?.starts_with(DESIGN_TITLE_PREFIX) {
+                    kind: if holds_document(node)? {
                         BoardKind::Document
                     } else {
                         BoardKind::Work(related_kind(node, self.sub_issues)?)
@@ -14036,7 +14106,7 @@ impl GitHubProjectsSource {
         body: &Option<String>,
         status_target: Option<&StatusTarget>,
     ) -> Result<(), SourceError> {
-        let title = incoming.written_title();
+        let title = incoming.written_title(Some(item));
         // A terminal status closes the issue here, in the same mutation as its body: its board
         // option was selected before this, so a close never lands on an item whose board cannot
         // show it.
@@ -14064,7 +14134,7 @@ impl GitHubProjectsSource {
         // of it since that read is kept rather than overwritten with what it already held,
         // and a re-copy of an unchanged item costs no mutation.
         if let Some(members) = fields.as_object_mut() {
-            if members.get("title").and_then(Value::as_str) == Some(item.title.as_str()) {
+            if members.get("title").and_then(Value::as_str) == Some(item.issue_title.as_str()) {
                 members.remove("title");
             }
             let body_unchanged = match (members.get("body"), item.raw_body.as_deref()) {
@@ -14179,7 +14249,7 @@ impl GitHubProjectsSource {
     ) -> Result<Landed, SourceError> {
         let repository_id = self.repository_id(repository, incoming).await?;
         let mut input = json!({
-            "repositoryId":repository_id,"title":incoming.written_title(),"body":body
+            "repositoryId":repository_id,"title":incoming.written_title(None),"body":body
         });
         self.assigning(&mut input, incoming)?;
         let data = match self
@@ -14714,7 +14784,7 @@ fn filed_input(
     incoming: &Incoming<'_>,
     body: &Option<String>,
 ) -> Value {
-    let mut input = json!({"repositoryId":repository,"title":incoming.written_title(),
+    let mut input = json!({"repositoryId":repository,"title":incoming.written_title(None),
                            "body":body,"projectV2Ids":[board]});
     if let Some(parent) = incoming.parent {
         input["parentIssueId"] = json!(parent.0);
@@ -15240,7 +15310,10 @@ struct Resolved {
     id: NativeId,
     content_kind: ContentKind,
     kind: BoardKind,
+    /// The title this source reports: a document's own, taken out of its title template.
     title: String,
+    /// The issue's title exactly as GitHub holds it.
+    issue_title: String,
     body: Option<String>,
     /// The body exactly as GitHub holds it, metadata slot and all, which is what a write
     /// that changes the slot alone has to keep byte for byte outside it.
@@ -15514,6 +15587,11 @@ impl Resolved {
         }
     }
 
+    /// The title template this issue records, which a read has held to its grammar already.
+    fn titled(&self) -> Option<TitleTemplate> {
+        TitleTemplate::from_metadata(&self.slot).ok().flatten()
+    }
+
     /// The same issue as a document: the project it is filed under, and no status and no
     /// dependencies, because a document is not work.
     fn document(&self) -> Document {
@@ -15595,8 +15673,9 @@ impl Moves {
 /// "a task carrying none" are states a write cannot be in rather than states every use
 /// site below has to defend against.
 enum Written<'a> {
-    /// A document, which is not work and so has no status at all.
-    Document,
+    /// A document, which is not work and so has no status at all, and the title template the
+    /// write states for it, if it states one.
+    Document(Option<TitleTemplate>),
     /// A task or a project, and the status it is being written with.
     Work(ItemKind, &'a Status),
 }
@@ -15605,7 +15684,7 @@ impl Written<'_> {
     /// Which of the board's three kinds this write is.
     const fn kind(&self) -> BoardKind {
         match self {
-            Self::Document => BoardKind::Document,
+            Self::Document(_) => BoardKind::Document,
             Self::Work(kind, _) => BoardKind::Work(*kind),
         }
     }
@@ -15615,7 +15694,7 @@ impl Written<'_> {
     /// option.
     const fn status(&self) -> Option<&Status> {
         match self {
-            Self::Document => None,
+            Self::Document(_) => None,
             Self::Work(_, status) => Some(status),
         }
     }
@@ -15624,7 +15703,7 @@ impl Written<'_> {
     /// written through.
     const fn work_status(&self) -> Option<(ItemKind, &Status)> {
         match self {
-            Self::Document => None,
+            Self::Document(_) => None,
             Self::Work(kind, status) => Some((*kind, status)),
         }
     }
@@ -15633,8 +15712,8 @@ impl Written<'_> {
 /// The item being written, in the one shape all three write methods reach.
 struct Incoming<'a> {
     written: Written<'a>,
-    /// The title a person wrote. A document's goes onto the issue with
-    /// [`DESIGN_TITLE_PREFIX`] put back, so a round trip returns the title that went in.
+    /// The title a person wrote. A document's goes onto the issue through its title template;
+    /// see [`Self::written_title`].
     title: &'a str,
     content: Option<&'a str>,
     assets: Option<&'a onetaskgraph_plugin_api::AssetWrite>,
@@ -15698,11 +15777,26 @@ enum PriorityWrite {
 }
 
 impl Incoming<'_> {
-    /// The title this write puts on the issue.
-    fn written_title(&self) -> String {
-        match self.written {
-            Written::Document => format!("{DESIGN_TITLE_PREFIX}{}", self.title),
-            Written::Work(..) => self.title.to_owned(),
+    /// The title this write puts on the issue, `existing` when it writes over one.
+    fn written_title(&self, existing: Option<&Resolved>) -> String {
+        self.titled(existing).map_or_else(
+            || self.title.to_owned(),
+            |titled| titled.issue_title(self.title),
+        )
+    }
+
+    /// The title template a document is written with — the one the write states, else the one the
+    /// issue it is written over holds, else its own title alone — and `None` for work, which has
+    /// none.
+    fn titled(&self, existing: Option<&Resolved>) -> Option<TitleTemplate> {
+        match &self.written {
+            Written::Document(Some(stated)) => Some(stated.clone()),
+            Written::Document(None) => Some(
+                existing
+                    .and_then(Resolved::titled)
+                    .unwrap_or_else(TitleTemplate::plain),
+            ),
+            Written::Work(..) => None,
         }
     }
 }
@@ -15723,24 +15817,29 @@ enum ContentKind {
 /// two thirds of the board.
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 enum BoardKind {
-    /// An issue whose title begins [`DESIGN_TITLE_PREFIX`].
+    /// An issue whose slot records a title template.
     Document,
     /// Every other issue, and every draft.
     Work(ItemKind),
 }
 
 impl BoardKind {
-    /// The kind of an item titled `title`, filed under a project or not, holding `sub_issues`
+    /// The kind of an item recording the title template `titled`, if any, filed under a project or not, holding `sub_issues`
     /// sub-issues and carrying the kind marker `marked` in its slot.
     ///
-    /// The design prefix is read *first*, before either of the two rules that separate a
+    /// The title template is read *first*, before either of the two rules that separate a
     /// project from a task. A document is not work whatever sub-issues it has and whatever
-    /// marker it carries, and reading the prefix later would make a design issue with none of
+    /// marker it carries, and reading the template later would make a document with none of
     /// either an empty project. Being a sub-issue wins outright over the rest, and no marker
     /// overrides it: an issue filed under a project is that project's task even when it has
     /// sub-issues of its own.
-    fn of(title: &str, filed: bool, sub_issues: u64, marked: Option<ItemKind>) -> Self {
-        if title.starts_with(DESIGN_TITLE_PREFIX) {
+    fn of(
+        titled: Option<&TitleTemplate>,
+        filed: bool,
+        sub_issues: u64,
+        marked: Option<ItemKind>,
+    ) -> Self {
+        if titled.is_some() {
             Self::Document
         } else if filed {
             Self::Work(ItemKind::Task)
@@ -15856,7 +15955,7 @@ fn project_matches(project: &Project, query: &ProjectQuery) -> bool {
 /// The same three predicates a task query carries, minus the status filter.
 ///
 /// A document is not work, so it has no status for one to compare against and the query
-/// type carries none. The project predicate is the same one — a design issue filed under a
+/// type carries none. The project predicate is the same one — a document filed under a
 /// project issue is in that project, and one filed under nothing is in none — so it is
 /// spelled the same way here rather than answered differently.
 fn document_matches(document: &Document, query: &DocumentQuery, project: &ProjectFilter) -> bool {
@@ -16793,6 +16892,7 @@ impl TaskSource for GitHubProjectsSource {
                 content,
                 provenance,
                 Some(assets),
+                None,
             )
             .await
         })
@@ -16827,8 +16927,15 @@ impl TaskSource for GitHubProjectsSource {
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
         images_only(assets)?;
         usage::operation("set_document_rendering_with_assets", async move {
-            self.replace_rendering(id, BoardKind::Document, content, provenance, Some(assets))
-                .await
+            self.replace_rendering(
+                id,
+                BoardKind::Document,
+                content,
+                provenance,
+                Some(assets),
+                None,
+            )
+            .await
         })
         .await
     }
@@ -17472,21 +17579,7 @@ impl TaskSource for GitHubProjectsSource {
         write: &ItemWrite<Document>,
         assets: Option<&onetaskgraph_plugin_api::AssetWrite>,
     ) -> Option<onetaskgraph_plugin_api::BodySize> {
-        Some(self.body_size(&Incoming {
-            written: Written::Document,
-            title: &write.item.title,
-            content: write.item.content.as_deref(),
-            assets,
-            labels: &write.item.labels,
-            metadata: &write.item.metadata,
-            repositories: &write.item.repositories,
-            classification: write.item.classification,
-            parent: write.item.project.as_ref(),
-            delivers: &[],
-            delivered_by: &[],
-            priority: None,
-            assignees: None,
-        }))
+        Some(self.body_size(&self.document_incoming(write, assets).ok()?))
     }
 
     /// Create or update one document, which is one issue titled the way this board spells
@@ -17546,7 +17639,7 @@ impl TaskSource for GitHubProjectsSource {
             if write.target.is_some() {
                 return Ok(None);
             }
-            self.upload_ahead(&document_incoming(write, Some(assets)), assets)
+            self.upload_ahead(&self.document_incoming(write, Some(assets))?, assets)
                 .await
                 .map(Some)
         })
@@ -17764,6 +17857,7 @@ impl TaskSource for GitHubProjectsSource {
                 content,
                 provenance,
                 None,
+                None,
             )
             .await
             .map(|written| written.map(|_| ()))
@@ -17771,7 +17865,7 @@ impl TaskSource for GitHubProjectsSource {
         .await
     }
 
-    /// Replace one design-document issue's content and its provenance slot entry, on exactly
+    /// Replace one document issue's content and its provenance slot entry, on exactly
     /// the terms of [`set_task_rendering`](TaskSource::set_task_rendering).
     async fn set_document_rendering(
         &self,
@@ -17781,9 +17875,52 @@ impl TaskSource for GitHubProjectsSource {
         _answers: &BTreeMap<String, Value>,
     ) -> Result<Option<()>, SourceError> {
         usage::operation("set_document_rendering", async move {
-            self.replace_rendering(id, BoardKind::Document, content, provenance, None)
+            self.replace_rendering(id, BoardKind::Document, content, provenance, None, None)
                 .await
                 .map(|written| written.map(|_| ()))
+        })
+        .await
+    }
+
+    /// Replace one document issue's content, its provenance and its title template together, with
+    /// the title that template makes, in one update.
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &Value,
+        _answers: &BTreeMap<String, Value>,
+        assets: Option<&onetaskgraph_plugin_api::AssetWrite>,
+        title_template: &TitleTemplate,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
+        usage::operation("set_document_rendering_titled", async move {
+            self.replace_rendering(
+                id,
+                BoardKind::Document,
+                content,
+                provenance,
+                assets,
+                Some(title_template),
+            )
+            .await
+        })
+        .await
+    }
+
+    /// A board holds a document as an issue, titled through the template it records.
+    fn titles_documents(&self) -> bool {
+        true
+    }
+
+    /// Record a title template on every item its label names; see `record_titles`.
+    async fn record_document_titles(
+        &self,
+        title: &TitleTemplate,
+        except: &[NativeId],
+        dry_run: bool,
+    ) -> Result<onetaskgraph_plugin_api::StoredFormMigration, SourceError> {
+        usage::operation("record_document_titles", async move {
+            self.record_titles(title, except, dry_run).await
         })
         .await
     }
@@ -17804,6 +17941,7 @@ impl TaskSource for GitHubProjectsSource {
                 BoardKind::Work(ItemKind::Project),
                 content,
                 provenance,
+                None,
                 None,
             )
             .await
@@ -17943,7 +18081,7 @@ impl TaskSource for GitHubProjectsSource {
         .await
     }
 
-    /// Set one key of one design-document issue's metadata, on exactly the terms of
+    /// Set one key of one document issue's metadata, on exactly the terms of
     /// [`set_task_metadata`](TaskSource::set_task_metadata).
     async fn set_document_metadata(
         &self,
@@ -18232,7 +18370,7 @@ impl TaskSource for GitHubProjectsSource {
             // The issues the first id names as sub-issues, as `ISSUE_COPY_DETAILS`'s `children`
             // answered them: what a project copy's orphan check asks, when that first id is its
             // project.
-            let mut children: Option<(NativeId, Vec<(String, String)>)> = None;
+            let mut children: Option<(NativeId, Vec<(String, bool)>)> = None;
             for (index, batch) in unread.chunks(COPY_DETAIL_BATCH).enumerate() {
                 let data = match self
                     .graphql(
@@ -18284,7 +18422,7 @@ impl TaskSource for GitHubProjectsSource {
                         .map(|child| {
                             Ok((
                                 required_str(child, "id")?.to_owned(),
-                                required_str(child, "title")?.to_owned(),
+                                holds_document(child)?,
                             ))
                         })
                         .collect::<Result<Vec<_>, SourceError>>()?;
@@ -18292,7 +18430,7 @@ impl TaskSource for GitHubProjectsSource {
                 }
             }
             // The project's tasks are known from this read alone when every child it named is held
-            // from it, but for a document, which its title says is one and which a task listing
+            // from it, but for a document, which its metadata says is one and which a task listing
             // never answers: then a listing of the project's tasks is answered from them.
             if let Some((project, listed)) = children
                 && read.iter().any(|(id, held)| {
@@ -18304,14 +18442,14 @@ impl TaskSource for GitHubProjectsSource {
             {
                 let mut tasks = Vec::new();
                 let mut whole = true;
-                for (child, title) in &listed {
+                for (child, document) in &listed {
                     match read.iter().find(|(id, _)| id.0 == *child) {
                         Some((_, Some(held))) if held.parent.as_ref() == Some(&project) => {
                             if held.kind == BoardKind::Work(ItemKind::Task) {
                                 tasks.push(held.clone());
                             }
                         }
-                        _ if title.starts_with(DESIGN_TITLE_PREFIX) => {}
+                        _ if *document => {}
                         _ => whole = false,
                     }
                 }
@@ -19030,10 +19168,48 @@ fn recorded_page(edges: Vec<DependencyEdge>, offset: usize, limit: usize) -> Pag
     page
 }
 
+/// The title template the issue `id`, whose slot holds `slot`, records, if it records one.
+fn title_template(
+    id: &str,
+    slot: &BTreeMap<String, Value>,
+) -> Result<Option<TitleTemplate>, SourceError> {
+    TitleTemplate::from_metadata(slot).map_err(|rule| SourceError::Malformed {
+        message: format!("GitHub issue {id}: {rule}"),
+    })
+}
+
+/// Whether `issue`, a response's `id` and `body`, holds a document: see [`BoardKind::of`].
+fn holds_document(issue: &Value) -> Result<bool, SourceError> {
+    let (_, slot) = metadata_body(optional_str(issue, "body")?.map(str::to_owned))?;
+    Ok(title_template(required_str(issue, "id")?, &slot)?.is_some())
+}
+
+/// The title `item`'s issue takes with `slot` in its body, or `None` when it has it already or
+/// holds no document.
+///
+/// A document's own title is put into the title template `slot` records — or, where it records
+/// none, the one the issue holds, which is then recorded: an issue holding a document never
+/// loses the entry that says so.
+fn retitled(
+    item: &Resolved,
+    slot: &mut BTreeMap<String, Value>,
+) -> Result<Option<String>, SourceError> {
+    if item.kind != BoardKind::Document {
+        return Ok(None);
+    }
+    let titled =
+        TitleTemplate::of_write(slot, Some(&item.slot)).map_err(|rule| SourceError::Refused {
+            message: format!("{rule}; nothing was written to {}", item.written_name()),
+        })?;
+    titled.record(slot);
+    let title = titled.issue_title(&item.title);
+    Ok((title != item.issue_title).then_some(title))
+}
+
 /// The kind of one issue reached through a dependency connection.
 ///
 /// The same questions the board scan asks, over the fields the dependency document
-/// selects, and in the same order: the design prefix first, then a sub-issue is a task,
+/// selects, and in the same order: the title template first, then a sub-issue is a task,
 /// then anything with sub-issues or the marker is a project.
 ///
 /// # Errors
@@ -19046,12 +19222,13 @@ fn recorded_page(edges: Vec<DependencyEdge>, offset: usize, limit: usize) -> Pag
 /// the person is told about.
 fn related_kind(value: &Value, meaning: SubIssues) -> Result<ItemKind, SourceError> {
     let id = required_str(value, "id")?;
-    if required_str(value, "title")?.starts_with(DESIGN_TITLE_PREFIX) {
+    if holds_document(value)? {
         return Err(SourceError::Refused {
             message: format!(
-                "GitHub issue {id} is a document of this board — its title begins \
-                 {DESIGN_TITLE_PREFIX:?} — and nothing may depend on a document or be depended \
-                 on by one; next: remove that issue's blocking relationship on this board"
+                "GitHub issue {id} is a document of this board — its metadata records {} — and \
+                 nothing may depend on a document or be depended on by one; next: remove that \
+                 issue's blocking relationship on this board",
+                TitleTemplate::METADATA_KEY
             ),
         });
     }
@@ -19111,6 +19288,7 @@ fn state_input(target: Option<&StatusTarget>) -> Value {
 /// item written here still reads with exactly one origin there.
 fn slot_metadata(
     incoming: &Incoming<'_>,
+    existing: Option<&Resolved>,
     own_repository: Option<&Repository>,
     fallback: &[DependencyEdge],
 ) -> BTreeMap<String, Value> {
@@ -19126,10 +19304,18 @@ fn slot_metadata(
             ItemKind::METADATA_KEY.to_owned(),
             Value::String(kind.marker().to_owned()),
         ),
-        // A document is told by its title, so it carries no kind marker: that key names
-        // what a dependency endpoint points at, and nothing may point at a document.
+        // A document is told by its title template, so it carries no kind marker: that key
+        // names what a dependency endpoint points at, and nothing may point at a document.
         BoardKind::Document => metadata.remove(ItemKind::METADATA_KEY),
     };
+    // The title template is what makes an issue a document, so every document records one and
+    // neither a task nor a project ever does.
+    match incoming.titled(existing) {
+        Some(titled) => titled.record(&mut metadata),
+        None => {
+            metadata.remove(TitleTemplate::METADATA_KEY);
+        }
+    }
     incoming.classification.record(&mut metadata);
     let derivable = own_repository
         .map(|own| incoming.repositories == [own.clone()])
@@ -19217,7 +19403,7 @@ fn facet_fields(field_values: &[Value]) -> Vec<(String, String)> {
 
 /// The digest of the facets of the issue `content`, whose board item's values are
 /// `field_values` — or `None` when the response did not carry, whole, every member they are read
-/// from: the title, the parent, the sub-issue summary and the body its kind is read from, every
+/// from: the parent, the sub-issue summary and the body its kind is read from, every
 /// label, and every field value.
 ///
 /// What a write's own response spells its token from, by exactly the rules a read takes them by.
@@ -19232,7 +19418,7 @@ fn facets_of(content: &Value, field_values: &Value) -> Option<change_token::Face
     let parent = content.get("parent")?;
     let (_, slot) = metadata_body(content.get("body")?.as_str().map(str::to_owned)).ok()?;
     let kind = BoardKind::of(
-        content.get("title")?.as_str()?,
+        TitleTemplate::from_metadata(&slot).ok()?.as_ref(),
         !parent.is_null(),
         sub_issue_total(content).ok()?,
         ItemKind::from_metadata(&slot).ok()?,
@@ -19759,7 +19945,7 @@ impl GitHubProjectsSource {
                 .as_ref()
                 .and_then(|target| Repository::try_from(target.origin()).ok()),
         };
-        let mut slot = slot_metadata(incoming, own.as_ref(), &[]);
+        let mut slot = slot_metadata(incoming, None, own.as_ref(), &[]);
         let content = match incoming.assets {
             Some(assets) => {
                 let mut uploads = onetaskgraph_plugin_api::AssetUploads::default();
@@ -19865,11 +20051,44 @@ impl GitHubProjectsSource {
             });
         }
         self.write_item(
-            &document_incoming(write, assets),
+            &self.document_incoming(write, assets)?,
             write.target.as_ref(),
             &[],
         )
         .await
+    }
+
+    /// One document write as [`Self::write_item`] takes it, refusing a title template it states
+    /// that is not one before anything is sent.
+    fn document_incoming<'a>(
+        &self,
+        write: &'a ItemWrite<Document>,
+        assets: Option<&'a onetaskgraph_plugin_api::AssetWrite>,
+    ) -> Result<Incoming<'a>, SourceError> {
+        let titled = TitleTemplate::from_metadata(&write.item.metadata).map_err(|rule| {
+            SourceError::Refused {
+                message: format!(
+                    "source {} cannot title the document {:?}: {rule}; nothing was written; \
+                     next: state one line of text with exactly one `{{{{ title }}}}`",
+                    self.name, write.item.title
+                ),
+            }
+        })?;
+        Ok(Incoming {
+            written: Written::Document(titled),
+            title: &write.item.title,
+            content: write.item.content.as_deref(),
+            assets,
+            labels: &write.item.labels,
+            metadata: &write.item.metadata,
+            repositories: &write.item.repositories,
+            classification: write.item.classification,
+            parent: write.item.project.as_ref(),
+            delivers: &[],
+            delivered_by: &[],
+            priority: None,
+            assignees: None,
+        })
     }
 
     /// Upload `assets` ahead of the create of `incoming`, into the repository the create files
@@ -19886,28 +20105,6 @@ impl GitHubProjectsSource {
         let repository = Repository::try_from(target.origin())
             .map_err(|message| SourceError::Config { message })?;
         self.upload_assets(Some(&repository), assets).await
-    }
-}
-
-/// One document write as [`GitHubProjectsSource::write_item`] takes it.
-fn document_incoming<'a>(
-    write: &'a ItemWrite<Document>,
-    assets: Option<&'a onetaskgraph_plugin_api::AssetWrite>,
-) -> Incoming<'a> {
-    Incoming {
-        written: Written::Document,
-        title: &write.item.title,
-        content: write.item.content.as_deref(),
-        assets,
-        labels: &write.item.labels,
-        metadata: &write.item.metadata,
-        repositories: &write.item.repositories,
-        classification: write.item.classification,
-        parent: write.item.project.as_ref(),
-        delivers: &[],
-        delivered_by: &[],
-        priority: None,
-        assignees: None,
     }
 }
 

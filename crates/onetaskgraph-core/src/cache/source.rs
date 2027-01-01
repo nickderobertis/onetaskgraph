@@ -42,7 +42,8 @@ use onetaskgraph_plugin_api::{
     Metering, NativeId, NewComment, Page, PageRequest, PartOutcome, Priority, Project,
     ProjectQuery, ProjectVersionCoverage, SourceError, Status, StatusCategory, StatusContradiction,
     StoredFormMigration, Task, TaskDetailRead, TaskQuery, TaskRef, TaskSource, TaskUpdate,
-    TaskUpdateOutcome, VersionCoverage, Visibility, WriteJournal, WriteSupport, WriteTarget,
+    TaskUpdateOutcome, TitleTemplate, VersionCoverage, Visibility, WriteJournal, WriteSupport,
+    WriteTarget,
 };
 use serde_json::Value;
 
@@ -1012,6 +1013,10 @@ impl TaskSource for CachedSource {
 
     fn drops_link_titles(&self) -> bool {
         self.inner.drops_link_titles()
+    }
+
+    fn titles_documents(&self) -> bool {
+        self.inner.titles_documents()
     }
 
     fn adopts_into(&self) -> bool {
@@ -2260,6 +2265,29 @@ impl TaskSource for CachedSource {
         .await
     }
 
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &Value,
+        answers: &BTreeMap<String, Value>,
+        assets: Option<&AssetWrite>,
+        title_template: &TitleTemplate,
+    ) -> Result<Option<AssetsWritten>, SourceError> {
+        self.retiring(
+            Some(id),
+            self.inner.set_document_rendering_titled(
+                id,
+                content,
+                provenance,
+                answers,
+                assets,
+                title_template,
+            ),
+        )
+        .await
+    }
+
     async fn metering(&self) -> Result<Option<Metering>, SourceError> {
         self.inner.metering().await
     }
@@ -2287,6 +2315,21 @@ impl TaskSource for CachedSource {
             self.cache.retire_everything_before_writes()?;
         }
         self.inner.migrate_stored_forms(dry_run).await
+    }
+
+    async fn record_document_titles(
+        &self,
+        title: &TitleTemplate,
+        except: &[NativeId],
+        dry_run: bool,
+    ) -> Result<StoredFormMigration, SourceError> {
+        // Every entry is retired first, as `migrate_stored_forms` retires them and for its reason.
+        if !dry_run {
+            self.cache.retire_everything_before_writes()?;
+        }
+        self.inner
+            .record_document_titles(title, except, dry_run)
+            .await
     }
 
     async fn visibility(&self, target: &WriteTarget<'_>) -> Result<Visibility, SourceError> {

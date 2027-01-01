@@ -11,9 +11,9 @@ use onetaskgraph_plugin_api::{
     ItemWrite, Label, LinkTypes, MetadataKey, NativeId, NewComment, Page, PageRequest,
     ParentAnswer, ParentWrite, Priority, Project, ProjectFilter, ProjectQuery, Relations,
     SecretResolver, SourceError, SourceName, SourcePlugin, Status, StatusCategory, Task, TaskQuery,
-    TaskRef, TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, UpdatedField,
-    Visibility, WriteSupport, WriteTarget, asset_sha256, assetless, commentless, documentless,
-    read_content, relinked, serve_asset_references, unwritable, unwritable_field,
+    TaskRef, TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, TitleTemplate,
+    UpdatedField, Visibility, WriteSupport, WriteTarget, asset_sha256, assetless, commentless,
+    documentless, read_content, relinked, serve_asset_references, unwritable, unwritable_field,
 };
 use schemars::{Schema, schema_for};
 
@@ -1107,6 +1107,42 @@ impl TaskSource for InMemorySource {
             id: id.clone(),
             content: Some(served),
         }))
+    }
+
+    /// The document's rendering on the terms of the two calls below and above, and its title
+    /// template kept as the metadata entry it is here.
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &serde_json::Value,
+        answers: &BTreeMap<String, serde_json::Value>,
+        assets: Option<&AssetWrite>,
+        title_template: &TitleTemplate,
+    ) -> Result<Option<AssetsWritten>, SourceError> {
+        let written = match assets {
+            Some(assets) => {
+                self.set_document_rendering_with_assets(id, content, provenance, answers, assets)
+                    .await?
+            }
+            None => self
+                .set_document_rendering(id, content, provenance, answers)
+                .await?
+                .map(|()| AssetsWritten {
+                    id: id.clone(),
+                    content: Some(content.to_owned()),
+                }),
+        };
+        if written.is_some()
+            && let Some(document) = self
+                .held()?
+                .documents
+                .iter_mut()
+                .find(|document| &document.id == id)
+        {
+            title_template.record(&mut document.metadata);
+        }
+        Ok(written)
     }
 
     /// Replace one document's content and its provenance entry together, on the terms of

@@ -14,6 +14,8 @@ onetaskgraph-live.workspace = true
 onetaskgraph-linear.workspace = true
 # llmlint: ignore-end[new_command_or_client_gets_its_own_project]
 onetaskgraph-github-live.workspace = true
+# Nothing here calls it: `tests/schema.rs` holds this crate's GraphQL to the schema that plugin
+# pins, and this edge is what re-runs that when the pin moves.
 onetaskgraph-github-projects.workspace = true
 reqwest.workspace = true
 serde.workspace = true

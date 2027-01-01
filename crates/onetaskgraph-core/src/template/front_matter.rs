@@ -9,6 +9,7 @@
 
 use std::fmt;
 
+use onetaskgraph_plugin_api::TitleTemplate;
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde_json::{Map, Number, Value};
 
@@ -134,7 +135,13 @@ const VERSION_KEY: &str = "onetaskgraph_template";
 const VERSION: u64 = 1;
 
 /// Every key front matter may carry, and nothing else: any other is refused by name.
-pub const FRONT_MATTER_KEYS: [&str; 4] = [VERSION_KEY, "description", "variables", "members"];
+pub const FRONT_MATTER_KEYS: [&str; 5] = [
+    VERSION_KEY,
+    "description",
+    "variables",
+    "members",
+    TitleTemplate::FRONT_MATTER_KEY,
+];
 
 /// Every key one variable's declaration may carry, and nothing else: any other is refused by
 /// name.
@@ -163,6 +170,8 @@ pub(super) struct Split {
     pub declarations: Vec<TemplateVariable>,
     /// The plan-graph members the front matter declares, in the order it declares them.
     pub members: Vec<MemberDeclaration>,
+    /// How the front matter says a document rendered from it is titled.
+    pub title_template: Option<TitleTemplate>,
     /// What the renderer compiles: everything after the closing `---` line.
     pub body: String,
     /// How many lines the front matter took, so a body line number can be reported as the
@@ -208,10 +217,15 @@ pub(super) fn split(file: &str, source: &str) -> Result<Split, TemplateError> {
     let parsed: Yaml = crate::yaml::from_str(&matter).map_err(|error| {
         TemplateError::malformed(file, None, format!("its front matter is not YAML: {error}"))
     })?;
-    let (declarations, members) = read(file, &parsed)?;
+    let Declared {
+        declarations,
+        members,
+        title_template,
+    } = read(file, &parsed)?;
     Ok(Split {
         declarations,
         members,
+        title_template,
         body: source[consumed..].to_owned(),
         offset_lines,
     })
@@ -222,6 +236,7 @@ fn unfronted(source: &str) -> Split {
     Split {
         declarations: Vec::new(),
         members: Vec::new(),
+        title_template: None,
         body: source.to_owned(),
         offset_lines: 0,
     }
@@ -232,8 +247,13 @@ fn trim_line_end(line: &str) -> &str {
     line.trim_end_matches('\n').trim_end_matches('\r')
 }
 
-/// The declarations and members front matter makes.
-type Declared = (Vec<TemplateVariable>, Vec<MemberDeclaration>);
+/// What front matter declares.
+#[derive(Default)]
+struct Declared {
+    declarations: Vec<TemplateVariable>,
+    members: Vec<MemberDeclaration>,
+    title_template: Option<TitleTemplate>,
+}
 
 /// Read the front matter mapping, refusing any key C1 does not define.
 fn read(file: &str, matter: &Yaml) -> Result<Declared, TemplateError> {
@@ -247,7 +267,7 @@ fn read(file: &str, matter: &Yaml) -> Result<Declared, TemplateError> {
 
     let mut version = None;
     let mut variables = None;
-    let mut declared_members = Vec::new();
+    let mut declared = Declared::default();
     for (key, value) in mapping {
         // The list alone decides which keys are accepted; the arms below give each its meaning,
         // and `the_published_keys_are_exactly_the_ones_read` proves every listed key has one.
@@ -274,7 +294,13 @@ fn read(file: &str, matter: &Yaml) -> Result<Declared, TemplateError> {
                 }
             }
             "variables" => variables = Some(value),
-            "members" => declared_members = members::read(file, value.clone().into_json())?,
+            "members" => declared.members = members::read(file, value.clone().into_json())?,
+            TitleTemplate::FRONT_MATTER_KEY => {
+                declared.title_template = Some(
+                    TitleTemplate::from_value(&value.clone().into_json())
+                        .map_err(|rule| TemplateError::malformed(file, Some(key), rule))?,
+                );
+            }
             other => {
                 return Err(TemplateError::malformed(
                     file,
@@ -304,10 +330,10 @@ fn read(file: &str, matter: &Yaml) -> Result<Declared, TemplateError> {
     }
 
     let Some(variables) = variables else {
-        return Ok((Vec::new(), declared_members));
+        return Ok(declared);
     };
     let variables = match variables {
-        Yaml::Null => return Ok((Vec::new(), declared_members)),
+        Yaml::Null => return Ok(declared),
         Yaml::Mapping(variables) => variables,
         _ => {
             return Err(TemplateError::malformed(
@@ -318,11 +344,11 @@ fn read(file: &str, matter: &Yaml) -> Result<Declared, TemplateError> {
         }
     };
 
-    let declarations = variables
+    declared.declarations = variables
         .iter()
         .map(|(name, declaration)| declaration_of(file, name.clone(), declaration))
         .collect::<Result<_, _>>()?;
-    Ok((declarations, declared_members))
+    Ok(declared)
 }
 
 /// Whether `name` is one a variable can be declared with: `^[a-z][a-z0-9_]*$`.
@@ -529,6 +555,7 @@ mod tests {
         let every_key = "---\n\
 onetaskgraph_template: 1\n\
 description: all of it\n\
+title_template: \"{{ title }}\"\n\
 members: []\n\
 variables:\n  \
   steps:\n    \

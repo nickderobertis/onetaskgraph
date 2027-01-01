@@ -1235,7 +1235,12 @@ impl LinearSource {
                 );
                 continue;
             }
-            match self.issue_filter(query) {
+            let filter = if self.issue_plans() {
+                self.plan_task_filter(query)
+            } else {
+                self.issue_filter(query)
+            };
+            match filter {
                 Ok(filter) => pending.push((at, filter)),
                 Err(error) => answers[at] = Some(Err(error)),
             }
@@ -1271,13 +1276,18 @@ impl LinearSource {
                                     self.assignees,
                                 )
                             })
-                            .map(|listed| Page {
-                                items: listed
-                                    .items
-                                    .into_iter()
-                                    .filter(|task| Self::confirms(query, task))
-                                    .collect(),
-                                next: listed.next,
+                            .and_then(|listed| {
+                                if self.issue_plans() {
+                                    return Self::plan_task_rows(query, listed);
+                                }
+                                Ok(Page {
+                                    items: listed
+                                        .items
+                                        .into_iter()
+                                        .filter(|task| Self::confirms(query, task))
+                                        .collect(),
+                                    next: listed.next,
+                                })
                             }),
                         );
                     }

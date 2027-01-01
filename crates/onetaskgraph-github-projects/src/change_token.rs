@@ -74,8 +74,8 @@ pub struct Parts {
 /// each list sorted by its first element; the token carries its digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Facets {
-    /// The item's own kind, as this plugin derives it from the response — the `DESIGN: ` title
-    /// prefix, its sub-issues — rather than the raw sub-issue total, so a project gaining a task
+    /// The item's own kind, as this plugin derives it from the response — the title template its
+    /// slot records, its sub-issues — rather than the raw sub-issue total, so a project gaining a task
     /// does not move it.
     kind: FacetKind,
     /// Each board field this item holds a value of, by name, with the option's name or the text.

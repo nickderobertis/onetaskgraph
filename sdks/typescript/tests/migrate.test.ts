@@ -53,7 +53,25 @@ test("a folder of Markdown answers nothing to migrate, dry run or not, and moves
       failed: [],
     });
   }
+  // A folder holds its documents as documents, so recording them by title finds nothing either.
+  const options = { documentTitle: "REPORT: {{ title }}", except: ["plan:T-1"] };
+  expect((await client.sourcesMigrate("plan", options)).rewritten).toEqual([]);
   expect(readFileSync(task, "utf8")).toBe(before);
+});
+
+test("a title template with no text of its own is refused, and a bad option never runs", async () => {
+  const [client] = folder();
+  const refused = await client
+    .sourcesMigrate("plan", { documentTitle: "{{ title }}" })
+    .catch((error: unknown) => error);
+  expect(refused).toBeInstanceOf(OnetaskgraphExecutionError);
+  expect((refused as OnetaskgraphExecutionError).message).toContain("no text of its own");
+  expect(() => client.sourcesMigrate("plan", { documentTitle: 7 as unknown as string })).toThrow(
+    TypeError,
+  );
+  expect(() => client.sourcesMigrate("plan", { except: "x" as unknown as string[] })).toThrow(
+    TypeError,
+  );
 });
 
 test("an unknown source is thrown as the failure it is, and bad arguments never run", async () => {
@@ -79,6 +97,7 @@ const FAILED: StoredFormsMigrated = {
       kind: "document",
       id: "work:D-1",
       from: "multi-line-comment-slot",
+      title: "REPORT: Cost",
       reason: "Linear reported documentUpdate was unsuccessful",
     },
   ],

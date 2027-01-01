@@ -4,7 +4,7 @@
 //! A plan of a folder of Markdown — a project, two tasks one depending on the other, and a
 //! design document linking an HTML report it carries as a file asset — is copied in with
 //! `project copy --documents`: the project lands as one issue, each task as a sub-issue of it,
-//! and the document as a sub-issue titled `DESIGN: <title>`. Every later command is a fresh
+//! and the document as a sub-issue recorded as one, titled with its own title alone. Every later command is a fresh
 //! process, which reads the plan back through the binary as a project, its tasks and its
 //! document. A second copy after one task changed writes that task alone, a status set moves the
 //! task's workflow state, and a copy of the unchanged plan writes nothing.
@@ -12,7 +12,6 @@
 use std::path::PathBuf;
 use std::process::Output;
 
-use onetaskgraph_plugin_api::Document;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 
@@ -287,10 +286,7 @@ fn a_plan_copied_in_lands_as_an_issue_with_its_tasks_and_document_as_sub_issues_
             "{task}"
         );
     }
-    assert_eq!(
-        plan.row(native(&design_at))["title"],
-        format!("{}Design", Document::DESIGN_TITLE_PREFIX)
-    );
+    assert_eq!(plan.row(native(&design_at))["title"], "Design");
 
     // Read back through the binary, each command its own process.
     let shown = answered(&plan.sandbox, &["project", "show", &project]);
