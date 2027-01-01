@@ -305,6 +305,31 @@ impl<T: DocumentTracker> TitledPlan<T> {
         ])
     }
 
+    /// A second plan, `title`, copied to the tracker and holding there the one document
+    /// `document`: the plan's id, and the document's.
+    fn another_plan(&self, title: &str, document: &str) -> (String, String) {
+        std::fs::write(
+            self.notes.join("projects/another.md"),
+            format!("---\ntitle: {title}\nstatus: todo\n---\nWork of another plan.\n"),
+        )
+        .expect("a project");
+        let copied = Landed(self.ok(&["project", "copy", "notes:another", "--to", T::SOURCE]));
+        let project = copied.at("notes:another");
+        let document = self.created(&[
+            "document",
+            "create",
+            T::SOURCE,
+            "--project",
+            native(&project),
+            "--title",
+            document,
+            "--template",
+            &self.template("another", None),
+            "--no-interactive",
+        ]);
+        (project, document)
+    }
+
     /// The id a create answers.
     pub fn created(&self, arguments: &[&str]) -> String {
         let output = self
@@ -883,8 +908,7 @@ pub fn an_edited_title_leaves_a_document_one<T: DocumentTracker>(plan: &TitledPl
 }
 
 /// The migration over a tracker as release 0.22.0 leaves one: every document known by its title
-/// alone, open, closed and filed
-/// under no plan, one reviewed and one approved.
+/// alone — in an open plan, in a closed one and filed under none — one reviewed and one approved.
 ///
 /// The dry run names each and writes nothing; the run then records each and changes nothing
 /// else the tracker holds, so each is a document under its own title and both records stand. An
@@ -892,22 +916,22 @@ pub fn an_edited_title_leaves_a_document_one<T: DocumentTracker>(plan: &TitledPl
 pub fn a_migration_records_each_document_and_nothing_else<T: DocumentTracker>(
     plan: &TitledPlan<T>,
 ) {
-    let named_so = ["Rollout", "Budget", "Retired", "Loose", "Left alone"];
+    let named_so = ["Rollout", "Budget", "Loose", "Left alone"];
     let documents = named_so.map(|title| plan.document(title, None));
     let task = plan.task("DESIGNS: a title that only begins alike");
     let landed = plan.copy();
     let project = landed.at("notes:launch");
-    let [rollout, budget, retired, loose, left] = documents.each_ref().map(|id| landed.at(id));
+    let [rollout, budget, loose, left] = documents.each_ref().map(|id| landed.at(id));
+    let (over, retired) = plan.another_plan("Last year", "Retired");
     plan.attest(&rollout, "design-review");
     plan.approve(&budget);
-    for (title, at) in named_so
-        .iter()
-        .zip([&rollout, &budget, &retired, &loose, &left])
-    {
+    for (title, at) in named_so.iter().zip([&rollout, &budget, &loose, &left]) {
         plan.as_an_earlier_release_left(at, title);
     }
-    // A document of a plan that is over, closed with it.
+    plan.as_an_earlier_release_left(&retired, "Retired");
+    // A plan that is over, its document closed with it.
     plan.tracker.close(native(&retired));
+    plan.tracker.close(native(&over));
     plan.tracker.unfile(native(&loose));
     let before = plan.tracker.issues();
     let slots: BTreeMap<&String, _> = [&rollout, &budget, &retired, &loose]
@@ -995,10 +1019,14 @@ pub fn a_migration_records_each_document_and_nothing_else<T: DocumentTracker>(
         [
             (rollout, "Rollout".to_owned()),
             (budget, "Budget".to_owned()),
-            (retired, "Retired".to_owned()),
         ]
         .into()
     );
+    assert_eq!(
+        plan.listed("document", &over),
+        [(retired, "Retired".to_owned())].into()
+    );
+    assert_eq!(plan.listed("task", &over), BTreeMap::new());
     assert_eq!(
         plan.listed("task", &project),
         [

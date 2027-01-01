@@ -104,7 +104,12 @@ fn a_dependency_on_a_document_is_refused_by_what_the_issue_records_and_never_by_
         "{said}"
     );
     let edges = plan.ok(&["task", "deps", &at(&blocked_by_it)]);
-    assert!(edges.to_string().contains(&at(&named_alike)), "{edges:#}");
+    let blocker = &edges["items"][0]["to"];
+    assert_eq!(
+        *blocker,
+        json!({"id": at(&named_alike), "kind": "task"}),
+        "{edges:#}"
+    );
 }
 
 /// A board reached over the stdio plugin protocol titles a copied document through its template
