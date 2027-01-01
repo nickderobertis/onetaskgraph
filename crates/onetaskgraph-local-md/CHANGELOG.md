@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-local-md-v0.23.1...onetaskgraph-local-md-v0.24.0) - 2027-01-01
+
+### Added
+
+- *(engine)* read a whole plan in one board request, and approve a design with one update ([#4275](https://github.com/nickderobertis/onetaskgraph/pull/4275))
+
 ## [0.23.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-local-md-v0.22.0...onetaskgraph-local-md-v0.23.0) - 2027-01-01
 
 ### Added
