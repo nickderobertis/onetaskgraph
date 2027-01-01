@@ -935,6 +935,23 @@ pub fn an_edited_title_leaves_a_document_one<T: DocumentTracker>(plan: &TitledPl
     });
     assert_eq!(plan.copy().at(&document), at);
     assert_eq!(plan.shown(&at), "SPIKE: X");
+
+    // A narrow write is a write of the document too, one of the value a key already holds
+    // included: nothing but the title is then owed, and nothing else changes.
+    let note = [
+        "document",
+        "metadata",
+        "set",
+        &at,
+        "caller.note",
+        "\"kept\"",
+    ];
+    plan.ok(&note);
+    let held = plan.tracker.long_form(native(&at));
+    plan.tracker.retitle(native(&at), "X");
+    plan.ok(&note);
+    assert_eq!(plan.shown(&at), "SPIKE: X");
+    assert_eq!(plan.tracker.long_form(native(&at)), held);
 }
 
 /// The migration over a tracker as release 0.22.0 leaves one: every document known by its title
