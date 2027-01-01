@@ -37,19 +37,12 @@ jobs:
       - name: Upload the Linux archive to the GitHub Release
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: just release-linux publish --to github --tag "$TAG"
-      - name: Publish the Linux wheel to PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        env: { UV_PUBLISH_TOKEN: "${{ secrets.PYPI_TOKEN }}" }
-        run: just release-linux publish --to pypi --tag "$TAG"
       - name: Publish the Linux npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
         run: just release-linux publish --to npm --tag "$TAG"
       - name: Install and run the Linux archive from the GitHub Release
         run: just release-linux verify --from github --tag "$TAG"
-      - name: Install and run the Linux wheel from PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        run: just release-linux verify --from pypi --tag "$TAG"
       - name: Install and run the Linux npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: just release-linux verify --from npm --tag "$TAG"
@@ -79,19 +72,12 @@ jobs:
       - name: Upload the Linux arm64 archive to the GitHub Release
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: just release-linux-arm64 publish --to github --tag "$TAG"
-      - name: Publish the Linux arm64 wheel to PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        env: { UV_PUBLISH_TOKEN: "${{ secrets.PYPI_TOKEN }}" }
-        run: just release-linux-arm64 publish --to pypi --tag "$TAG"
       - name: Publish the Linux arm64 npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
         run: just release-linux-arm64 publish --to npm --tag "$TAG"
       - name: Install and run the Linux arm64 archive from the GitHub Release
         run: just release-linux-arm64 verify --from github --tag "$TAG"
-      - name: Install and run the Linux arm64 wheel from PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        run: just release-linux-arm64 verify --from pypi --tag "$TAG"
       - name: Install and run the Linux arm64 npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: just release-linux-arm64 verify --from npm --tag "$TAG"
@@ -121,19 +107,12 @@ jobs:
       - name: Upload the macOS archive to the GitHub Release
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: just release-macos publish --to github --tag "$TAG"
-      - name: Publish the macOS wheel to PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        env: { UV_PUBLISH_TOKEN: "${{ secrets.PYPI_TOKEN }}" }
-        run: just release-macos publish --to pypi --tag "$TAG"
       - name: Publish the macOS npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
         run: just release-macos publish --to npm --tag "$TAG"
       - name: Install and run the macOS archive from the GitHub Release
         run: just release-macos verify --from github --tag "$TAG"
-      - name: Install and run the macOS wheel from PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        run: just release-macos verify --from pypi --tag "$TAG"
       - name: Install and run the macOS npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: just release-macos verify --from npm --tag "$TAG"
@@ -163,19 +142,12 @@ jobs:
       - name: Upload the Windows archive to the GitHub Release
         env: { GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" }
         run: just release-windows publish --to github --tag "$TAG"
-      - name: Publish the Windows wheel to PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        env: { UV_PUBLISH_TOKEN: "${{ secrets.PYPI_TOKEN }}" }
-        run: just release-windows publish --to pypi --tag "$TAG"
       - name: Publish the Windows npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
         run: just release-windows publish --to npm --tag "$TAG"
       - name: Install and run the Windows archive from the GitHub Release
         run: just release-windows verify --from github --tag "$TAG"
-      - name: Install and run the Windows wheel from PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        run: just release-windows verify --from pypi --tag "$TAG"
       - name: Install and run the Windows npm platform package
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: just release-windows verify --from npm --tag "$TAG"
@@ -200,33 +172,23 @@ jobs:
         id: pins
         shell: bash
         run: bash scripts/ci-tool-pins.sh
-      - uses: astral-sh/setup-uv@v7
-        with:
-          version: ${{ steps.pins.outputs.uv }}
       - uses: oven-sh/setup-bun@v2
       - uses: extractions/setup-just@v4
         with:
           just-version: ${{ steps.pins.outputs.just }}
       # Nothing platform-independent is published until every platform is: the launcher
-      # resolves a carrier at its own exact version, and the SDKs pin the CLI they drive.
+      # resolves a carrier at its own exact version, and the SDK pins the launcher it drives.
       - name: Confirm the GitHub Release serves the archive of every platform
         run: just release-publish available --from github --tag "$TAG"
-      - name: Confirm PyPI serves the wheel of every platform
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        run: just release-publish available --from pypi --tag "$TAG"
       - name: Confirm npm serves the package of every platform
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: just release-publish available --from npm --tag "$TAG"
-      - name: Build the Python and TypeScript SDK distributions
+      - name: Build the TypeScript SDK
         run: just release-publish build --tag "$TAG"
       - name: Publish the crates to crates.io
         if: ${{ vars.CARGO_PUBLISH == 'true' }}
         env: { CARGO_REGISTRY_TOKEN: "${{ secrets.CARGO_REGISTRY_TOKEN }}" }
         run: just release-publish publish --to crates --tag "$TAG"
-      - name: Publish the Python SDK to PyPI
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        env: { UV_PUBLISH_TOKEN: "${{ secrets.PYPI_TOKEN }}" }
-        run: just release-publish publish --to pypi --tag "$TAG"
       - name: Publish the npm launcher and the TypeScript SDK
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         env: { NODE_AUTH_TOKEN: "${{ secrets.NPM_TOKEN }}" }
@@ -234,9 +196,6 @@ jobs:
       - name: Confirm crates.io serves every crate
         if: ${{ vars.CARGO_PUBLISH == 'true' }}
         run: just release-publish verify --from crates --tag "$TAG"
-      - name: Confirm PyPI serves the Python SDK
-        if: ${{ vars.PYPI_PUBLISH == 'true' }}
-        run: just release-publish verify --from pypi --tag "$TAG"
       - name: Confirm npm serves the launcher and the TypeScript SDK
         if: ${{ vars.NPM_PUBLISH == 'true' }}
         run: just release-publish verify --from npm --tag "$TAG"

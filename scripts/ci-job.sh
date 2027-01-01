@@ -107,11 +107,10 @@ case "$JOB" in
     # journeys: their release CD journeys are the job's longest single task, and queued behind
     # the other suites' slots they started eleven minutes in and ran the job past its timeout.
     #
-    # So the SDKs' `test-uncovered` runs first, alone: sdk-python's syncs the lock into a
-    # scratch environment from sdks/python, and with the workflow suites starting at once their
-    # release CD journeys build that same directory (`uv build sdks/python`) beside it — run
-    # 42914613065 found the SDK missing from that environment. It takes seconds and builds
-    # nothing, so the job's other phases start that much later and no more.
+    # The SDKs' `test-uncovered` runs first, alone: sdk-python's syncs the lock into a scratch
+    # environment from sdks/python, and run 42914613065 found the SDK missing from it while
+    # another suite built that directory beside it. It takes seconds and builds nothing, so the
+    # job's other phases start that much later and no more.
     phases="0 affected test-uncovered *,!tag:layer:sdk
 1 affected test tag:test-in-coverage:*,onetaskgraph-linear,onetaskgraph-linear-e2e,github-workflows,workspace
 1 affected test *,!github-workflows --parallel=4

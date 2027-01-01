@@ -19,8 +19,8 @@ for themselves. `CLAUDE.md` is a symlink to this file; edit only this one.
 ## What this repo is
 
 One interface over the ticketing systems the user's work lives in (Linear, GitHub
-Projects, local Markdown), shipped three ways from one engine: a Rust CLI, a Python SDK,
-and a TypeScript SDK.
+Projects, local Markdown), released two ways from one engine: a Rust CLI and a TypeScript
+SDK. The Python SDK stays here with its tests and is no longer released.
 
 ## Two standing goals on every task
 
@@ -37,14 +37,14 @@ when it is the lowest-error path to what was asked, and record the rest as follo
 ## Stack and composition
 
 - **Product shape:** `cli`.
-- **Language(s):** Rust (the engine, the plugins and the binary), Python (the SDK and the
-  maturin-wrapped CLI distribution), TypeScript (the SDK and the npm launcher).
+- **Language(s):** Rust (the engine, the plugins and the binary), Python (the unreleased SDK
+  and the maturin build of the CLI), TypeScript (the SDK and the npm launcher).
 - **References composed (11):** `base.md`, `project-graph.md`, `shapes/cli.md`,
   `languages/rust.md`, `languages/python.md`, `languages/typescript.md`,
   `intersections/rust-cli.md`, `intersections/python-cli.md`, `ci.md`, `llmlint.md`,
   `releasing.md`.
 - **Excluded, and why:** web-app / React / Next.js (no web surface), asdf-plugin
-  (distribution is crates.io, PyPI and npm), skills-repo (this is a product, not a skills
+  (distribution is crates.io, npm and the GitHub Release), skills-repo (this is a product, not a skills
   collection). Nothing non-negotiable is excluded.
 - **Nx is a deliberate inclusion**, and the create-repo baseline now requires a project
   graph of every repository too; the reason it is here is the user's own: *affected selection
@@ -2204,13 +2204,16 @@ so there the row reads unavailable naming the refused read. `onetaskgraph-ci-che
   `release-publish`, all `scripts/release_cd.py` — so nothing a release does is YAML only a
   release could run; the tail's two steps are run as written by
   `.github/policy/tests/release-tail.test.mjs`. A build job builds each of its
-  targets once with maturin, packages the archive, the wheel and the npm platform package
-  from that one binary, installs and runs those exact files, publishes them (the archive
-  to the GitHub Release, the wheel to PyPI, the package to npm), and installs each back out
-  of its registry on its own OS and runs it. `publish` first confirms every registry
+  targets once with maturin, packages the archive and the npm platform package from that one
+  binary, installs and runs those exact files, publishes them (the archive to the GitHub
+  Release, the package to npm), and installs each back out of its registry on its own OS and
+  runs it. `publish` first confirms every registry
   serves every platform, then builds and publishes what is the same everywhere — the
-  crates, the Python SDK, the npm launcher and the TypeScript SDK, which it builds before
-  publishing so the package carries `dist/` — and confirms each resolves. No CD job
+  crates, the npm launcher and the TypeScript SDK, which it builds before publishing so the
+  package carries `dist/` — and confirms each resolves. **Nothing is published to PyPI**: the
+  command's project there reached its size limit, and the Python SDK pins that command. The
+  wheel maturin builds is where the binary is taken from, is never published, and has its tag
+  checked because the tag states the oldest glibc or macOS that binary runs on. No CD job
   re-runs the checks CI already ran. **A failed build job leaves the other platforms'
   artifacts published and the platform-independent ones unpublished until it is re-run**,
   and every publication skips what a registry already holds, so the re-run sends only
@@ -2330,11 +2333,12 @@ so there the row reads unavailable naming the refused read. `onetaskgraph-ci-che
 - **`release-targets.toml` is what a consumer waits on, and its short names are frozen.**
   It declares every artifact this repository publishes in the canonical schema `onevcs`
   defines and reads, because a dependent that has to guess a release happened either
-  launches too early or waits by hand. The set is frozen at five — `crate`, `pypi`,
-  `sdk-pypi`, `npm`, `sdk-npm` — because that is how another repository names one of these
-  and it cannot see this file to notice one moved or a sixth appeared. A name is one of
-  the five when a dependent writes it down, which is why both SDKs are targets and neither
-  is folded into the binary's: `sdk-npm` is to `npm` what `sdk-pypi` is to `pypi`.
+  launches too early or waits by hand. The set is frozen at three — `crate`, `npm`,
+  `sdk-npm` — because that is how another repository names one of these and it cannot see
+  this file to notice one moved or a fourth appeared. A name is one of the three when a
+  dependent writes it down, which is why the TypeScript SDK is a target of its own. The two
+  PyPI artifacts are `[[retired]]` entries, whose `why` says what to use instead, and the
+  probe refuses them with it.
   Everything else this repository publishes — the four per-platform npm carriers, the
   sibling crates — is covered by the target whose release carries it. Both rules go
   through `scripts/check-release-targets.sh`, the drift gate that makes the second

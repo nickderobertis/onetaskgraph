@@ -32,9 +32,10 @@ RELEASE_TAG_PATTERN = r'^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)
 class PlatformTarget:
     """One Rust target a release builds, and every name its artifacts are published under.
 
-    The wheel tag is part of the contract rather than an observation: the build refuses a
-    wheel maturin tagged otherwise, so a runner image whose glibc moved changes nothing
-    published without this table — and the published artifacts of v0.7.1 — saying so.
+    The wheel tag is part of the contract rather than an observation, although no wheel is
+    published: it states the oldest glibc or macOS the archive's and npm package's binary
+    runs on, and the build refuses a wheel maturin tagged otherwise, so a runner image whose
+    glibc moved changes nothing published without this table saying so.
     """
 
     platform: ReleasePlatform
@@ -54,8 +55,14 @@ PLATFORM_TARGETS: tuple[PlatformTarget, ...] = (
     PlatformTarget("macos", RunnerLabel("macos-latest"), RustTarget("aarch64-apple-darwin"), NpmPlatform("darwin-arm64"), "tar.gz", "macosx_11_0_arm64"),
     PlatformTarget("windows", RunnerLabel("windows-latest"), RustTarget("x86_64-pc-windows-msvc"), NpmPlatform("win32-x64"), "zip", "win_amd64"),
 )
-# maturin's `bin` bindings carry no Python ABI, so every CLI wheel is py3-none.
-WHEEL_INTERPRETER_TAGS = "py3-none"
+
+
+def cli_wheel_file(row: PlatformTarget, version: str) -> str:
+    """The wheel maturin builds one target's binary in, which the release packages and never publishes.
+
+    maturin's `bin` bindings carry no Python ABI, so every CLI wheel is py3-none.
+    """
+    return f"onetaskgraph_cli-{version}-py3-none-{row.wheel_platform_tag}.whl"
 
 
 def platform_targets(platform: str) -> tuple[PlatformTarget, ...]:

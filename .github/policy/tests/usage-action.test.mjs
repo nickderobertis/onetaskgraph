@@ -16,7 +16,6 @@ const NOT_PERSONAL = new Set([
   "CLAUDE_CODE_OAUTH_TOKEN",
   "LINEAR_API_KEY",
   "NPM_TOKEN",
-  "PYPI_TOKEN",
 ]);
 
 // Jobs handed a personal token that ask GitHub through none of gh, onevcs and onetaskgraph,

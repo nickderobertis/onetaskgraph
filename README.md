@@ -11,7 +11,7 @@ the binary prints — so the pictures cannot drift away from the tool.
 Tasks, projects, labels and the dependencies between them are spread across Linear, GitHub
 Projects and a folder of Markdown files, and every tool that wants to reach them ends up
 reimplementing all three. `onetaskgraph` implements them once, behind a single query
-surface: a command-line tool, the Rust engine crate's library API, and SDKs for Python and
+surface: a command-line tool, the Rust engine crate's library API, and an SDK for
 TypeScript. Every consumer reaches the same engine, so their query semantics cannot drift.
 
 Two properties make it different from a lowest-common-denominator wrapper:
@@ -2485,31 +2485,34 @@ filters returns real rows from a walk you are not doing. Change the query, drop 
 
 ## Install
 
-The command-line tool ships as a self-contained binary. Once a release is cut, install it
+The command-line tool ships as a self-contained binary. Install the current release
 whichever way suits your machine:
 
 ```bash
+npm install -g @onetaskgraph/cli      # from npm, no Rust toolchain needed
 cargo install onetaskgraph            # from crates.io
-uv tool install onetaskgraph-cli      # from PyPI, no Rust toolchain needed
-npm install -g onetaskgraph-cli       # from npm, no Rust toolchain needed
 ```
 
 For Rust, the SDK surface is the engine crate itself rather than a separate wrapper
-package. Add it when the application should link the engine, or add either subprocess SDK
-when it should drive the installed binary:
+package. Add it when the application should link the engine, or add the TypeScript SDK when
+it should drive the installed binary:
 
 ```bash
 cargo add onetaskgraph-core onetaskgraph-plugin-api serde_json
 cargo add tokio --features macros,rt-multi-thread
-uv add onetaskgraph-sdk               # Python
 bun add @onetaskgraph/sdk             # TypeScript
 ```
+
+Nothing is released to PyPI any more. Releases of the Python library, `onetaskgraph-sdk`,
+have ended: its last is 0.23.0. The command's last complete release there, as
+`onetaskgraph-cli`, is 0.23.0 too. A Python program installs the command from npm as above
+and runs it with `--json`; [the library's README](sdks/python/README.md) has an example.
 
 The engine links its local sources — `in-memory`, `local-md` and `subprocess` — in every
 build. The two that reach a network are features no default enables, so an application that
 wants only a local store does not compile an HTTP and TLS stack it never runs: add
-`--features github-projects,linear` (or either one) to the first line for GitHub Projects or
-Linear. A configuration naming one a build left out is refused with the feature that
+`--features github-projects,linear` (or either one) to the `cargo add onetaskgraph-core` line
+for GitHub Projects or Linear. A configuration naming one a build left out is refused with the feature that
 enables it.
 
 This complete example constructs an engine over two in-memory sources, copies a task through
@@ -2578,7 +2581,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
-Unlike the Python and TypeScript SDKs, which spawn the compiled binary, a Rust consumer
+Unlike the TypeScript SDK, which spawns the compiled binary, a Rust consumer
 links `onetaskgraph-core` and calls `Engine` in process. The engine and its copy semantics
 remain the single implementation in either case.
 

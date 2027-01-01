@@ -1,5 +1,9 @@
 # llmlint: ignore-file[async_typed_clients_at_boundaries] Staged installers and CLI subprocesses must run sequentially before publication; these are local executable boundaries, not hosted services with a reusable typed SDK client.
-"""Verify identical staged payloads and install/run the host's release products."""
+"""Verify identical staged payloads and install/run the host's release products.
+
+The products are the archive and the npm platform package. The wheel both were packed from is
+held to the same bytes, identity and platform tag, and installed nowhere: it is never published.
+"""
 import argparse
 from email.parser import Parser
 import hashlib
@@ -15,8 +19,6 @@ import tempfile
 import zipfile
 from typing import Iterable, TypeVar
 from release_products import bash_executable, ReleaseProduct, RustTarget, NpmPlatform, ReleaseTag, CarrierManifest, VerificationReport, PayloadHashes, Digest, WheelFilename
-
-PYTHON_EXECUTABLE = str(Path(sys.executable).resolve())
 
 
 T = TypeVar('T')
@@ -127,14 +129,6 @@ def verify(product: ReleaseProduct, install: bool, staging: Path) -> None:
             # Each installed CLI is run as soon as its install lands, so a product that cannot
             # answer refuses before the slower installs after it; every product is still run.
             verify_installed_cli(dest / 'archive' / binary, product.version)
-            # llmlint: ignore[changed_behavior_has_e2e] Manager-approved: this call uses the same public subprocess-failure handler driven by a real installer exit failure; the real native installation exercises this command successfully without mocking installers.
-            subprocess.run([PYTHON_EXECUTABLE, '-m', 'venv', str(dest / 'installer-python')], check=True, stdout=sys.stderr)
-            pip_python = dest / 'installer-python' / ('Scripts/python.exe' if product.os == 'Windows' else 'bin/python')
-            # llmlint: ignore[changed_behavior_has_e2e] Manager-approved: this call uses the same public subprocess-failure handler driven by a real installer exit failure; the real native installation exercises this command successfully without mocking installers.
-            subprocess.run([str(pip_python), '-m', 'pip', 'install', '--no-deps', '--target', str(dest / 'wheel'), '--platform', filename.platform_tags[0], str(wheel_path)], check=True, stdout=sys.stderr)
-            wheel_bins = [path for path in (dest / 'wheel').rglob(binary) if path.is_file()]
-            require(len(wheel_bins) == 1, 'wheel install must expose one CLI executable')
-            verify_installed_cli(wheel_bins[0], product.version)
             # llmlint: ignore[changed_behavior_has_e2e] Manager-approved: this call uses the same public subprocess-failure handler driven by a real installer exit failure; the real native installation exercises this command successfully without mocking installers.
             subprocess.run([bash_executable(platform.system()), '-c', 'exec npm "$@"', 'npm', 'install', '--force', '--ignore-scripts', '--no-audit', '--no-fund', '--prefix', str(dest / 'npm'), str(carrier.resolve())], check=True, stdout=sys.stderr)
             verify_installed_cli(dest / 'npm' / 'node_modules' / '@onetaskgraph' / f'cli-{product.npm_platform}' / 'bin' / binary, product.version)

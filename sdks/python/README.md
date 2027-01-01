@@ -1,5 +1,36 @@
 # onetaskgraph-sdk
 
+**Releases of this library have ended.** The last one on PyPI is 0.23.0, which drives the
+`onetaskgraph` 0.23.0 command it installs beside itself and gets no later version of either.
+A Python program that wants current releases installs the command from npm and runs it with
+`--json`:
+
+```bash
+npm install -g @onetaskgraph/cli
+```
+
+```python
+import json
+import subprocess
+
+listed = subprocess.run(
+    ["onetaskgraph", "task", "list", "--status", "todo", "--json"],
+    check=True,
+    capture_output=True,
+    encoding="utf-8",
+)
+for task in json.loads(listed.stdout)["items"]:
+    print(task["id"], task["item"]["title"])
+```
+
+`check=True` raises on every failure, exit `4` included, which is a partial answer: some
+source could not be read. npm installs a `.cmd` on Windows, so pass `shutil.which("onetaskgraph")` there in place of
+the bare name. `onetaskgraph schema` prints the JSON Schema of every answer.
+
+The source stays in this repository with its tests, and the rest of this file describes it.
+
+## The client
+
 The typed Python client for `onetaskgraph`. Its request vocabulary, response models,
 and method surface are generated from the JSON Schema and command help emitted by the
 real binary; the workspace's `just lint` rejects committed output that has drifted.

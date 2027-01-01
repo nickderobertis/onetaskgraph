@@ -276,7 +276,7 @@ expect_refused "a caret requirement between two published crates" \
   "sibling requirements must be exact" "onetaskgraph-local-md requires onetaskgraph-plugin-api as ^"
 restore Cargo.toml
 
-# 11. The test-install dropped from the build: the archive, wheel and carrier would then be
+# 11. The test-install dropped from the build: the archive and carrier would then be
 #     published without ever having been installed and run on their own platform.
 substitute scripts/release_cd.py \
   '"--dist", str(dist), "--install"],' \
@@ -286,7 +286,7 @@ expect_refused "a build that publishes artifacts it never installed" "install an
 restore scripts/release_cd.py
 
 # 12. The Linux arm64 build job gone while the platform table still releases it: a consumer
-#     would wait on an aarch64 archive, wheel and carrier no job publishes.
+#     would wait on an aarch64 archive and carrier no job publishes.
 substitute .github/workflows/release.yml \
   '  build-linux-arm64:' \
   '  build-linux-arm64-retired:'

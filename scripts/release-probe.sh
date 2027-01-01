@@ -24,7 +24,8 @@
 # script's own location rather than $PWD — a probe answering about whatever
 # repository it was started in is answering about the wrong artifact. A `covers` id
 # is not among them: nothing waits on one by name, so asking is not answered rather
-# than answered emptily. Each URL and field below matches
+# than answered emptily. Neither is a `[[retired]]` id: it is refused with that
+# entry's own `why`, which says what to use instead. Each URL and field below matches
 # config/registry-interfaces.toml byte for byte; scripts/check-release-probe.sh
 # fails when they part.
 #
@@ -41,8 +42,8 @@
 set -euo pipefail
 
 # Identifies this probe to crates.io, which answers 403 to a request that does not
-# say who is asking. The other two registries do not require it; sending it anyway
-# keeps one shape for all three.
+# say who is asking. npm does not require it; sending it anyway keeps one shape for
+# both.
 readonly USER_AGENT="onetaskgraph-release-probe (+https://github.com/nickderobertis/onetaskgraph)"
 readonly CONNECT_TIMEOUT=10
 readonly MAX_TIME=25
@@ -111,6 +112,10 @@ if not ids:
 if identifier not in ids:
     # Not answered rather than empty, deliberately: an identifier this repository
     # does not release says nothing about whether anything was released.
+    for entry in document.get("retired", []):
+        if isinstance(entry, dict) and entry.get("id") == identifier:
+            print(f"'{identifier}' is retired: {entry.get('why')}", file=sys.stderr)
+            raise SystemExit(6)
     print(f"'{identifier}' is not a release target this repository declares", file=sys.stderr)
     print("declared: " + ", ".join(ids), file=sys.stderr)
     raise SystemExit(5)
@@ -123,6 +128,8 @@ PY
     "declare what this repository publishes as a [[target]] table with an id of <registry>:<name>" ;;
   5) refuse "that identifier is not one this repository declares (the declared set is above)" \
     "ask for one of the declared ids — or, if this repository has started publishing it, declare it as a [[target]] in release-targets.toml" ;;
+  6) refuse "this repository no longer releases that artifact (its entry is above)" \
+    "wait on what that entry says to use instead; no further release of this one will come" ;;
   *) refuse "the declaration could not be read" \
     "check that python3 runs and that release-targets.toml is readable" ;;
 esac
@@ -171,12 +178,6 @@ case "$registry" in
     # not mean it would report a document this probe cannot understand as "nothing
     # published", which is the answer a consumer stops waiting on.
     null_is_no_release=1
-    ;;
-  pypi)
-    url_template="https://pypi.org/pypi/{name}/json"
-    version_path="info.version"
-    service="PyPI"
-    null_is_no_release=0
     ;;
   npm)
     url_template="https://registry.npmjs.org/{name}/latest"
@@ -244,8 +245,8 @@ for key in path.split("."):
 # A field the registry itself set to null, where that registry means by it that
 # it serves no release: crates.io answers `"max_stable_version": null` for a crate
 # whose every version is yanked or a prerelease. That is the empty answer, and it
-# is the only way a 200 reaches it. Where the registry does not mean that — the
-# other two never answer null — it is a document this cannot read, and reading it
+# is the only way a 200 reaches it. Where the registry does not mean that —
+# npm never answers null — it is a document this cannot read, and reading it
 # as "nothing published" would end a wait on evidence nobody gave.
 if value is None:
     if null_is_no_release:
@@ -269,17 +270,14 @@ esac
 # a released version, so a body that answered something which is not one is not
 # answered at all.
 #
-# A shape rather than a grammar, deliberately. The three registries do not share
-# one: crates.io and npm serve semantic versions, and PyPI serves PEP 440, which
-# has an epoch (`1!2.0`) and a local segment (`1.0+local.1`) semver does not. A
-# guard restating either would refuse a version a registry really serves — and a
-# refusal is "not answered", which a consumer waits on forever. So what is refused
-# here is what cannot be a version from any of them: empty, not opening with a
-# digit, or carrying a character none of those grammars has. Distinguishing
-# `1.2.3` from `1foo` is the caller's comparison to make, and it has the version
-# to make it with.
+# A shape rather than a grammar, deliberately: restating semver here could refuse a
+# version a registry really serves, and a refusal is "not answered", which a consumer
+# waits on forever. So what is refused is what cannot be a version at all: empty, not
+# opening with a digit, or carrying a character semver has no use for. Distinguishing
+# `1.2.3` from `1foo` is the caller's comparison to make, and it has the version to
+# make it with.
 case "$version" in
-  "" | [!0-9]* | *[!0-9A-Za-z.+!-]*)
+  "" | [!0-9]* | *[!0-9A-Za-z.+-]*)
     refuse "$service answered '$version' for $identifier, which is not a version" \
       "re-ask once the registry answers a version; nothing about a release has been established" ;;
 esac

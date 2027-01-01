@@ -316,8 +316,8 @@ run_case "docs: explain release workflow" ".github/workflows/release.yml" "$vers
 run_case "fix: unrelated documentation" "README.md" "$version"
 run_case "fix: adjust release policy" "release-plz.toml" "$major.$minor.$((patch + 1))"
 run_case "fix: adjust TypeScript package" "sdks/typescript/package.json" "$major.$minor.$((patch + 1))"
-run_case "fix: adjust Python root package" "pyproject.toml" "$major.$minor.$((patch + 1))"
-run_case "fix: adjust Python SDK package" "sdks/python/pyproject.toml" "$major.$minor.$((patch + 1))"
+run_case "fix: adjust the maturin build manifest" "pyproject.toml" "$major.$minor.$((patch + 1))"
+run_case "fix: adjust the unreleased Python SDK package" "sdks/python/pyproject.toml" "$version"
 run_case "fix: adjust release preparation" "scripts/prepare-release-pr.sh" "$major.$minor.$((patch + 1))"
 run_case "fix: adjust version sync" "scripts/set-version.sh" "$major.$minor.$((patch + 1))"
 # What every Release job runs is release tooling too: the one implementation each CD recipe

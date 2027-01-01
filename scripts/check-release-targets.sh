@@ -13,20 +13,22 @@
 # `ONETASKGRAPH_RELEASE_READER_REQUIRED=1` turns that skip into a failure.
 #
 # **The short names.** They are what a consumer in another repository names, and it
-# cannot see this file to notice one moved or a sixth appeared. So the map is
+# cannot see this file to notice one moved or a fourth appeared. So the map is
 # spelled here as well as there, deliberately, and refused in either direction.
 #
 # **The contents.** A hand-written inventory goes stale in silence, so the published
 # set is DERIVED from the release configuration rather than transcribed:
 #
 #   plan   — every package the five CD jobs of .github/workflows/release.yml publish,
-#            as scripts/release_cd.py plans them: the crates, the wheels and SDK
-#            distributions, and the npm packages, each job's own.
+#            as scripts/release_cd.py plans them: the crates and the npm
+#            packages, each job's own.
 #   npm    — the specs scripts/publish-npm.sh publishes, plus the per-platform
 #            carrier manifests under npm/platforms/ that it sends first.
 #
 # It fails both ways: a name published that no target declares or covers, and a name
-# declared or covered that nothing publishes.
+# declared or covered that nothing publishes. What this repository has stopped
+# publishing is held the same way: each such artifact stays recorded as retired, so a
+# consumer still naming it is told what to use instead.
 #
 # Quiet on success. On failure it names each drift and the fix.
 set -euo pipefail
@@ -200,9 +202,9 @@ MAX_PROSE = 400
 
 # The short names other repositories wait on, and the artifact each one is — the
 # whole set, because it is frozen. This is the second spelling the header
-# explains: a consumer names `sdk-pypi` in its own plan and cannot see this file,
+# explains: a consumer names `sdk-npm` in its own plan and cannot see this file,
 # so a short name that moved without moving here is a wait that resolves against
-# nothing, and a sixth name declared here is one nothing was told to wait on.
+# nothing, and a fourth name declared here is one nothing was told to wait on.
 #
 # llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] This map is a
 # restatement with no source to reconcile against, and that is what it is for
@@ -217,11 +219,12 @@ MAX_PROSE = 400
 # go red, so the map cannot drift without this file being edited on purpose.
 EXPECTED_NAMES = {
     "crate": "crate:onetaskgraph",
-    "pypi": "pypi:onetaskgraph-cli",
-    "sdk-pypi": "pypi:onetaskgraph-sdk",
     "npm": "npm:@onetaskgraph/cli",
     "sdk-npm": "npm:@onetaskgraph/sdk",
 }
+# What those consumers could once wait on and no longer can: dropping an entry would leave
+# one of them told only that the name is unknown, never what replaced it.
+EXPECTED_RETIRED = {"pypi:onetaskgraph-cli", "pypi:onetaskgraph-sdk"}
 # llmlint: ignore-end[contracts_have_one_source_or_a_drift_gate]
 
 problems = []
@@ -366,6 +369,15 @@ for position, retired in enumerate(retired_entries, start=1):
         problems.append(f"{where} retires '{identifier}', which [[retired]] #{retired_ids[identifier]} already retires")
     retired_ids[identifier] = position
 
+for identifier in sorted(EXPECTED_RETIRED - set(retired_ids)):
+    problems.append(
+        f"{DECLARATION} does not record '{identifier}' as retired. This repository once "
+        "released it, and its [[retired]] entry is what tells a consumer still naming it "
+        "what to use instead."
+    )
+for identifier in sorted(set(retired_ids) & set(covered)):
+    problems.append(f"{DECLARATION} retires '{identifier}' and covers it under [[target]] #{covered[identifier]}")
+
 probe = declared.get("probe")
 if probe is not None and not isinstance(probe, str):
     problems.append(f"{DECLARATION}'s probe is a {type(probe).__name__} where the schema gives it a path")
@@ -397,7 +409,7 @@ for name in sorted(set(seen_names) - set(EXPECTED_NAMES)):
     problems.append(
         f"{DECLARATION} declares the short name '{name}', and the set is frozen at "
         f"{', '.join(sorted(EXPECTED_NAMES))}. Something else this repository publishes belongs "
-        "in the covers list of the target whose release carries it, not under a sixth name no "
+        "in the covers list of the target whose release carries it, not under a fourth name no "
         "consumer was told to wait on."
     )
 

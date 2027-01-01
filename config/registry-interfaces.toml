@@ -47,7 +47,7 @@ version_path = "crate.max_stable_version"
 decoy_paths = ["crate.max_version", "crate.newest_version", "crate.default_version"]
 # crates.io documents this field as nullable, and null there is the registry
 # itself saying it serves no stable version — the empty answer, not an
-# unreadable one. The other two registries answer 404 instead and never null.
+# unreadable one. npm answers 404 instead and never null.
 null_means_no_release = true
 served_status = 200
 absent_status = 404
@@ -57,32 +57,6 @@ served_body = '''
 '''
 absent_body = '''
 {"errors":[{"detail":"crate `onetaskgraph-absent` does not exist"}]}
-'''
-
-# PyPI. `info.version` is the release the project serves as its current one — the
-# version `pip install <name>` resolves. The per-file `python_version` under
-# `urls` is the neighbour that must not answer for it.
-[[registry]]
-registry = "pypi"
-service = "PyPI"
-documentation = "https://docs.pypi.org/api/json/"
-observed = "2026-08-31"
-observed_from = "https://pypi.org/pypi/onetaskgraph-sdk/json"
-method = "GET"
-url = "https://pypi.org/pypi/{name}/json"
-name_in_url = "verbatim"
-user_agent_required = false
-version_path = "info.version"
-decoy_paths = ["urls.0.python_version"]
-null_means_no_release = false
-served_status = 200
-absent_status = 404
-served_version = "9.9.9"
-served_body = '''
-{"info":{"name":"onetaskgraph-sdk","version":"9.9.9","requires_python":">=3.14","yanked":false},"last_serial":1,"releases":{},"urls":[{"filename":"onetaskgraph_sdk-9.9.9-py3-none-any.whl","packagetype":"bdist_wheel","python_version":"py3"}],"vulnerabilities":[]}
-'''
-absent_body = '''
-{"message": "Not Found"}
 '''
 
 # npm, through the `latest` dist-tag's own document — the version an

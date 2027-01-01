@@ -65,22 +65,20 @@ version="$(cd "$ROOT" && python3 -c 'import json; print(json.load(open("npm/cli/
 tag="v$version"
 
 # The tracked scripts and carrier manifests, so what runs is the tree under review, and one
-# stand-in wheel per released target, named exactly as the plan says maturin names it.
+# stand-in wheel per released target, named exactly as the platform table says maturin names it.
 readonly TREE="$scratch/tree"
 mkdir -p "$TREE" || fatal "could not create $TREE" "check the permissions of \$TMPDIR, then rerun"
 copy_tracked_files "$ROOT" "$TREE" scripts npm/platforms || fatal \
   "could not copy the scripts and carrier manifests into $TREE" "confirm 'git ls-files' answers in $ROOT, then rerun"
-rows="$(cd "$TREE" && "$python_bin" - "$tag" <<'PY' | tr -d '\r'
+rows="$(cd "$TREE" && "$python_bin" - "$version" <<'PY' | tr -d '\r'
 import sys
 sys.path.insert(0, "scripts")
-from release_cd import plan
-for platform in ("linux", "linux-arm64", "macos", "windows"):
-    for artifact in plan(platform, sys.argv[1]):
-        if artifact.kind == "wheel":
-            print(platform, artifact.target, artifact.file)
+from release_products import PLATFORM_TARGETS, cli_wheel_file
+for row in PLATFORM_TARGETS:
+    print(row.platform, row.target, cli_wheel_file(row, sys.argv[1]))
 PY
-)" || fatal "could not read the release plan out of scripts/release_cd.py" "run 'python3 scripts/release_cd.py --platform linux plan --tag $tag' and fix what it reports"
-[ -n "$rows" ] || fatal "the release plan names no wheel" "restore PLATFORM_TARGETS in scripts/release_products.py"
+)" || fatal "could not read the released targets out of scripts/release_products.py" "run 'python3 scripts/release_cd.py --platform linux plan --tag $tag' and fix what it reports"
+[ -n "$rows" ] || fatal "the platform table names no target" "restore PLATFORM_TARGETS in scripts/release_products.py"
 while read -r platform target wheel; do
   "$python_bin" - "$TREE" "$target" "$version" "$wheel" <<'PYWHEEL' || fatal "could not stage the $target stand-in wheel" "check the permissions of \$TMPDIR, then rerun"
 from pathlib import Path
