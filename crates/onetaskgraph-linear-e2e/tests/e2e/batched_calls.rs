@@ -193,45 +193,194 @@ fn five_queries() -> Value {
 
 #[test]
 fn five_searches_are_answered_together_one_request_per_round_of_pages() {
-    let team = Team::holding(searches(), false);
-    let queries = team.batch("find.json", &five_queries());
-    let ran = team.ok(&["task", "find", "team", "--queries", &queries]);
-    let answers = ran.json["answers"].as_array().expect("answers");
-    let by_key = |key: &str| {
-        answers
+    for cache in [false, true] {
+        let team = Team::holding(searches(), cache);
+        let queries = team.batch("find.json", &five_queries());
+        let ran = team.ok(&["task", "find", "team", "--queries", &queries]);
+        let answers = ran.json["answers"].as_array().expect("answers");
+        let by_key = |key: &str| {
+            answers
+                .iter()
+                .find(|answer| answer["key"] == key)
+                .unwrap_or_else(|| panic!("{key} is answered: {}", ran.json))
+        };
+        let mut expected = [
+            ("by-text", vec!["team:W-0", "team:W-1", "team:W-2"]),
+            ("by-metadata", vec!["team:M-0", "team:M-1", "team:M-2"]),
+            ("by-origin", vec!["team:O-0", "team:O-1", "team:O-2"]),
+            ("by-text-and-status", vec!["team:W-2"]),
+            ("matching-nothing", vec![]),
+        ];
+        for (key, ids) in &mut expected {
+            let answer = by_key(key);
+            let mut held = found(answer);
+            held.sort();
+            ids.sort_unstable();
+            assert_eq!(held, *ids, "{key}: {answer}");
+            assert_eq!(answer["complete"], true, "{answer}");
+            assert_eq!(answer["reason"], Value::Null, "{answer}");
+        }
+        // Three of the searches hold more than a page of two: two rounds, each one request carrying
+        // every search still walking — never one request per search.
+        let searched: Vec<&(String, Value)> = ran
+            .sent
             .iter()
-            .find(|answer| answer["key"] == key)
-            .unwrap_or_else(|| panic!("{key} is answered: {}", ran.json))
-    };
-    let mut expected = [
-        ("by-text", vec!["team:W-0", "team:W-1", "team:W-2"]),
-        ("by-metadata", vec!["team:M-0", "team:M-1", "team:M-2"]),
-        ("by-origin", vec!["team:O-0", "team:O-1", "team:O-2"]),
-        ("by-text-and-status", vec!["team:W-2"]),
-        ("matching-nothing", vec![]),
-    ];
-    for (key, ids) in &mut expected {
-        let answer = by_key(key);
-        let mut held = found(answer);
-        held.sort();
-        ids.sort_unstable();
-        assert_eq!(held, *ids, "{key}: {answer}");
-        assert_eq!(answer["complete"], true, "{answer}");
-        assert_eq!(answer["reason"], Value::Null, "{answer}");
+            .filter(|(query, _)| query.contains("issues("))
+            .collect();
+        assert_eq!(searched.len(), 2, "one request per round: {searched:#?}");
+        assert_eq!(
+            onetaskgraph_linear::graphql::unaliased(&searched[0].0).map(|(_, count)| count),
+            Some(5),
+            "the first round carries all five"
+        );
     }
-    // Three of the searches hold more than a page of two: two rounds, each one request carrying
-    // every search still walking — never one request per search.
-    let searched: Vec<&(String, Value)> = ran
+}
+
+#[test]
+fn searches_linear_would_be_sent_alike_are_sent_once_and_each_answers_as_it_does_alone() {
+    for cache in [false, true] {
+        let team = Team::holding(searches(), cache);
+        let queries = [
+            json!({"key": "first", "metadata": {"team.kind": "alpha"}}),
+            json!({"key": "again", "metadata": {"team.kind": "alpha"}}),
+            json!({"key": "by-origin", "origin": "notes:src"}),
+            json!({"key": "once-more", "metadata": {"team.kind": "alpha"}}),
+            json!({"key": "nothing", "text": "nothing holds this"}),
+        ];
+        let find = |queries: &[Value]| {
+            let batch = team.batch(
+                "find.json",
+                &json!({"schema_version": 1, "queries": queries}),
+            );
+            team.ok(&["task", "find", "team", "--queries", &batch])
+        };
+        let together = find(&queries);
+        let asked: Vec<usize> = together
+            .sent
+            .iter()
+            .filter(|(query, _)| query.contains("issues("))
+            .map(|(query, _)| {
+                onetaskgraph_linear::graphql::unaliased(query).map_or(1, |(_, count)| count)
+            })
+            .collect();
+        assert_eq!(
+            asked,
+            [3, 2],
+            "cache {cache}: three searches, then the two with more, each sent once a round"
+        );
+        for (query, answer) in queries
+            .iter()
+            .zip(together.json["answers"].as_array().expect("answers"))
+        {
+            let alone = find(std::slice::from_ref(query));
+            assert_eq!(*answer, alone.json["answers"][0], "cache {cache}: {query}");
+        }
+    }
+}
+
+#[test]
+fn more_searches_than_one_request_holds_are_sent_in_as_few_as_hold_them() {
+    let team = Team::holding(searches(), true);
+    let queries: Vec<Value> = (0..120)
+        .map(|n| json!({"key": format!("q-{n}"), "metadata": {"team.ticket": format!("t-{n}")}}))
+        .collect();
+    let batch = team.batch(
+        "find.json",
+        &json!({"schema_version": 1, "queries": queries}),
+    );
+    let ran = team.ok(&["task", "find", "team", "--queries", &batch]);
+    assert_eq!(ran.json["answers"].as_array().map(Vec::len), Some(120));
+    let held: Vec<usize> = ran
         .sent
         .iter()
-        .filter(|(query, _)| query.contains("issues("))
+        .map(|(query, _)| {
+            onetaskgraph_linear::graphql::unaliased(query).map_or(1, |(_, count)| count)
+        })
         .collect();
-    assert_eq!(searched.len(), 2, "one request per round: {searched:#?}");
-    assert_eq!(
-        onetaskgraph_linear::graphql::unaliased(&searched[0].0).map(|(_, count)| count),
-        Some(5),
-        "the first round carries all five"
-    );
+    assert_eq!(held, [50, 50, 20], "no request holds more than Linear runs");
+}
+
+/// Every file under `directory`, by its path there, as JSON.
+fn kept(directory: &std::path::Path) -> std::collections::BTreeMap<String, Value> {
+    fn walk(
+        root: &std::path::Path,
+        at: &std::path::Path,
+        into: &mut std::collections::BTreeMap<String, Value>,
+    ) {
+        for entry in std::fs::read_dir(at).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(root, &path, into);
+            } else if path
+                .extension()
+                .is_some_and(|extension| extension == "json")
+            {
+                let name = path.strip_prefix(root).expect("inside").to_string_lossy();
+                let text = std::fs::read_to_string(&path).expect("an entry");
+                into.insert(
+                    name.replace('\\', "/"),
+                    serde_json::from_str(&text).expect("an entry is JSON"),
+                );
+            }
+        }
+    }
+    let mut files = std::collections::BTreeMap::new();
+    walk(directory, directory, &mut files);
+    files
+}
+
+#[test]
+fn what_batched_reads_leave_in_the_cache_is_what_single_reads_leave() {
+    let team = Team::holding(searches(), true);
+    let queries = team.batch("find.json", &five_queries());
+    let ids = ["team:W-0", "team:M-1", "team:O-2"];
+    let into = |name: &str| team.sandbox.subdirectory(name);
+    let set = |directory: &std::path::Path| {
+        format!("sources.team.cache.dir={}", directory.to_string_lossy())
+    };
+
+    let (together, alone) = (into("together"), into("alone"));
+    let setting = set(&together);
+    team.ok(&[
+        "--set",
+        &setting,
+        "task",
+        "find",
+        "team",
+        "--queries",
+        &queries,
+    ]);
+    assert!(kept(&together).is_empty(), "a search fills no entry");
+    let ran = team.ok(&[
+        "--set",
+        &setting,
+        "task",
+        "show-many",
+        ids[0],
+        ids[1],
+        ids[2],
+    ]);
+    assert_eq!(ran.sent.len(), 1, "read together: {:?}", ran.sent);
+
+    let setting = set(&alone);
+    for (at, id) in ids.iter().enumerate() {
+        let shown = team.ok(&["--set", &setting, "task", "show", id]);
+        assert_eq!(
+            shown.json["items"], ran.json["details"][at]["items"],
+            "{id} reads alike either way"
+        );
+    }
+    let (together, alone) = (kept(&together), kept(&alone));
+    assert_eq!(together.len(), ids.len(), "{:?}", together.keys());
+    assert_eq!(together, alone);
+
+    // And each is served to a read pinned at the version it holds.
+    let version = ran.json["details"][0]["items"][0]["item"]["version"]
+        .as_str()
+        .expect("a version");
+    let setting = set(&team.sandbox.subdirectory("together"));
+    let pinned = team.ok(&["--set", &setting, "task", "show", ids[0], "--pin", version]);
+    assert!(pinned.sent.is_empty(), "{:?}", pinned.sent);
 }
 
 #[test]
@@ -259,50 +408,55 @@ fn a_search_narrowed_by_nothing_is_refused_by_its_key_reading_nothing() {
 
 #[test]
 fn a_refused_later_page_ends_that_search_alone() {
-    let team = Team::holding(searches(), false);
-    // The plugin narrows by a metadata value as its spelling in the issue's slot.
-    team.workspace.refuse_later_pages_of("alpha");
-    let queries = team.batch("find.json", &five_queries());
-    let ran = team.run(&["task", "find", "team", "--queries", &queries]);
-    assert_eq!(ran.code, Some(4), "{}", ran.json);
-    for answer in ran.json["answers"].as_array().expect("answers") {
-        if answer["key"] == "by-metadata" {
-            assert_eq!(answer["complete"], false, "{answer}");
-            assert!(
-                answer["reason"]
-                    .as_str()
-                    .is_some_and(|reason| reason.contains("page 2")),
-                "the reason names the refused page: {answer}"
-            );
-            assert_eq!(found(answer).len(), 2, "the first page stands: {answer}");
-        } else {
-            assert_eq!(answer["complete"], true, "{answer}");
+    for cache in [false, true] {
+        let team = Team::holding(searches(), cache);
+        // The plugin narrows by a metadata value as its spelling in the issue's slot.
+        team.workspace.refuse_later_pages_of("alpha");
+        let queries = team.batch("find.json", &five_queries());
+        let ran = team.run(&["task", "find", "team", "--queries", &queries]);
+        assert_eq!(ran.code, Some(4), "{}", ran.json);
+        for answer in ran.json["answers"].as_array().expect("answers") {
+            if answer["key"] == "by-metadata" {
+                assert_eq!(answer["complete"], false, "{answer}");
+                assert!(
+                    answer["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("page 2")),
+                    "the reason names the refused page: {answer}"
+                );
+                assert_eq!(found(answer).len(), 2, "the first page stands: {answer}");
+            } else {
+                assert_eq!(answer["complete"], true, "{answer}");
+            }
         }
     }
 }
 
 #[test]
 fn a_search_answering_a_cursor_it_already_followed_is_stopped_there_alone() {
-    let team = Team::holding(searches(), false);
-    // Every later page of the metadata search answers the cursor it was asked from.
-    team.workspace.stall_later_pages_of("alpha");
-    let queries = team.batch("find.json", &five_queries());
-    let ran = team.run(&["task", "find", "team", "--queries", &queries]);
-    assert_eq!(ran.code, Some(4), "{}", ran.json);
-    for answer in ran.json["answers"].as_array().expect("answers") {
-        if answer["key"] == "by-metadata" {
-            assert_eq!(answer["complete"], false, "{answer}");
-            assert!(
-                answer["reason"].as_str().is_some_and(
-                    |reason| reason.contains("page 2") && reason.contains("already followed")
-                ),
-                "the reason names the page and its repeated cursor: {answer}"
-            );
-            // Both pages' rows stand: the second's own rows were read, and only its cursor
-            // was not followed.
-            assert_eq!(found(answer).len(), 3, "both pages' rows stand: {answer}");
-        } else {
-            assert_eq!(answer["complete"], true, "{answer}");
+    for cache in [false, true] {
+        let team = Team::holding(searches(), cache);
+        // Every later page of the metadata search answers the cursor it was asked from.
+        team.workspace.stall_later_pages_of("alpha");
+        let queries = team.batch("find.json", &five_queries());
+        let ran = team.run(&["task", "find", "team", "--queries", &queries]);
+        assert_eq!(ran.code, Some(4), "{}", ran.json);
+        for answer in ran.json["answers"].as_array().expect("answers") {
+            if answer["key"] == "by-metadata" {
+                assert_eq!(answer["complete"], false, "{answer}");
+                assert!(
+                    answer["reason"]
+                        .as_str()
+                        .is_some_and(|reason| reason.contains("page 2")
+                            && reason.contains("already followed")),
+                    "the reason names the page and its repeated cursor: {answer}"
+                );
+                // Both pages' rows stand: the second's own rows were read, and only its cursor
+                // was not followed.
+                assert_eq!(found(answer).len(), 3, "both pages' rows stand: {answer}");
+            } else {
+                assert_eq!(answer["complete"], true, "{answer}");
+            }
         }
     }
 }

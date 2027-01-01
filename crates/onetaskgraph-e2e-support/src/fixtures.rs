@@ -2785,9 +2785,10 @@ impl GitHubBoardFields {
         board.find(&json!(id))["parent_index_omits"] = json!(true);
     }
 
-    /// Stop this board's issue search at [`GITHUB_SEARCH_LIMIT`] results, as GitHub's stops.
-    pub fn stop_the_search_at_its_limit(&self) {
-        self.board.lock().unwrap().search_stops = true;
+    /// Whether this board's issue search stops at [`GITHUB_SEARCH_LIMIT`] results, as GitHub's
+    /// does — not, for a journey comparing with what reading every item there is would answer.
+    pub fn stop_the_search_at_its_limit(&self, stops: bool) {
+        self.board.lock().unwrap().search_stops = stops;
     }
 
     /// Answer none of the requests carrying `document` until `count` of them have arrived: what

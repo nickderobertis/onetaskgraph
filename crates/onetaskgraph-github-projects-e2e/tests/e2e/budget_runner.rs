@@ -614,6 +614,208 @@ fn the_open_list_report_hands_over_the_recorded_figure_and_refuses_another_workl
     }
 }
 
+// llmlint: ignore-block[tests_assert_real_behavior] A report-only command entry point budgets.yaml selects, which reports nothing without ONEBUDGETSPEC_BUDGET_ID; `the_listing_and_copy_reports_hand_over_their_figures_and_refuse_another_recording` below asserts what it hands over and refuses.
+// llmlint: ignore-block[budget_commands_measure_directly] Every budget of this crate selects its own report-only entry here, the harness-runner convention it landed with (report_visibility_reads, report_metadata_fields), and the task registering this one names this entry. It reads only the telemetry `unscoped_list.rs` recorded during the crate's ordinary test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
+#[test]
+fn report_unscoped_list() {
+    let Some(budget) = selected() else {
+        return;
+    };
+    let (value, detail) = unscoped_list_figure(&budget).unwrap_or_else(|error| refuse(&error));
+    hand_over(value, &detail);
+}
+// llmlint: ignore-end[budget_commands_measure_directly]
+// llmlint: ignore-end[tests_assert_real_behavior]
+
+/// What `unscoped_list.rs` recorded for `budget`, refused unless it is that journey's recording of
+/// the two listings — each its own seconds and its phases' recorded milliseconds added up — and
+/// its figure the slower of the two.
+fn unscoped_list_figure(budget: &str) -> Result<(f64, String), String> {
+    let value = recorded(budget)?;
+    if value["workload"].as_str() != Some(super::unscoped_list::WORKLOAD) {
+        return Err("the recording is not of the unscoped listings' workload".into());
+    }
+    let commands = value["commands"].as_array().ok_or("missing the commands")?;
+    let named: Vec<&str> = commands
+        .iter()
+        .map(|command| command["command"].as_str().unwrap_or_default())
+        .collect();
+    if named != ["document list", "project list"] {
+        return Err(format!("the recording's commands are {named:?}"));
+    }
+    let mut slowest: f64 = 0.0;
+    for command in commands {
+        let own = command["own_seconds"]
+            .as_f64()
+            .filter(|own| own.is_finite() && *own > 0.0)
+            .ok_or("a command without seconds of its own")?;
+        let mut waited = 0;
+        for phase in command["phases"].as_array().ok_or("missing the phases")? {
+            if phase["requests"].as_u64().is_none_or(|sent| sent == 0) {
+                return Err("a phase without a request".into());
+            }
+            waited += phase["millis"]
+                .as_u64()
+                .ok_or("a phase without a whole number of milliseconds")?;
+        }
+        let seconds = own + waited as f64 / 1_000.0;
+        if command["seconds"]
+            .as_f64()
+            .is_none_or(|recorded| (recorded - seconds).abs() > 1e-6)
+        {
+            return Err("a command's seconds are not its own and its phases' added up".into());
+        }
+        slowest = slowest.max(seconds);
+    }
+    let figure = value["value"].as_f64().ok_or("missing figure")?;
+    if (figure - slowest).abs() > 1e-6 {
+        return Err(format!(
+            "the figure {figure} is not the slower command's, {slowest}"
+        ));
+    }
+    let detail = value["detail"].as_str().ok_or("missing detail")?.to_owned();
+    Ok((figure, detail))
+}
+
+// llmlint: ignore-block[tests_assert_real_behavior] A report-only command entry point budgets.yaml selects, which reports nothing without ONEBUDGETSPEC_BUDGET_ID; `the_listing_and_copy_reports_hand_over_their_figures_and_refuse_another_recording` below asserts what it hands over and refuses.
+// llmlint: ignore-block[budget_commands_measure_directly] Every budget of this crate selects its own report-only entry here, the harness-runner convention it landed with (report_visibility_reads, report_metadata_fields), and the task registering this one names this entry. It reads only the telemetry `copy_repositories.rs` recorded during the crate's ordinary test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
+#[test]
+fn report_copy_many_repositories() {
+    let Some(budget) = selected() else {
+        return;
+    };
+    let (value, detail) =
+        copy_many_repositories_figure(&budget).unwrap_or_else(|error| refuse(&error));
+    hand_over(value, &detail);
+}
+// llmlint: ignore-end[budget_commands_measure_directly]
+// llmlint: ignore-end[tests_assert_real_behavior]
+
+/// What `copy_repositories.rs` recorded for `budget`, refused unless it is that journey's
+/// recording of the copy, naming each request its figure counts.
+fn copy_many_repositories_figure(budget: &str) -> Result<(f64, String), String> {
+    let value = recorded(budget)?;
+    if value["workload"].as_str() != Some(super::copy_repositories::WORKLOAD)
+        || value["tasks"].as_u64() != Some(super::copy_repositories::TASKS as u64)
+    {
+        return Err("the recording is not of the many-repository copy's workload".into());
+    }
+    let requests = value["requests"]
+        .as_array()
+        .filter(|requests| requests.iter().all(Value::is_string))
+        .ok_or("missing the name of each request")?;
+    let figure = value["value"]
+        .as_u64()
+        .ok_or("missing whole-number figure")?;
+    if figure != requests.len() as u64 {
+        return Err(format!(
+            "the figure {figure} is not the {} requests named",
+            requests.len()
+        ));
+    }
+    let detail = value["detail"].as_str().ok_or("missing detail")?.to_owned();
+    let figure = u32::try_from(figure).map_err(|_| "figure out of range")?;
+    Ok((f64::from(figure), detail))
+}
+
+#[test]
+fn the_listing_and_copy_reports_hand_over_their_figures_and_refuse_another_recording() {
+    use onetaskgraph_e2e_support::common::Sandbox;
+    let sandbox = Sandbox::new();
+    let directory = sandbox.subdirectory("unscoped-and-repositories");
+    let run = |entry: &str, budget: &str, recorded: Option<&Value>| {
+        let path = onetaskgraph_e2e_support::telemetry::file_in(&directory, budget);
+        let _ = std::fs::remove_file(&path);
+        if let Some(recorded) = recorded {
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(&path, recorded.to_string()).unwrap();
+        }
+        let result = directory.join("result.json");
+        let _ = std::fs::remove_file(&result);
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([entry, "--exact", "--nocapture"])
+            .env("GITHUB_ASSET_TELEMETRY_DIR", &directory)
+            .env("ONEBUDGETSPEC_BUDGET_ID", budget)
+            .env("ONEBUDGETSPEC_RESULT", &result)
+            .output()
+            .unwrap();
+        (output, std::fs::read_to_string(&result).ok())
+    };
+    let command = |name: &str, millis: u64| {
+        json!({"command": name, "own_seconds": 0.5, "seconds": 0.5 + millis as f64 / 1_000.0,
+               "phases": [{"phase": "first page", "requests": 1, "points": 1, "millis": millis}]})
+    };
+    let listing = json!({"budget": super::unscoped_list::BUDGET, "value": 9.5,
+        "workload": super::unscoped_list::WORKLOAD, "detail": "two listings",
+        "commands": [command("document list", 4_000), command("project list", 9_000)]});
+    let copy = json!({"budget": super::copy_repositories::BUDGET, "value": 2,
+        "workload": super::copy_repositories::WORKLOAD, "detail": "two requests",
+        "tasks": super::copy_repositories::TASKS, "requests": ["reading", "creating"]});
+    let bent = |whole: &Value, at: &str, value: Value| {
+        let mut bent = whole.clone();
+        *bent.pointer_mut(at).expect("a member") = value;
+        bent
+    };
+    for (entry, budget, valid, figure, refused) in [
+        (
+            "budget_runner::report_unscoped_list",
+            super::unscoped_list::BUDGET,
+            &listing,
+            9.5,
+            vec![
+                (
+                    bent(&listing, "/workload", json!("another")),
+                    "listings' workload",
+                ),
+                (
+                    bent(&listing, "/value", json!(4.5)),
+                    "is not the slower command's",
+                ),
+                (
+                    bent(&listing, "/commands/0/phases/0/millis", json!(1)),
+                    "added up",
+                ),
+                (
+                    bent(&listing, "/commands/0/command", json!("task list")),
+                    "the recording's commands",
+                ),
+            ],
+        ),
+        (
+            "budget_runner::report_copy_many_repositories",
+            super::copy_repositories::BUDGET,
+            &copy,
+            2.0,
+            vec![
+                (
+                    bent(&copy, "/workload", json!("another")),
+                    "copy's workload",
+                ),
+                (bent(&copy, "/tasks", json!(1)), "copy's workload"),
+                (bent(&copy, "/value", json!(1)), "requests named"),
+            ],
+        ),
+    ] {
+        let (output, result) = run(entry, budget, Some(valid));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let handed: Value = serde_json::from_str(&result.expect("a figure")).unwrap();
+        assert_eq!(handed["value"], figure, "{handed}");
+        let absent = (None, "no telemetry");
+        for (recorded, message) in
+            std::iter::once(absent).chain(refused.iter().map(|(bent, why)| (Some(bent), *why)))
+        {
+            let (output, result) = run(entry, budget, recorded);
+            let said = String::from_utf8_lossy(&output.stderr);
+            assert!(!output.status.success() && result.is_none(), "{message}");
+            assert!(said.contains(message), "{message}: {said}");
+        }
+    }
+}
+
 // llmlint: ignore-block[tests_assert_real_behavior] A report-only command entry point budgets.yaml selects, which reports nothing without ONEBUDGETSPEC_BUDGET_ID; `the_project_copy_back_report_hands_over_the_recorded_figure_and_refuses_another_workload` below asserts what it hands over and refuses.
 // llmlint: ignore-block[budget_commands_measure_directly] Every budget of this crate selects its own report-only entry here, the harness-runner convention it landed with (report_visibility_reads, report_metadata_fields), and the task registering this one names that pattern. It reads only the telemetry `copy_back_cost.rs` recorded during the crate's ordinary test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
 #[test]

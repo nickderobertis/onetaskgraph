@@ -6,6 +6,7 @@
 use std::path::PathBuf;
 
 use onetaskgraph_github_projects::{FIELD_CLEAR_SLOTS, FIELD_WRITE_SLOTS, graphql};
+use onetaskgraph_plugin_api as api;
 use serde_json::{Value, json};
 
 use crate::common::{Sandbox, stderr, stdout};
@@ -1203,4 +1204,283 @@ fn task_create_lands_a_list_and_a_map_on_their_text_fields_as_a_string_create_wo
         (spent[1].requests, spent[1].operations),
         "a list and a map against the strings rendering the same: {spent:?}"
     );
+}
+
+/// The real plugin's own source, kept in hand while an engine drives it: what a caller that
+/// adopted a source asks its board fields of once the engine has read through it.
+struct Kept(std::sync::Arc<dyn api::TaskSource>);
+
+#[async_trait::async_trait]
+impl api::TaskSource for Kept {
+    fn kind(&self) -> &'static str {
+        self.0.kind()
+    }
+    fn capabilities(&self) -> api::Capabilities {
+        self.0.capabilities()
+    }
+    fn order_versions(&self, a: &str, b: &str) -> Option<std::cmp::Ordering> {
+        self.0.order_versions(a, b)
+    }
+    fn version_coverage(&self) -> api::VersionCoverage {
+        self.0.version_coverage()
+    }
+    fn projected_locations(&self) -> Vec<(String, Vec<String>)> {
+        self.0.projected_locations()
+    }
+    fn projected_fields(&self, task: &api::NativeId) -> Vec<api::ProjectedField> {
+        self.0.projected_fields(task)
+    }
+    async fn health(&self) -> Result<api::Health, api::SourceError> {
+        self.0.health().await
+    }
+    async fn get_task(&self, id: &api::NativeId) -> Result<Option<api::Task>, api::SourceError> {
+        self.0.get_task(id).await
+    }
+    async fn get_task_details(
+        &self,
+        ids: &[api::NativeId],
+        comments: Option<&api::PageRequest>,
+    ) -> Vec<Result<Option<api::TaskDetailRead>, api::SourceError>> {
+        self.0.get_task_details(ids, comments).await
+    }
+    async fn task_assets(&self, id: &api::NativeId) -> Result<Vec<api::Asset>, api::SourceError> {
+        self.0.task_assets(id).await
+    }
+    async fn get_project(
+        &self,
+        id: &api::NativeId,
+    ) -> Result<Option<api::Project>, api::SourceError> {
+        self.0.get_project(id).await
+    }
+    async fn query_tasks(
+        &self,
+        query: &api::TaskQuery,
+        page: &api::PageRequest,
+    ) -> Result<api::Page<api::Task>, api::SourceError> {
+        self.0.query_tasks(query, page).await
+    }
+    async fn query_projects(
+        &self,
+        query: &api::ProjectQuery,
+        page: &api::PageRequest,
+    ) -> Result<api::Page<api::Project>, api::SourceError> {
+        self.0.query_projects(query, page).await
+    }
+    async fn labels(
+        &self,
+        page: &api::PageRequest,
+    ) -> Result<api::Page<api::Label>, api::SourceError> {
+        self.0.labels(page).await
+    }
+    async fn task_dependencies(
+        &self,
+        id: &api::NativeId,
+        direction: api::Direction,
+        page: &api::PageRequest,
+    ) -> Result<api::Page<api::DependencyEdge>, api::SourceError> {
+        self.0.task_dependencies(id, direction, page).await
+    }
+    async fn project_dependencies(
+        &self,
+        id: &api::NativeId,
+        direction: api::Direction,
+        page: &api::PageRequest,
+    ) -> Result<api::Page<api::DependencyEdge>, api::SourceError> {
+        self.0.project_dependencies(id, direction, page).await
+    }
+}
+
+/// A fresh engine over the sandbox's board, behind the cache its configuration names when it
+/// names one, and the plugin's own source beneath both.
+fn fresh(
+    sandbox: &Sandbox,
+) -> (
+    onetaskgraph_core::Engine,
+    std::sync::Arc<dyn api::TaskSource>,
+) {
+    use onetaskgraph_plugin_api::SourcePlugin as _;
+    let environment = onetaskgraph_core::Environment::from_pairs([(
+        "XDG_CONFIG_HOME",
+        sandbox.config_home().to_string_lossy().into_owned(),
+    )]);
+    let loaded = onetaskgraph_core::config::load(
+        &sandbox.project(),
+        &environment,
+        &onetaskgraph_core::config::Layer::default(),
+    )
+    .expect("the configuration loads");
+    let name = api::SourceName::new("board").expect("a name");
+    let source: std::sync::Arc<dyn api::TaskSource> = std::sync::Arc::from(
+        onetaskgraph_github_projects::Plugin
+            .build(
+                &name,
+                loaded.config.sources()[&name].config(),
+                &loaded.secrets,
+            )
+            .expect("the source builds"),
+    );
+    let engine = onetaskgraph_core::Engine::new_cached(
+        vec![onetaskgraph_core::ConfiguredSource::Ready(
+            onetaskgraph_core::ResolvedSource::adopt(name.clone(), Box::new(Kept(source.clone()))),
+        )],
+        vec![name],
+        onetaskgraph_core::cache::locations(&loaded.config),
+    );
+    (engine, source)
+}
+
+#[test]
+fn a_read_of_a_few_tickets_answers_their_board_fields_listing_nothing_with_the_cache_on_and_off() {
+    const TICKETS: [&str; 3] = ["F-1", "F-2", "F-3"];
+    for cache in [false, true] {
+        let sandbox = Sandbox::new();
+        let items = (1..=60)
+            .map(|n| {
+                json!({"item":format!("ITEM-F-{n}"),"id":format!("F-{n}"),"type":"Issue",
+                    "title":format!("Follow-up {n}"),"body":"Seen twice.","state":"OPEN",
+                    "reason":null,"parent":null,"repo":"nickderobertis/onetaskgraph",
+                    "status":"Todo","origin":"","labels":[]})
+            })
+            .collect();
+        let (mut config, board) =
+            onetaskgraph_e2e_support::fixtures::github_projects_with_items(&sandbox, items);
+        for field in ["Host", "Owning runs"] {
+            board.with_text_field(field);
+        }
+        config["metadata_fields"] = json!([
+            {"field": "Host", "key": "orchestrator.follow-up", "path": ["host"]},
+            {"field": "Owning runs", "key": "orchestrator.follow-up", "path": ["owning_runs"]},
+        ]);
+        sandbox.project_document(
+            &json!({"sources": {"board": {"plugin": "github-projects", "config": config,
+                                          "cache": {"enabled": cache,
+                                                    "dir": sandbox.subdirectory("cache")}}}})
+            .to_string(),
+        );
+        board.set_text_of("F-1", "Host", Some("workstation-1"));
+        board.set_text_of("F-1", "Owning runs", Some("run-a\nrun-b"));
+        board.set_text_of("F-2", "Host", Some("workstation-1"));
+        let run = |arguments: &[&str]| -> Value {
+            let output = sandbox
+                .command()
+                .args(arguments)
+                .assert()
+                .get_output()
+                .clone();
+            assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+            serde_json::from_str(&stdout(&output)).expect("JSON")
+        };
+
+        // An earlier process reads the three, filling the cache when there is one; then a person
+        // moves F-2 to another host on the board.
+        let earlier = run(&[
+            "task",
+            "show-many",
+            "board:F-1",
+            "board:F-2",
+            "board:F-3",
+            "--json",
+        ]);
+        let host = |detail: &Value| detail["items"][0]["projected"][0]["text"].clone();
+        assert_eq!(host(&earlier["details"][1]), "workstation-1");
+        board.set_text_of("F-2", "Host", Some("workstation-2"));
+
+        let before = board.served().len();
+        let (engine, source) = fresh(&sandbox);
+        let ids = TICKETS.map(|id| onetaskgraph_core::GlobalId {
+            source: api::SourceName::new("board").expect("a name"),
+            native: api::NativeId(id.to_owned()),
+        });
+        let read = tokio::runtime::Runtime::new()
+            .expect("a runtime")
+            .block_on(engine.task_details(&ids, false));
+        let answered: Vec<Value> = read
+            .details
+            .iter()
+            .map(|detail| {
+                let [task] = detail.response.items.as_slice() else {
+                    panic!("one task: {detail:?}");
+                };
+                serde_json::to_value(task.projected.as_ref().expect("its board fields"))
+                    .expect("JSON")
+            })
+            .collect();
+        assert_eq!(answered[1][0]["text"], "workstation-2", "the person's edit");
+        assert_eq!(
+            answered[2][0]["text"],
+            Value::Null,
+            "a field holding nothing"
+        );
+        // Then the source itself, asked of the very tickets that read named.
+        for (id, fields) in TICKETS.iter().zip(&answered) {
+            let asked = source.projected_fields(&api::NativeId((*id).to_owned()));
+            assert_eq!(serde_json::to_value(asked).expect("JSON"), *fields, "{id}");
+        }
+        // Nothing was listed to learn any of it: only the tickets asked for were read.
+        for (document, variables) in &board.served()[before..] {
+            use onetaskgraph_github_projects::graphql;
+            assert!(
+                [
+                    graphql::ISSUE,
+                    graphql::ISSUE_DETAIL,
+                    graphql::ISSUE_DETAILS
+                ]
+                .contains(&document.as_str()),
+                "cache {cache}: {document}"
+            );
+            assert!(
+                variables
+                    .as_object()
+                    .expect("variables")
+                    .iter()
+                    .filter(|(name, _)| name.starts_with("id"))
+                    .all(|(_, id)| TICKETS.contains(&id.as_str().unwrap_or_default())),
+                "{variables}"
+            );
+        }
+
+        // What a listing narrowed by the field gives each, from processes that read nothing else.
+        for (at, host) in [(0, "workstation-1"), (1, "workstation-2")] {
+            let narrowing = format!("orchestrator.follow-up/host={host}");
+            let listed = run(&[
+                "task",
+                "list",
+                "--source",
+                "board",
+                "--projected",
+                &narrowing,
+                "--json",
+            ]);
+            let items = listed["items"].as_array().expect("items");
+            let ticket = items
+                .iter()
+                .find(|item| item["id"] == format!("board:{}", TICKETS[at]))
+                .unwrap_or_else(|| panic!("{host}: {listed}"));
+            assert_eq!(ticket["projected"], answered[at], "cache {cache}");
+        }
+
+        // A read pinned to the version the engine read is answered from the cache, when there is
+        // one, by a process that has read nothing of the ticket — its fields with it.
+        let version = read.details[1].response.items[0].item.version.as_deref();
+        let pinned = before_and_sent(&board, || {
+            run(&[
+                "task",
+                "show-many",
+                "board:F-2",
+                "--no-comments",
+                "--pin",
+                &format!("board:F-2={}", version.expect("a version")),
+                "--json",
+            ])
+        });
+        assert_eq!(host(&pinned.0["details"][0]), "workstation-2");
+        assert_eq!(pinned.1, usize::from(!cache), "cache {cache}");
+    }
+}
+
+/// What `run` answers, and how many requests the board was sent for it.
+fn before_and_sent(board: &GitHubBoardFields, run: impl FnOnce() -> Value) -> (Value, usize) {
+    let before = board.served().len();
+    let answered = run();
+    (answered, board.served().len() - before)
 }
