@@ -330,7 +330,7 @@ widens the answer. Neither read is a page of the whole board.
 `project list --search`, and `document list --search` without `--project P` — `--no-project`
 included — are the same board-scoped search, each candidate confirmed by its kind and by the
 substring rule, and narrow the same way: whole words only, so `ship` does not find a project
-titled `Shipment plan`, and no board draft — a draft titled as a design document included — is
+titled `Shipment plan`, and no board draft — a draft recorded as a document included — is
 ever returned. A text with no letter or digit, such as `--`, is refused there before anything
 is sent. `document list --project P --search` sends no search: it reads that project's
 sub-issues and matches the text inside words too, as before.

@@ -246,7 +246,7 @@ and will not accept:
 A document is the one row that holds nothing at either end, and that is the contract
 rather than a limit of this backend: a document is not work, so it takes part in no
 dependency graph. A write naming a dependency for one is refused, and a board relationship
-this source finds pointing at a design issue is refused by name too — reporting it as a
+this source finds pointing at a document's issue is refused by name too — reporting it as a
 task or as a project would name an id no task or project read of that source can find.
 
 ### The opaque far end
