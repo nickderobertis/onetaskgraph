@@ -134,8 +134,8 @@ def declaration(name):
     return re.search(rf'pub const {name}: &str = "([^"]+)"', SOURCE)[1]
 
 BOARD_OWNER = declaration('BOARD_OWNER')
-# The plugin's document prefix, read from its one declaration like the names above.
-DESIGN = re.search(r"pub const DESIGN_TITLE_PREFIX: &'static str = \"([^\"]+)\"", (ROOT / 'crates/onetaskgraph-plugin-api/src/work.rs').read_text(encoding="utf-8"))[1]
+# The label the lane's documents carry, which a release before its title templates put on all.
+DOCUMENT_LABEL = declaration('DOCUMENT_LABEL')
 BOARD_NUMBER = int(re.search(r'pub const BOARD_NUMBER: u32 = (\d+);', SOURCE)[1])
 # The entry point's exit statuses, as its module documentation states them.
 FAILED, REFUSED, DECLINED = 1, 2, 3
@@ -302,7 +302,7 @@ class Github:
 
     def artifact(self, repository: Repository, stamp: str, design: bool = False, run: int | None = None) -> IssueId:
         identity = IssueId(f'{repository}:{len(self.issues[repository])}')
-        title = (DESIGN if design else '') + TITLE + stamp
+        title = (DOCUMENT_LABEL if design else '') + TITLE + stamp
         issue = {'node_id': identity, 'title': title}
         self.issues[repository].append(issue)
         self.items.append({'id': ItemId('item:' + identity), 'content': {'__typename': 'Issue', 'title': title, 'repository': {'nameWithOwner': repository}}})
@@ -1164,7 +1164,7 @@ class Journeys(unittest.TestCase):
 
     def test_exact_grammar_and_other_repository_survive(self):
         state = Github()
-        for title in ('Feature request', TITLE, TITLE + 'ci-01-1-1', 'copy of ' + DESIGN + TITLE + '1-1-1'):
+        for title in ('Feature request', TITLE, TITLE + 'ci-01-1-1', 'copy of ' + DOCUMENT_LABEL + TITLE + '1-1-1'):
             state.issues[SCRATCH].append({'node_id': title, 'title': title})
         state.labels[SCRATCH].append({'name': LABEL + 'malformed'})
         state.items.append({'id': 'foreign', 'content': {'__typename': 'Issue', 'title': TITLE + '1-1-1', 'repository': {'nameWithOwner': 'other/repository'}}})

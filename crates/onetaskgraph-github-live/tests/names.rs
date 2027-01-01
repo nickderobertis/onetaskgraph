@@ -25,25 +25,23 @@ fn the_widest_stamp_of_either_form_fits_a_github_label_and_title() {
 }
 
 #[test]
-fn a_title_or_label_names_a_stamp_only_with_the_callers_prefix() {
-    // The caller supplies its document prefix; the plugin lane tests its own constant.
-    let design = "document: ";
+fn a_title_or_label_names_a_stamp_only_with_the_lanes_own_prefixes() {
     assert_eq!(
-        titled_stamp("onetaskgraph live cleanup ci-1-1-1", design),
+        titled_stamp("onetaskgraph live cleanup ci-1-1-1"),
         Some("ci-1-1-1")
     );
     assert_eq!(
-        titled_stamp("document: onetaskgraph live cleanup 4-5-6", design),
+        titled_stamp("DESIGN: onetaskgraph live cleanup 4-5-6"),
         Some("4-5-6")
     );
     for foreign in [
         "onetaskgraph live cleanup",
         "copy of onetaskgraph live cleanup ci-1-1-1",
-        "document: document: onetaskgraph live cleanup ci-1-1-1",
-        "copy of document: onetaskgraph live cleanup ci-1-1-1",
+        "DESIGN: DESIGN: onetaskgraph live cleanup ci-1-1-1",
+        "copy of DESIGN: onetaskgraph live cleanup ci-1-1-1",
         "an ordinary feature",
     ] {
-        assert_eq!(titled_stamp(foreign, design), None, "{foreign:?}");
+        assert_eq!(titled_stamp(foreign), None, "{foreign:?}");
     }
     assert_eq!(labelled_stamp("otg-live-ci-1-1-1"), Some("ci-1-1-1"));
     assert_eq!(labelled_stamp("bug"), None);

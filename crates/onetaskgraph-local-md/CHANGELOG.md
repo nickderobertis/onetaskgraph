@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-local-md-v0.22.0...onetaskgraph-local-md-v0.23.0) - 2027-01-01
+
+### Added
+
+- *(documents)* [**breaking**] title a document in a tracker from its own title template ([#4273](https://github.com/nickderobertis/onetaskgraph/pull/4273))
+
 ## [0.21.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-local-md-v0.20.4...onetaskgraph-local-md-v0.21.0) - 2026-12-21
 
 ### Added

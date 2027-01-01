@@ -20,6 +20,8 @@ pub struct MigratedItem {
     /// The superseded form the item was held in, as its plugin names it — `html-comment-slot`,
     /// say.
     pub from: String,
+    /// Its title as its tracker shows it, where the sweep found the item by its title.
+    pub title: Option<String>,
 }
 
 impl MigratedItem {
@@ -30,8 +32,23 @@ impl MigratedItem {
             kind,
             id,
             from: from.into(),
+            title: None,
         }
     }
+
+    /// The issue `id`, titled `title` as its tracker shows it, whose title alone says it holds a
+    /// document: what
+    /// [`TaskSource::record_document_titles`](crate::TaskSource::record_document_titles) finds.
+    #[must_use]
+    pub fn titled_document(id: NativeId, title: impl Into<String>) -> Self {
+        Self {
+            title: Some(title.into()),
+            ..Self::new(MetadataRecord::Document, id, Self::TITLED_DOCUMENT)
+        }
+    }
+
+    /// What [`Self::from`] says of an issue held as a document by its title alone.
+    pub const TITLED_DOCUMENT: &'static str = "titled-document";
 }
 
 /// One item a sweep found in a superseded form and could not rewrite.

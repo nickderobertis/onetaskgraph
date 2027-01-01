@@ -325,6 +325,19 @@ fn cause(error: &EngineError) -> (String, Option<SourceName>, Option<&SourceErro
         EngineError::MalformedProvenance { .. } => ("malformed-provenance".to_owned(), None, None),
         EngineError::StaleOrigin { .. } => ("stale-origin".to_owned(), None, None),
         EngineError::StaleLink { .. } => ("stale-link".to_owned(), None, None),
+        EngineError::DocumentUnrecorded { destination, .. } => (
+            "document-unrecorded".to_owned(),
+            Some(destination.clone()),
+            None,
+        ),
+        EngineError::TitleTemplateAddsNothing { .. } => {
+            ("title-template-adds-nothing".to_owned(), None, None)
+        }
+        EngineError::ExceptElsewhere { source_name, .. } => (
+            "except-elsewhere".to_owned(),
+            Some(source_name.clone()),
+            None,
+        ),
         EngineError::TargetTaskWith { .. } => ("target-task-with".to_owned(), None, None),
         EngineError::TargetTaskNeedsOne => ("target-task-needs-one".to_owned(), None, None),
         EngineError::TargetNativeNeedsOne { .. } => {

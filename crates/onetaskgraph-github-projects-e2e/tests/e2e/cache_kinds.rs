@@ -12,7 +12,8 @@
 
 use std::path::{Path, PathBuf};
 
-use onetaskgraph_github_projects::{DESIGN_TITLE_PREFIX, graphql};
+use onetaskgraph_e2e_support::fixtures::labelled;
+use onetaskgraph_github_projects::graphql;
 use serde_json::{Value, json};
 
 use crate::cache::Cached;
@@ -28,6 +29,15 @@ fn read_by_id(kind: &str) -> &'static str {
     } else {
         READ_BY_ID
     }
+}
+
+/// The issue `native` recorded as a document on the board, as a migration records one.
+fn record_as_document(cached: &Cached, native: &str) {
+    cached.board.set_metadata(
+        native,
+        "onetaskgraph.title_template",
+        json!(labelled("{{ title }}")),
+    );
 }
 
 /// `<kind> show <id>`, pinned to `pin` when one is given.
@@ -68,7 +78,7 @@ pub(crate) fn listed(cached: &Cached, kind: &str, id: &str) -> String {
         .to_owned()
 }
 
-/// Every entry file the cache holds under its `directory` — `projects-v7`, `documents-v7`,
+/// Every entry file the cache holds under its `directory` — `projects-v8`, `documents-v8`,
 /// `tasks` — of `dir`.
 pub(crate) fn kind_entries(dir: &Path, directory: &str) -> Vec<PathBuf> {
     let Ok(listed) = std::fs::read_dir(dir.join(directory)) else {
@@ -105,7 +115,7 @@ fn a_pinned_project_read_is_answered_from_its_entry_and_a_newer_pin_from_the_boa
     let held = version(&first);
     assert!(held.starts_with(onetaskgraph_github_projects::change_token::PREFIX));
     assert_eq!(
-        kind_entries(&cache_dir(&cached).expect("a cache"), "projects-v7").len(),
+        kind_entries(&cache_dir(&cached).expect("a cache"), "projects-v8").len(),
         1
     );
 
@@ -159,7 +169,7 @@ fn a_pinned_document_read_serves_its_fields_and_manifest_from_its_entry() {
 
     cached
         .board
-        .edit_body("D-1", "the engine core, reviewed again");
+        .edit_text("D-1", "the engine core, reviewed again");
     let newer = listed(&cached, "document", "board:D-1");
     let (current, sent) = show(&cached, "document", "board:D-1", Some(&newer));
     assert_eq!(sent, [read_by_id("document")], "a newer pin misses");
@@ -212,7 +222,7 @@ fn an_item_read_too_soon_after_its_change_gives_no_token_and_fills_no_entry() {
         );
     }
     let dir = cache_dir(&cached);
-    for directory in ["projects-v7", "documents-v7"] {
+    for directory in ["projects-v8", "documents-v8"] {
         assert!(
             dir.as_deref()
                 .is_none_or(|dir| kind_entries(dir, directory).is_empty()),
@@ -235,7 +245,7 @@ fn a_listing_of_any_kind_fills_no_entry() {
         ]);
     }
     let dir = cache_dir(&cached);
-    for directory in ["tasks", "projects-v7", "documents-v7", "edges-v7"] {
+    for directory in ["tasks", "projects-v8", "documents-v8", "edges-v8"] {
         assert!(
             dir.as_deref()
                 .is_none_or(|dir| kind_entries(dir, directory).is_empty()),
@@ -250,7 +260,7 @@ fn an_entry_a_release_before_gh3_left_is_read_again_rather_than_served() {
     let (first, _) = show(&cached, "project", "board:P-1", None);
     let held = version(&first);
     let dir = cache_dir(&cached).expect("a cache");
-    let entry = kind_entries(&dir, "projects-v7").remove(0);
+    let entry = kind_entries(&dir, "projects-v8").remove(0);
     // What 0.6.0 would have keyed it on: the gh2 spelling of the same parts.
     let rest = held
         .strip_prefix(onetaskgraph_github_projects::change_token::PREFIX)
@@ -301,7 +311,7 @@ fn an_item_whose_labels_go_on_past_one_page_is_refused_and_leaves_the_entry_at_t
     );
     let dir = cache_dir(&cached).expect("a cache");
     let entry: Value = serde_json::from_slice(
-        &std::fs::read(kind_entries(&dir, "documents-v7").remove(0)).expect("the entry"),
+        &std::fs::read(kind_entries(&dir, "documents-v8").remove(0)).expect("the entry"),
     )
     .expect("JSON");
     assert_eq!(
@@ -484,14 +494,10 @@ fn an_items_own_kind_change_is_never_answered_with_the_entry_of_its_old_kind() {
             Box::new(|cached: &Cached| cached.board.file_under("T-1", Some("P-1"))),
         ),
         (
-            "a task retitled into a document",
+            "a task recorded as a document",
             "task",
             "document",
-            Box::new(|cached: &Cached| {
-                cached
-                    .board
-                    .edit_title("T-3", &format!("{DESIGN_TITLE_PREFIX}Gamma"))
-            }),
+            Box::new(|cached: &Cached| record_as_document(cached, "T-3")),
         ),
     ];
     for (change, was, becomes, make) in flips {
@@ -525,7 +531,7 @@ fn an_items_own_kind_change_is_never_answered_with_the_entry_of_its_old_kind() {
 }
 
 #[test]
-fn a_far_ends_kind_flip_or_retitle_into_a_document_is_read_from_the_board_in_every_edge() {
+fn a_far_ends_kind_flip_or_recording_as_a_document_is_read_from_the_board_in_every_edge() {
     // (the near item, what changes its far end, the change)
     let cases: Vec<Case> = vec![
         (
@@ -537,22 +543,14 @@ fn a_far_ends_kind_flip_or_retitle_into_a_document_is_read_from_the_board_in_eve
         (
             "task",
             "board:T-4",
-            "its far end T-2 retitled into a document",
-            Box::new(|cached: &Cached| {
-                cached
-                    .board
-                    .edit_title("T-2", &format!("{DESIGN_TITLE_PREFIX}Beta"))
-            }),
+            "its far end T-2 recorded as a document",
+            Box::new(|cached: &Cached| record_as_document(cached, "T-2")),
         ),
         (
             "project",
             "board:P-1",
-            "its far end P-2 retitled into a document",
-            Box::new(|cached: &Cached| {
-                cached
-                    .board
-                    .edit_title("P-2", &format!("{DESIGN_TITLE_PREFIX}Docs"))
-            }),
+            "its far end P-2 recorded as a document",
+            Box::new(|cached: &Cached| record_as_document(cached, "P-2")),
         ),
     ];
     for (kind, id, change, make) in cases {
@@ -609,7 +607,7 @@ fn an_entry_the_cache_directory_will_not_replace_is_served_to_no_pin_after_its_i
             "project",
             "board:P-1",
             "P-1",
-            "projects-v7",
+            "projects-v8",
             "Engine, renamed by a person".to_owned(),
             "Engine, renamed by a person",
         ),
@@ -617,8 +615,8 @@ fn an_entry_the_cache_directory_will_not_replace_is_served_to_no_pin_after_its_i
             "document",
             "board:D-1",
             "D-1",
-            "documents-v7",
-            format!("{DESIGN_TITLE_PREFIX}Design, renamed by a person"),
+            "documents-v8",
+            labelled("Design, renamed by a person"),
             "Design, renamed by a person",
         ),
     ] {

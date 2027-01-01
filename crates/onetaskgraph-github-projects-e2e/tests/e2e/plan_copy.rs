@@ -29,7 +29,7 @@ use onetaskgraph_e2e_support::{
     common::{Sandbox, assert_spawnable_on_windows, stderr, stdout},
     fixtures::{
         GitHubBoardFields, MEASURED_PLACEMENT_MILLIS, MembersPageField, RepositoryAnswer, document,
-        github_projects_with_items,
+        github_projects_with_items, labelled, recorded_as_document,
     },
     images,
     onevcs::{BoundaryCall, BoundaryCommand, BoundaryRecord, OnevcsHome},
@@ -669,10 +669,8 @@ pub(super) fn background(index: usize) -> Value {
         slot["onetaskgraph.item_kind"] = json!("project");
     }
     let title = if index % 50 == 5 {
-        format!(
-            "{}Earlier design {index}",
-            onetaskgraph_github_projects::DESIGN_TITLE_PREFIX
-        )
+        slot = recorded_as_document(slot);
+        labelled(&format!("Earlier design {index}"))
     } else {
         format!("Earlier item {index}")
     };
@@ -1981,13 +1979,7 @@ pub(super) fn holds_the_plan(plan: &Plan, at: &Counterparts, changed: Option<(us
     assert_eq!(edges, EDGES.len(), "the ten edges and no others");
 
     let held = item(&at["D"]);
-    assert_eq!(
-        held["title"],
-        format!(
-            "{}Design of the plan copy",
-            onetaskgraph_github_projects::DESIGN_TITLE_PREFIX
-        )
-    );
+    assert_eq!(held["title"], "Design of the plan copy",);
     assert_eq!(held["state"], "OPEN");
     assert_eq!(held["origin"], origin("D"));
     assert_eq!(held["parent"], json!(project));

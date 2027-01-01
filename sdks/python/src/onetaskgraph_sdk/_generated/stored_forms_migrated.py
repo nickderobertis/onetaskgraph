@@ -42,6 +42,12 @@ class MigrationRefused(BaseModel):
         str,
         Field(alias="from", description="The superseded stored form it is still held in."),
     ]
+    title: Annotated[
+        str | None,
+        Field(
+            description="Its title as its tracker shows it, for an issue found to hold a document by its title."
+        ),
+    ] = None
     reason: Annotated[str, Field(description="Why it was not rewritten, as the source said it.")]
 
 
@@ -55,6 +61,12 @@ class MigratedRecord(BaseModel):
             description="The superseded stored form it was held in, as its plugin names it.",
         ),
     ]
+    title: Annotated[
+        str | None,
+        Field(
+            description="Its title as its tracker shows it, for an issue recorded as a document by its title."
+        ),
+    ] = None
 
 
 class StoredFormsMigrated(BaseModel):

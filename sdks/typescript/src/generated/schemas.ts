@@ -12695,7 +12695,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "default": []
       },
       "plans": {
-        "description": "How this source holds a plan: `project`, the default — a plan is a Linear project, its\ntasks the project's issues and a document a Linear document — or `issue` — a plan is a\nLinear issue, its tasks that issue's sub-issues, and a document a sub-issue titled\n`DESIGN: <title>`.\n\nUnder `issue`, a new plan issue is created in `team` and, where set, `project`; a\nsub-issue is always created in its plan issue's own team and Linear project, whatever\nthis configuration says; and every status is a workflow state of the issue's own team,\nthrough the names `status_mapping` gives a task — so a reader or a writer of an existing\nplan needs no team or project setting. Any issue named by id reads as a plan; a listing\nof projects answers only the issues this store marked as plans. `project copy --into`\nadopts an existing issue as a plan's counterpart: it keeps its title and its own text,\nand the plan's content is one collapsed block after that text.",
+        "description": "How this source holds a plan: `project`, the default — a plan is a Linear project, its\ntasks the project's issues and a document a Linear document — or `issue` — a plan is a\nLinear issue, its tasks that issue's sub-issues, and a document a sub-issue recording\nthe title template its title is made from.\n\nUnder `issue`, a new plan issue is created in `team` and, where set, `project`; a\nsub-issue is always created in its plan issue's own team and Linear project, whatever\nthis configuration says; and every status is a workflow state of the issue's own team,\nthrough the names `status_mapping` gives a task — so a reader or a writer of an existing\nplan needs no team or project setting. Any issue named by id reads as a plan; a listing\nof projects answers only the issues this store marked as plans. `project copy --into`\nadopts an existing issue as a plan's counterpart: it keeps its title and its own text,\nand the plan's content is one collapsed block after that text.",
         "$ref": "#/$defs/LinearPlans",
         "default": "project"
       },
@@ -12914,7 +12914,7 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
             "const": "project"
           },
           {
-            "description": "A plan is a Linear issue, its tasks that issue's sub-issues and a document a sub-issue\ntitled `DESIGN: <title>`.",
+            "description": "A plan is a Linear issue, its tasks that issue's sub-issues and a document a sub-issue\nrecording the title template its title is made from.",
             "type": "string",
             "const": "issue"
           }
@@ -24005,13 +24005,30 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
         "description": "Every declared variable and the value it rendered with — an answer, a default, or\n`null` for an optional variable given neither.",
         "type": "object",
         "additionalProperties": true
+      },
+      "title_template": {
+        "description": "How a document holding this rendering is titled: the `title_template` of the file of\nthe chain nearest the rendered one that declares it, and absent when none does.",
+        "anyOf": [
+          {
+            "$ref": "#/$defs/TitleTemplate"
+          },
+          {
+            "type": "null"
+          }
+        ]
       }
     },
     "required": [
       "body",
       "digest",
       "answers"
-    ]
+    ],
+    "$defs": {
+      "TitleTemplate": {
+        "description": "How a document is titled where its source holds it as an issue: one line of literal text with exactly one `{{ title }}`, which stands for the document's own title.",
+        "type": "string"
+      }
+    }
   },
   "Repository": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -27758,6 +27775,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "from": {
             "description": "The superseded stored form it was held in, as its plugin names it.",
             "type": "string"
+          },
+          "title": {
+            "description": "Its title as its tracker shows it, for an issue recorded as a document by its title.",
+            "type": [
+              "string",
+              "null"
+            ]
           }
         },
         "required": [
@@ -27805,6 +27829,13 @@ export const runtimeSchemas: { readonly [Root in RuntimeSchemaRoot]: JsonSchemaD
           "from": {
             "description": "The superseded stored form it is still held in.",
             "type": "string"
+          },
+          "title": {
+            "description": "Its title as its tracker shows it, for an issue found to hold a document by its title.",
+            "type": [
+              "string",
+              "null"
+            ]
           },
           "reason": {
             "description": "Why it was not rewritten, as the source said it.",

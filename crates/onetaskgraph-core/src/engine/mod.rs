@@ -52,6 +52,7 @@ mod rendered;
 mod resume;
 mod stored;
 mod sweep;
+mod titles;
 pub(crate) use sweep::schemas as sweep_schemas;
 mod update;
 
@@ -1669,6 +1670,43 @@ pub enum EngineError {
         item: String,
         /// The destination item its `onetaskgraph.copies` entry names.
         link: String,
+    },
+
+    /// A document's counterpart is an issue its source does not record as a document.
+    ///
+    /// Refused whatever `--recreate` says: the issue is there, so creating another would leave
+    /// two, and it is recorded by one command rather than replaced.
+    #[error(
+        "{item} was last copied to {held}, which source {destination} holds but does not record as a document, so a copy would leave it as a task and create a second one\nnext: run `onetaskgraph sources migrate {destination} --document-title <TITLE_TEMPLATE>`, giving the label that issue's title carries around `{{{{ title }}}}`, then copy again."
+    )]
+    DocumentUnrecorded {
+        /// The document being copied.
+        item: GlobalId,
+        /// The issue its link or its origin names.
+        held: GlobalId,
+        /// The source that holds it.
+        destination: SourceName,
+    },
+
+    /// A title template that is the title and nothing more was given to record documents by.
+    #[error(
+        "the title template {title:?} has no text of its own, so it would match every item\nnext: give the label the documents' titles carry around `{{{{ title }}}}`.",
+        title = .title.as_str()
+    )]
+    TitleTemplateAddsNothing {
+        /// The template given.
+        title: onetaskgraph_plugin_api::TitleTemplate,
+    },
+
+    /// An item to leave alone in a migration is another source's.
+    #[error(
+        "--except names {item}, which is not an item of source {source_name}\nnext: name an item as {source_name}:<ID>, as `--dry-run` lists it."
+    )]
+    ExceptElsewhere {
+        /// The item named.
+        item: GlobalId,
+        /// The source being migrated.
+        source_name: SourceName,
     },
 
     /// An explicit target cannot be combined with another target selection mode.

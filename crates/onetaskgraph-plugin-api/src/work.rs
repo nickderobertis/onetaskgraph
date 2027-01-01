@@ -262,15 +262,247 @@ pub struct Document {
     pub classification: Classification,
 }
 
-impl Document {
-    /// What the title of an issue holding a document begins with, in a source that has no
-    /// document type and holds its documents as issues — a GitHub Projects board, and a
-    /// Linear source holding its plans as issues.
+/// How a document is titled where a source holds it as an issue: one line of literal text with
+/// exactly one `{{ title }}`, which stands for the document's own title.
+///
+/// A source with no document type of its own — a GitHub Projects board, and a Linear source
+/// holding its plans as issues — records it on the issue under [`Self::METADATA_KEY`], and that
+/// one entry does two jobs: an issue carrying it **is** a document, whatever its title says, and
+/// an issue without it never is; and it is what the issue's title is made from. A document
+/// written with none is recorded with [`Self::plain`], which adds nothing to its own title.
+///
+/// The key, the grammar, the title it makes and the own title read back out of one are all
+/// here, once. The label is the caller's: this product names none.
+///
+/// Every other source keeps the key as ordinary metadata and titles nothing from it.
+// llmlint: ignore[code_lands_in_the_domain_that_owns_it] Two hosted plugins, the engine's template reader and its copy each need this one grammar, and no plugin may depend on the engine (AGENTS.md), so the contract crate is the only place one definition can be shared from.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub struct TitleTemplate {
+    /// The template exactly as it was written, which is what is stored.
+    text: String,
+    /// Where its `{{ title }}` starts and ends in `text`.
+    placeholder: (usize, usize),
+}
+
+impl TitleTemplate {
+    /// The reserved metadata key an issue holding a document records its title template under.
+    pub const METADATA_KEY: &'static str = "onetaskgraph.title_template";
+
+    /// The key a template's front matter states it under.
+    pub const FRONT_MATTER_KEY: &'static str = "title_template";
+
+    /// The document's own title and nothing added, as [`Self::plain`] spells it.
+    const PLAIN: &'static str = "{{ title }}";
+
+    /// Every delimiter of the template language, none of which may appear but in the one
+    /// `{{ title }}`.
+    const DELIMITERS: [&'static str; 6] = ["{{", "}}", "{%", "%}", "{#", "#}"];
+
+    /// The template that titles a document with its own title alone.
+    #[must_use]
+    pub fn plain() -> Self {
+        Self {
+            text: Self::PLAIN.to_owned(),
+            placeholder: (0, Self::PLAIN.len()),
+        }
+    }
+
+    /// `text`, once it is established that it is one line holding exactly one `{{ title }}`.
     ///
-    /// It is spelled **once**, here, so both of those sources tell a document by the same
-    /// bytes and neither restates them: an issue whose title begins with this is a document,
-    /// its reported title has this taken off, and a write puts it back.
-    pub const DESIGN_TITLE_PREFIX: &'static str = "DESIGN: ";
+    /// # Errors
+    ///
+    /// The rule `text` broke, as the end of a sentence naming where it was found.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        if text
+            .chars()
+            .any(|character| character.is_control() || matches!(character, '\u{2028}' | '\u{2029}'))
+        {
+            return Err(format!(
+                "holds a line break or a control character: {text:?}; a title is one line"
+            ));
+        }
+        if text.trim() != text {
+            return Err(format!(
+                "begins or ends with white space, which a tracker trims: {text:?}"
+            ));
+        }
+        let mut placeholder = None;
+        let mut at = 0;
+        while let Some((start, delimiter)) = Self::DELIMITERS
+            .into_iter()
+            .filter_map(|delimiter| Some((at + text[at..].find(delimiter)?, delimiter)))
+            .min()
+        {
+            let Some(end) = Self::placeholder_at(text, start) else {
+                return Err(format!(
+                    "holds `{delimiter}` other than in its one `{{{{ title }}}}`: {text:?}; no \
+                     other variable, filter, expression, tag or comment is read there"
+                ));
+            };
+            if placeholder.replace((start, end)).is_some() {
+                return Err(format!(
+                    "holds `{{{{ title }}}}` more than once: {text:?}; it stands exactly once"
+                ));
+            }
+            at = end;
+        }
+        let Some(placeholder) = placeholder else {
+            return Err(format!(
+                "leaves out `{{{{ title }}}}`, which stands for the document's own title: {text:?}"
+            ));
+        };
+        Ok(Self {
+            text: text.to_owned(),
+            placeholder,
+        })
+    }
+
+    /// Where the `{{ title }}` starting at `start` of `text` ends, when one starts there and no
+    /// further brace runs into it.
+    fn placeholder_at(text: &str, start: usize) -> Option<usize> {
+        let inner = text[start..].strip_prefix("{{")?.trim_start_matches(' ');
+        let after = inner
+            .strip_prefix("title")?
+            .trim_start_matches(' ')
+            .strip_prefix("}}")?;
+        (!after.starts_with('}')).then(|| text.len() - after.len())
+    }
+
+    /// The template `value` — a front matter value or a metadata entry — spells.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::parse`], and for a value that is not a string.
+    pub fn from_value(value: &Value) -> Result<Self, String> {
+        match value {
+            Value::String(text) => Self::parse(text),
+            other => Err(format!("is not a string: {other}")),
+        }
+    }
+
+    /// The title template `metadata` holds, or `None` when it holds none.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_value`], naming [`Self::METADATA_KEY`].
+    pub fn from_metadata(metadata: &BTreeMap<String, Value>) -> Result<Option<Self>, String> {
+        metadata
+            .get(Self::METADATA_KEY)
+            .map(|value| {
+                Self::from_value(value).map_err(|rule| format!("{} {rule}", Self::METADATA_KEY))
+            })
+            .transpose()
+    }
+
+    /// The title template a document written with `metadata` is titled through: the one it
+    /// states, else the one the issue it is written over holds, `held`, else [`Self::plain`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_metadata`], for `metadata` and then for `held`.
+    pub fn of_write(
+        metadata: &BTreeMap<String, Value>,
+        held: Option<&BTreeMap<String, Value>>,
+    ) -> Result<Self, String> {
+        if let Some(stated) = Self::from_metadata(metadata)? {
+            return Ok(stated);
+        }
+        Ok(held
+            .map(Self::from_metadata)
+            .transpose()?
+            .flatten()
+            .unwrap_or_else(Self::plain))
+    }
+
+    /// Record this in `metadata`, in place of any it holds.
+    pub fn record(&self, metadata: &mut BTreeMap<String, Value>) {
+        metadata.insert(
+            Self::METADATA_KEY.to_owned(),
+            Value::String(self.text.clone()),
+        );
+    }
+
+    /// The template exactly as it was written.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.text
+    }
+
+    /// Whether it adds nothing to a document's own title, so every title fits it.
+    #[must_use]
+    pub fn adds_nothing(&self) -> bool {
+        self.placeholder == (0, self.text.len())
+    }
+
+    /// The text it puts before the title, and the text it puts after.
+    #[must_use]
+    pub fn label(&self) -> (&str, &str) {
+        (
+            &self.text[..self.placeholder.0],
+            &self.text[self.placeholder.1..],
+        )
+    }
+
+    /// The title of the issue holding a document titled `title`: `title` put in as it is, its
+    /// own braces included.
+    #[must_use]
+    pub fn issue_title(&self, title: &str) -> String {
+        let (before, after) = self.label();
+        format!("{before}{title}{after}")
+    }
+
+    /// The own title inside `issue_title`, or `None` when that is not this template's text,
+    /// case included, around a title that is not empty.
+    #[must_use]
+    pub fn title_within<'a>(&self, issue_title: &'a str) -> Option<&'a str> {
+        let (before, after) = self.label();
+        issue_title
+            .strip_prefix(before)?
+            .strip_suffix(after)
+            .filter(|title| !title.is_empty())
+    }
+
+    /// The title a document held in an issue titled `issue_title` is reported under: the own
+    /// title inside it, or the whole of one this template did not make, so an edited title
+    /// reads as different from what the document's origin says.
+    #[must_use]
+    pub fn reported<'a>(&self, issue_title: &'a str) -> &'a str {
+        self.title_within(issue_title).unwrap_or(issue_title)
+    }
+}
+
+impl JsonSchema for TitleTemplate {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "TitleTemplate".into()
+    }
+
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        json_schema!({
+            "description": "How a document is titled where its source holds it as an issue: one line of literal text with exactly one `{{ title }}`, which stands for the document's own title.",
+            "type": "string"
+        })
+    }
+}
+
+impl TryFrom<String> for TitleTemplate {
+    type Error = String;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        Self::parse(&text).map_err(|rule| format!("the title template {rule}"))
+    }
+}
+
+impl From<TitleTemplate> for String {
+    fn from(template: TitleTemplate) -> Self {
+        template.text
+    }
+}
+
+impl std::fmt::Display for TitleTemplate {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
 }
 
 /// Who may read an item: anybody, or only those who may read where it is kept.

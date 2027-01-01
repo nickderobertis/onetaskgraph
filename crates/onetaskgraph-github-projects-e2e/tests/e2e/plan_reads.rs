@@ -94,7 +94,7 @@ fn a_plans_records_are_read_from_the_project_and_cost_the_same_on_any_board() {
                 small_at["P"].clone(),
                 "Copy the plan in a fraction of the time".to_owned(),
             )]),
-            // A document reads back by its own title: the prefix that makes the issue one is
+            // A document reads back by its own title: the text its title template puts round it is
             // the board's spelling, and not part of it.
             _ => BTreeSet::from([(small_at["D"].clone(), "Design of the plan copy".to_owned())]),
         };

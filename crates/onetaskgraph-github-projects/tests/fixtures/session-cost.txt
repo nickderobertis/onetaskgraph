@@ -1,5 +1,5 @@
-requests 250
-node count 349657
+requests 253
+node count 350958
 
 requests per call
     1       0  DELETE /repos/{owner}/{repo}/labels/{name}
@@ -19,7 +19,7 @@ requests per call
     9       0  deleting an issue
     2       0  editing a comment
     5       0  filing an issue under its project
-    1     400  finding which of the board's items a listing is of
+    1     300  finding which of the board's items a listing is of
     8       0  live artifact cleanup
     3     300  live artifact lookup
     1       0  live board copy
@@ -33,10 +33,13 @@ requests per call
     1       0  live scratch field value
     1     100  live template items
     1       1  live template lookup
+    1     400  node-count and point-cost reconciliation while finding more of the board's documents
     1     100  node-count and point-cost reconciliation while finding more of the items a listing is of
     1     100  node-count and point-cost reconciliation while finding more of the items a listing is of, from its end
     1     100  node-count and point-cost reconciliation while finding the listed items the board itself is behind on
-    1     400  node-count and point-cost reconciliation while finding which of the board's items a listing is of
+    1     201  node-count and point-cost reconciliation while finding the newest of the documents a listing is of
+    1     900  node-count and point-cost reconciliation while finding which of the board's issues are documents
+    1     300  node-count and point-cost reconciliation while finding which of the board's items a listing is of
     1     100  node-count and point-cost reconciliation while listing a repository's issues newest first for a create key
     1     915  node-count and point-cost reconciliation while looking up the items copied from one origin
     1    3100  node-count and point-cost reconciliation while looking up the items copied from several origins, and what creating one reads

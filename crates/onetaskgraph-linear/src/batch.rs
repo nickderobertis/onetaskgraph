@@ -1255,7 +1255,12 @@ impl LinearSource {
         // the same rows — are one search, answered to each and confirmed by each one's own query.
         let mut pending: Vec<(Vec<usize>, Value)> = Vec::new();
         for (at, (query, page)) in asks.iter().enumerate() {
-            let filter = match self.issue_filter(query) {
+            let filter = if self.issue_plans() {
+                self.plan_task_filter(query)
+            } else {
+                self.issue_filter(query)
+            };
+            let filter = match filter {
                 Ok(filter) => filter,
                 Err(error) => {
                     answers[at] = Some(Err(error));
@@ -1298,15 +1303,18 @@ impl LinearSource {
                         });
                         for at in sharing {
                             let query = &asks[at].0;
-                            answers[at] = Some(listed.clone().map(|listed| {
-                                Page {
+                            answers[at] = Some(listed.clone().and_then(|listed| {
+                                if self.issue_plans() {
+                                    return Self::plan_task_rows(query, listed);
+                                }
+                                Ok(Page {
                                     items: listed
                                         .items
                                         .into_iter()
                                         .filter(|task| Self::confirms(query, task))
                                         .collect(),
                                     next: listed.next,
-                                }
+                                })
                             }));
                         }
                     }

@@ -175,6 +175,17 @@ pub trait TaskSource: Send + Sync {
         false
     }
 
+    /// Whether this source holds a document as an issue, told by the
+    /// [`TitleTemplate`](crate::TitleTemplate) that issue records and titled through it.
+    ///
+    /// Such a source records a title template on every document it writes —
+    /// [`TitleTemplate::of_write`](crate::TitleTemplate::of_write) — and never stores the key on a
+    /// task or a project; the engine reads what it wrote as holding exactly that. Defaulted to
+    /// `false`: to every other source the key is ordinary metadata and titles nothing.
+    fn titles_documents(&self) -> bool {
+        false
+    }
+
     /// Whether a project copy may adopt an item this source already holds as the project's
     /// counterpart — `project copy --into` — sending that project's write with
     /// [`MetadataKey::ADOPTED_KEY`](crate::MetadataKey::ADOPTED_KEY) set to `true`.
@@ -2531,6 +2542,38 @@ pub trait TaskSource: Send + Sync {
         Err(assetless(self.kind()))
     }
 
+    /// Replace one document's rendering, and its asset set when `assets` is given, and record
+    /// `title_template` in the same write: what
+    /// [`set_document_rendering`](Self::set_document_rendering) and
+    /// [`set_document_rendering_with_assets`](Self::set_document_rendering_with_assets) write,
+    /// for a rendering whose template states how the document is titled.
+    ///
+    /// A source that [titles its documents](Self::titles_documents) through the template
+    /// retitles the issue in that same write; any other keeps the entry as metadata.
+    ///
+    /// # Errors
+    ///
+    /// As [`set_document_rendering_with_assets`](Self::set_document_rendering_with_assets), and
+    /// [`SourceError::Refused`] by default: a source that says nothing about title templates
+    /// would otherwise drop one in silence.
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &Value,
+        answers: &BTreeMap<String, Value>,
+        assets: Option<&AssetWrite>,
+        title_template: &crate::TitleTemplate,
+    ) -> Result<Option<AssetsWritten>, SourceError> {
+        let _ = (id, content, provenance, answers, assets, title_template);
+        Err(SourceError::Refused {
+            message: format!(
+                "the {} plugin cannot record a document's title template with its rendering",
+                self.kind()
+            ),
+        })
+    }
+
     /// What this source has sent to its backend since it was built and what that spent, or
     /// `None` when it does not meter its own requests.
     ///
@@ -2613,6 +2656,35 @@ pub trait TaskSource: Send + Sync {
         dry_run: bool,
     ) -> Result<StoredFormMigration, SourceError> {
         let _ = dry_run;
+        Ok(StoredFormMigration::default())
+    }
+
+    /// Record as a document every item of this source that holds no title template and whose
+    /// title is `title`'s text around a title that is not empty: set
+    /// [`TitleTemplate::METADATA_KEY`](crate::TitleTemplate::METADATA_KEY) to `title` on it and
+    /// change nothing else about it. Under `dry_run`, send reads only and report what would be
+    /// recorded.
+    ///
+    /// Open and closed items alike, filed under a project or not, but never one `except` names.
+    /// Each is reported as [`MigratedItem::titled_document`](crate::MigratedItem::titled_document).
+    /// An item already holding a title template is counted in [`StoredFormMigration::current`]
+    /// and sent nothing, so a second sweep records nothing; one that fails is reported in
+    /// [`StoredFormMigration::failed`] and the sweep goes on to the next. A caller never passes a
+    /// `title` that [adds nothing](crate::TitleTemplate::adds_nothing), which every item's fits.
+    ///
+    /// Defaulted to recording nothing, which is the answer of a source that does not hold its
+    /// documents as issues, and it sends nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SourceError`] when the source's items could not be listed.
+    async fn record_document_titles(
+        &self,
+        title: &crate::TitleTemplate,
+        except: &[NativeId],
+        dry_run: bool,
+    ) -> Result<StoredFormMigration, SourceError> {
+        let _ = (title, except, dry_run);
         Ok(StoredFormMigration::default())
     }
 

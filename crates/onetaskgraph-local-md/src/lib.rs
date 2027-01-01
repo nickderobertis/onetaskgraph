@@ -91,7 +91,7 @@ use onetaskgraph_plugin_api::{
     NewComment, Page, PageRequest, Priority, Project, ProjectFilter, ProjectQuery, Repository,
     SecretResolver, SourceError, SourceName, SourcePlugin, Status, StatusCategory, Support, Task,
     TaskDetailRead, TaskQuery, TaskRef, TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields,
-    TextQuery, UpdatedField, Visibility, WriteSupport, WriteTarget,
+    TextQuery, TitleTemplate, UpdatedField, Visibility, WriteSupport, WriteTarget,
 };
 use schemars::{Schema, schema_for};
 use serde::{Deserialize, Serialize};
@@ -1367,6 +1367,7 @@ impl LocalMdSource {
                     content,
                     provenance,
                     answers,
+                    title_template: None,
                 },
                 |path, text| {
                     self.parse_text(WorkKind::Task, path, text)
@@ -1394,6 +1395,7 @@ impl LocalMdSource {
         content: &str,
         provenance: &serde_json::Value,
         answers: &BTreeMap<String, serde_json::Value>,
+        title_template: Option<&TitleTemplate>,
     ) -> Result<Option<()>, SourceError> {
         self.set_rendering(
             Kind::Document,
@@ -1402,6 +1404,7 @@ impl LocalMdSource {
                 content,
                 provenance,
                 answers,
+                title_template,
             },
             |path, text| self.parse_document_text(path, text),
             |document, content, provenance| {
@@ -1409,9 +1412,46 @@ impl LocalMdSource {
                 document
                     .metadata
                     .insert(MetadataKey::TEMPLATE_KEY.to_owned(), provenance.clone());
+                if let Some(title_template) = title_template {
+                    title_template.record(&mut document.metadata);
+                }
             },
             |document| &document.title,
         )
+    }
+
+    /// The document's rendering, its title template when one is given, and its asset directory
+    /// when its assets are.
+    fn document_rendered(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &serde_json::Value,
+        answers: &BTreeMap<String, serde_json::Value>,
+        assets: Option<&AssetWrite>,
+        title_template: Option<&TitleTemplate>,
+    ) -> Result<Option<AssetsWritten>, SourceError> {
+        let staged = assets
+            .map(|assets| {
+                Ok::<_, SourceError>((
+                    self.asset_files(Kind::Document, Some(id), assets)?,
+                    self.snapshot(Kind::Document, Some(id))?,
+                ))
+            })
+            .transpose()?;
+        if self
+            .write_document_rendering(id, content, provenance, answers, title_template)?
+            .is_none()
+        {
+            return Ok(None);
+        }
+        if let Some((files, before)) = staged {
+            self.install(Kind::Document, id, &files, before)?;
+        }
+        Ok(Some(AssetsWritten {
+            id: id.clone(),
+            content: (!content.is_empty()).then(|| content.to_owned()),
+        }))
     }
 }
 
@@ -2472,19 +2512,28 @@ impl TaskSource for LocalMdSource {
         // One admission for the rendering and the asset directory together, held until both
         // are written.
         let _admitted = record_gate(false).await?;
-        let files = self.asset_files(Kind::Document, Some(id), assets)?;
-        let before = self.snapshot(Kind::Document, Some(id))?;
-        if self
-            .write_document_rendering(id, content, provenance, answers)?
-            .is_none()
-        {
-            return Ok(None);
-        }
-        self.install(Kind::Document, id, &files, before)?;
-        Ok(Some(AssetsWritten {
-            id: id.clone(),
-            content: (!content.is_empty()).then(|| content.to_owned()),
-        }))
+        self.document_rendered(id, content, provenance, answers, Some(assets), None)
+    }
+    /// The document's rendering, and its asset directory when one is given, with the title
+    /// template as the one more entry of its metadata.
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &serde_json::Value,
+        answers: &BTreeMap<String, serde_json::Value>,
+        assets: Option<&AssetWrite>,
+        title_template: &TitleTemplate,
+    ) -> Result<Option<AssetsWritten>, SourceError> {
+        let _admitted = record_gate(false).await?;
+        self.document_rendered(
+            id,
+            content,
+            provenance,
+            answers,
+            assets,
+            Some(title_template),
+        )
     }
     async fn delete_task(&self, id: &NativeId) -> Result<(), SourceError> {
         let _admitted = record_gate(false).await?;
@@ -2546,7 +2595,7 @@ impl TaskSource for LocalMdSource {
         answers: &BTreeMap<String, serde_json::Value>,
     ) -> Result<Option<()>, SourceError> {
         let _admitted = record_gate(false).await?;
-        self.write_document_rendering(id, content, provenance, answers)
+        self.write_document_rendering(id, content, provenance, answers, None)
     }
     /// Replace the project's content, provenance and stored answers in one write of its file,
     /// on the terms of [`set_task_rendering`](TaskSource::set_task_rendering).
@@ -2565,6 +2614,7 @@ impl TaskSource for LocalMdSource {
                 content,
                 provenance,
                 answers,
+                title_template: None,
             },
             |path, text| self.parse_text(WorkKind::Project, path, text).map(project),
             |project, content, provenance| {
@@ -2752,6 +2802,8 @@ struct Rendering<'a> {
     content: &'a str,
     provenance: &'a serde_json::Value,
     answers: &'a BTreeMap<String, serde_json::Value>,
+    /// The title template a document's rendering states, recorded in the same write.
+    title_template: Option<&'a TitleTemplate>,
 }
 
 /// The text above a task's comments section — or a document's whole body — split into the
@@ -4334,6 +4386,15 @@ impl LocalMdSource {
         let keyed =
             with_metadata_entry(&text, MetadataKey::TEMPLATE_KEY, Some(rendering.provenance))
                 .map_err(|unnarrow| unnarrow.refusal_for(&path, MetadataKey::TEMPLATE_KEY))?;
+        let keyed = match rendering.title_template {
+            Some(title_template) => with_metadata_entry(
+                &keyed,
+                TitleTemplate::METADATA_KEY,
+                Some(&serde_json::Value::from(title_template.as_str())),
+            )
+            .map_err(|unnarrow| unnarrow.refusal_for(&path, TitleTemplate::METADATA_KEY))?,
+            None => keyed,
+        };
         let (_, body_at) = front_matter(&keyed).ok_or_else(|| unfronted(&path))?;
         let body = &keyed[body_at..];
         let section = match kind {

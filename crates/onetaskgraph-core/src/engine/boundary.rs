@@ -2057,6 +2057,12 @@ impl Engine {
         (written != origin).then_some(written)
     }
 
+    /// Whether what is written to `source` is put to the write policy at all: the boundary is
+    /// active, and the source is not declared private.
+    pub(crate) fn screens_writes_to(&self, source: &onetaskgraph_plugin_api::SourceName) -> bool {
+        self.boundary.active && self.declared(source) != SourceVisibility::Private
+    }
+
     /// The policy this engine asks about the public boundary.
     pub(crate) fn boundary_policy(&self) -> Arc<dyn WritePolicy> {
         Arc::clone(&self.boundary.policy)

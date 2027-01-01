@@ -295,6 +295,7 @@ async fn initialize(
                 // does not carry, so the link would be lost (§3.18).
                 duplicate_closes: false,
                 drops_link_titles: built.drops_link_titles(),
+                titles_documents: built.titles_documents(),
             };
             *source = Some(Hosted {
                 source: built,

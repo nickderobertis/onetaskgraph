@@ -1460,13 +1460,14 @@ round goes 17,223 → **2,500** nodes, so the session goes 345,310 → **330,587
 ## A listing naming no project finds its rows first, and what that moved
 
 A `project list` or `document list` naming no project read the whole board-scoped issue search, and
-a document list every page of the board beside it. It now finds its rows by their light fields —
-`graphql::LISTED_ITEMS`, then `LISTED_FORWARD`, `LISTED_BACKWARD` and `LISTED_SEARCH` where there is
-more — and reads only what its page holds, by `LISTED_BODIES` and `LISTED_DETAILS`; `listing.rs` says
-what each is for. Both of the last two read a fixed number of `node(id:)` slots rather than
+a document list every page of the board beside it. A project list now finds its rows by their light
+fields — `graphql::LISTED_ITEMS`, then `LISTED_FORWARD`, `LISTED_BACKWARD` and `LISTED_SEARCH` where
+there is more, and `LISTED_BODIES` for what only a body tells — and a document list finds its own by
+what their bodies record, by `LISTED_NEWEST`, `LISTED_DOCUMENTS` and `LISTED_DOCUMENTS_PAGE`. Each
+reads only what its page holds, by `LISTED_DETAILS`; `listing.rs` says what each is for. `LISTED_BODIES` and `LISTED_DETAILS` read a fixed number of `node(id:)` slots rather than
 `nodes(ids:)`, whose every id GitHub counts as a node: a dry run on 2027-01-01 priced one id of it at
 1 and 101 nodes where this workspace's model says 0 and 100. A copy's repositories are read together
 by `REPOSITORIES`.
 
-**`session-cost.txt`**: requests go 242 → **250** and worst-case nodes 346,057 → **349,657**: the one
-listing the session makes, and the reconciliation of each of the seven documents.
+**`session-cost.txt`**: requests go 242 → **253** and worst-case nodes 346,057 → **350,958**: the one
+listing the session makes, and the reconciliation of each of the ten documents.

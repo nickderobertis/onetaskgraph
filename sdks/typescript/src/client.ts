@@ -1335,9 +1335,13 @@ export class OnetaskgraphClient {
     return this.run("sources route", args);
   }
   // Rewrite every item of `source` still held in a stored form its plugin no longer writes;
-  // `dryRun` reports what would be rewritten and writes nothing. A report naming a failed item
-  // comes back too, on exit 1.
-  sourcesMigrate(source: string, options: { dryRun?: boolean } = {}): Promise<StoredFormsMigrated> {
+  // `dryRun` reports what would be rewritten and writes nothing. With `documentTitle` it records
+  // as a document each item that template's text goes round the title of instead, leaving alone
+  // the qualified ids `except` names. A report naming a failed item comes back too, on exit 1.
+  sourcesMigrate(
+    source: string,
+    options: { dryRun?: boolean; documentTitle?: string; except?: string[] } = {},
+  ): Promise<StoredFormsMigrated> {
     if (typeof source !== "string") {
       throw new TypeError("sourcesMigrate: source is not a string; next: name a configured source");
     }
@@ -1349,7 +1353,18 @@ export class OnetaskgraphClient {
     if (options.dryRun !== undefined && typeof options.dryRun !== "boolean") {
       throw new TypeError("sourcesMigrate: dryRun is not a boolean; next: pass true or false");
     }
-    return this.run("sources migrate", [source, ...(options.dryRun ? ["--dry-run"] : [])]);
+    if (options.documentTitle !== undefined && typeof options.documentTitle !== "string") {
+      throw new TypeError(
+        "sourcesMigrate: documentTitle is not a string; next: pass a title template",
+      );
+    }
+    const args = [source];
+    if (options.documentTitle !== undefined) args.push("--document-title", options.documentTitle);
+    for (const id of stringList("sourcesMigrate", "except", options.except)) {
+      args.push("--except", id);
+    }
+    if (options.dryRun) args.push("--dry-run");
+    return this.run("sources migrate", args);
   }
   // What `source`'s backend says is left of each rate-limit window it meters the source's
   // credential by, one reading per window as the backend reported it; a source with nothing to

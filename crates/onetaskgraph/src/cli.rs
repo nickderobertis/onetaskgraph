@@ -14,7 +14,7 @@ use onetaskgraph_core::config::{Layer, Origin, Setting, SettingPath, value_from_
 use onetaskgraph_core::{GlobalId, OutputFormat, PluginKind, SearchKind};
 use onetaskgraph_plugin_api::{
     Classification, Direction, IssueRef, MetadataMatch, NativeId, Priority, Repository,
-    StatusCategory, TextFields,
+    StatusCategory, TextFields, TitleTemplate,
 };
 use serde_json::Value;
 
@@ -401,6 +401,9 @@ pub enum SourcesCommand {
     /// second run rewrites nothing. A source of any other plugin has nothing to migrate and is
     /// sent nothing. Exits 0 when nothing failed and 1 when any item could not be rewritten,
     /// each named with why.
+    ///
+    /// With `--document-title` it records documents instead: a tracker whose documents an earlier
+    /// release told by their titles alone holds them as tasks until this has run over it.
     // llmlint: ignore[new_command_or_client_gets_its_own_project] This subcommand belongs to the existing binary and engine projects, has no independent executable or package, and affected selection already selects both.
     Migrate(MigrateArgs),
     /// Report what the source's backend says is left of each rate-limit window it meters the
@@ -429,9 +432,31 @@ pub struct MigrateArgs {
     /// The configured source to migrate.
     // llmlint: ignore[invalid_states_unrepresentable] Clap collects this token as text so an unknown name is refused naming the configured ones; the command converts it to a `SourceName` before any lookup.
     pub source: String,
+    /// Record as a document each item whose title is this template's text around a title, such as
+    /// `REPORT: {{ title }}`, in place of rewriting stored forms.
+    ///
+    /// A source that keeps its documents as issues tells one by the title template its metadata
+    /// records, never by its title. This sets `onetaskgraph.title_template` on every item, open or
+    /// closed, whose title fits and that records none, and changes nothing else. A template with
+    /// no text of its own is refused.
+    #[arg(long, value_name = "TITLE_TEMPLATE", value_parser = title_template)]
+    pub document_title: Option<TitleTemplate>,
+    /// Leave this item alone, by its qualified id, although its title fits. Repeat for several.
+    #[arg(long = "except", value_name = "ID", requires = "document_title", value_parser = except)]
+    pub except: Vec<GlobalId>,
     /// Send reads only, and no write: report each item that would be rewritten.
     #[arg(long)]
     pub dry_run: bool,
+}
+
+/// A title template as a command line hands one over.
+fn title_template(value: &str) -> Result<TitleTemplate, String> {
+    TitleTemplate::parse(value).map_err(|rule| rule.to_string())
+}
+
+/// An item a migration leaves alone, as a command line names it.
+fn except(value: &str) -> Result<GlobalId, String> {
+    value.parse::<GlobalId>().map_err(|error| error.to_string())
 }
 
 /// `onetaskgraph sources sanitize`.

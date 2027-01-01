@@ -57,5 +57,6 @@ mod stored_digest;
 // What a Linear source says about the teams its credential sees and owns its statuses.
 mod teams;
 mod telemetry;
+mod titled_documents;
 // Which Linear items a source may write: `write_teams` and `write_items`.
 mod write_scope;

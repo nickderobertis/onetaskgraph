@@ -19,8 +19,8 @@ use onetaskgraph_plugin_api::{
     ItemKind, ItemWrite, Label, LabelFilter, Location, MetadataKey, MetadataMatch, NativeId,
     NewComment, PageRequest, Priority, Project, ProjectFilter, ProjectQuery, Repository,
     SecretResolver, SourceError, SourceName, SourcePlugin, Status, StatusCategory, Support, Task,
-    TaskQuery, TaskRef, TaskSource, TaskUpdate, TextFields, TextQuery, UpdatedField, WriteSupport,
-    WriteTarget, WrittenBy,
+    TaskQuery, TaskRef, TaskSource, TaskUpdate, TextFields, TextQuery, TitleTemplate, UpdatedField,
+    WriteSupport, WriteTarget, WrittenBy,
 };
 use secrecy::SecretString;
 use serde_json::{Value, json};
@@ -411,6 +411,24 @@ impl Item {
     }
     fn body(mut self, body: &str) -> Self {
         self.body = Some(body.to_owned());
+        self
+    }
+    /// This item holding `body` and still recorded as a document.
+    fn documented(self, body: &str) -> Self {
+        self.body(body).recorded()
+    }
+    /// This item recorded as a document: [`labelled`] in its body's slot, beside what it holds.
+    fn recorded(mut self) -> Self {
+        let (prose, mut slot) = match &self.body {
+            Some(body) if body.contains("<!-- onetaskgraph.metadata\n") => {
+                let (before, slot, _) = split_slot(body);
+                let prose = before.trim_end_matches("<!-- onetaskgraph.metadata\n");
+                (prose.trim_end().to_owned(), slot)
+            }
+            body => (body.clone().unwrap_or_default(), json!({})),
+        };
+        slot[TitleTemplate::METADATA_KEY] = json!(labelled().as_str());
+        self.body = Some(slotted(&prose, &slot).trim_start().to_owned());
         self
     }
     fn status(mut self, status: &str) -> Self {
@@ -3088,39 +3106,80 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
             .as_str()
             .map(|cursor| cursor.parse::<usize>().expect("a numeric cursor"))
     };
-    let light = |item: &Item| match item.typename {
-        "PullRequest" => json!({"__typename":"PullRequest"}),
-        "DraftIssue" => {
-            json!({"__typename":"DraftIssue","id":item.content_id,"title":item.title})
+    // Created in the order the board holds them, a second apart.
+    let created: std::collections::HashMap<String, String> = state
+        .items
+        .iter()
+        .enumerate()
+        .map(|(at, item)| {
+            let (minute, second) = (at / 60, at % 60);
+            (
+                item.content_id.clone(),
+                format!("2026-01-01T00:{minute:02}:{second:02}Z"),
+            )
+        })
+        .collect();
+    let light = |item: &Item| {
+        let created = &created[&item.content_id];
+        match item.typename {
+            "PullRequest" => json!({"__typename":"PullRequest"}),
+            "DraftIssue" => {
+                json!({"__typename":"DraftIssue","id":item.content_id,"createdAt":created})
+            }
+            _ => json!({"__typename":"Issue","id":item.content_id,"createdAt":created,
+                        "parent":item.parent.as_ref().map(|id| json!({"id":id})),
+                        "subIssuesSummary":{"total":item.sub_issues}}),
         }
-        _ => json!({"__typename":"Issue","id":item.content_id,"title":item.title,
-                    "parent":item.parent.as_ref().map(|id| json!({"id":id})),
-                    "subIssuesSummary":{"total":item.sub_issues}}),
+    };
+    let document = |item: &Item, options: &Value, searched: bool| {
+        if item.typename != "Issue" {
+            let mut row = light(item);
+            row["body"] = json!(item.body);
+            return row;
+        }
+        let mut row = json!({"__typename":"Issue","id":item.content_id,"body":item.body,
+                             "createdAt":created[&item.content_id],
+                             "parent":item.parent.as_ref().map(|id| json!({"id":id}))});
+        if searched {
+            row["projectItems"] = item.as_issue(options, asked)["projectItems"].clone();
+        }
+        row
     };
     let asks_for = |filter: &str, item: &Item| match filter {
         "no:parent-issue" => item.parent.is_none(),
-        "title:\"DESIGN: *\"" => item.title.to_lowercase().starts_with("design: "),
-        "-title:*" => false,
+        "is:issue" => item.typename == "Issue",
+        "is:draft" => item.typename == "DraftIssue",
         other => panic!("a filter no listing sends: {other}"),
     };
-    let searched = |state: &mut State| {
-        let search = variables["search"].as_str().expect("a search").to_owned();
+    let searched = |state: &mut State, name: &str, row: &dyn Fn(&Item) -> Value| {
+        let search = variables[name].as_str().expect("a search").to_owned();
         state.searches.push(search.clone());
-        let filter = match search.as_str() {
-            "project:octo-org/7 is:issue no:parent-issue sort:created-desc" => "no:parent-issue",
-            "project:octo-org/7 is:issue in:title \"DESIGN:\" sort:created-desc" => {
-                "title:\"DESIGN: *\""
-            }
-            other => panic!("a search no listing sends: {other}"),
-        };
+        let holds =
+            |item: &Item, text: &str| item.body.as_deref().is_some_and(|body| body.contains(text));
+        let wanted = search
+            .strip_prefix("project:octo-org/7 is:issue ")
+            .and_then(|rest| rest.split_once("sort:created-"));
+        let (wanted, order) =
+            wanted.unwrap_or_else(|| panic!("a search no listing sends: {search}"));
         let visible = state.items.len().saturating_sub(state.lagging_reads);
-        let matched: Vec<Value> = state.items[..visible]
+        let mut matched: Vec<Value> = state.items[..visible]
             .iter()
-            .rev()
-            .filter(|item| item.listed && item.typename == "Issue" && asks_for(filter, item))
-            .map(&light)
+            .filter(|item| item.listed && item.typename == "Issue")
+            .filter(|item| match wanted.trim_end() {
+                "" => true,
+                "no:parent-issue" => item.parent.is_none(),
+                "\"onetaskgraph.title_template\" in:body" => {
+                    holds(item, "onetaskgraph.title_template")
+                }
+                "NOT \"onetaskgraph.metadata\" in:body" => !holds(item, "onetaskgraph.metadata"),
+                other => panic!("a search no listing sends: {other}"),
+            })
+            .map(row)
             .collect();
-        let from = at("after").unwrap_or(0);
+        if order == "desc" {
+            matched.reverse();
+        }
+        let from = if name == "search" { at("after") } else { None }.unwrap_or(0);
         let end = (from + page("first")).min(matched.len());
         json!({"issueCount":matched.len(),"nodes":matched[from.min(end)..end],
                "pageInfo":{"hasNextPage":end < matched.len(),"endCursor":end.to_string()}})
@@ -3156,12 +3215,32 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
                 .iter()
                 .skip(shown.len().saturating_sub(page("first")))
                 .collect();
-            let mut board = json!({"id":"PVT_board","matching":forward(&answered("filter"), 0),
-                                   "newest":{"nodes":rows(&newest)}});
-            if variables["bucketed"] == true {
-                board["unindexed"] = forward(&answered("unindexed"), 0);
+            json!({"listedItems":{"projectV2":{"id":"PVT_board",
+                       "matching":forward(&answered("filter"), 0),
+                       "newest":{"nodes":rows(&newest)}}},
+                   "search":searched(state, "search", &light)})
+        }
+        graphql::LISTED_NEWEST => {
+            let newest: Vec<Value> = shown[shown.len().saturating_sub(page("first"))..]
+                .iter()
+                .map(
+                    |item| json!({"id":item.item_id,"content":document(item, &Value::Null, false)}),
+                )
+                .collect();
+            json!({"listedItems":{"projectV2":{"id":"PVT_board",
+                "issues":{"totalCount":answered("issues").len()},
+                "drafts":forward(&answered("drafts"), 0),
+                "newest":{"nodes":newest}}}})
+        }
+        graphql::LISTED_DOCUMENTS | graphql::LISTED_DOCUMENTS_PAGE => {
+            let options = state.options();
+            let row = |item: &Item| document(item, &options, true);
+            let mut answer = json!({"search":searched(state, "search", &row)});
+            if query == graphql::LISTED_DOCUMENTS {
+                answer["unslotted"] = searched(state, "unslotted", &row);
+                answer["indexed"] = searched(state, "indexed", &light);
             }
-            json!({"listedItems":{"projectV2":board},"search":searched(state)})
+            answer
         }
         graphql::LISTED_FORWARD => json!({"listedItems":{"projectV2":{"id":"PVT_board",
             "items":forward(&answered("filter"), at("after").expect("a cursor"))}}}),
@@ -3173,7 +3252,7 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
                 "nodes":rows(&kept[start..end]),
                 "pageInfo":{"hasPreviousPage":start > 0,"startCursor":start.to_string()}}}}})
         }
-        graphql::LISTED_SEARCH => json!({"search":searched(state)}),
+        graphql::LISTED_SEARCH => json!({"search":searched(state, "search", &light)}),
         graphql::LISTED_BODIES | graphql::LISTED_DETAILS => {
             let options = state.options();
             let bodies = query == graphql::LISTED_BODIES;
@@ -4084,8 +4163,8 @@ use onetaskgraph_github_projects::accounting::{
     Session, StatusCode,
 };
 use onetaskgraph_github_projects::{
-    DESIGN_TITLE_PREFIX, GitHubProjectsConfig, GitHubProjectsSource, Plugin, StatusOptionsMode,
-    StatusOptionsOutcome, graphql,
+    GitHubProjectsConfig, GitHubProjectsSource, Plugin, StatusOptionsMode, StatusOptionsOutcome,
+    graphql,
 };
 
 fn source(fixture: &Fixture) -> Box<dyn TaskSource> {
@@ -4152,8 +4231,17 @@ fn project(id: &str, title: &str, status: Status) -> Project {
     }
 }
 
+/// The label this suite's documents carry in front of their own titles on the board.
+const LABEL: &str = "DESIGN: ";
+
+/// The title template the issue of one of this suite's documents records.
+fn labelled() -> TitleTemplate {
+    TitleTemplate::parse(&format!("{LABEL}{{{{ title }}}}")).expect("a title template")
+}
+
+/// An issue recorded as the document `title`, titled through [`labelled`].
 fn design(id: &str, title: &str) -> Item {
-    Item::issue(id, &format!("{DESIGN_TITLE_PREFIX}{title}"))
+    Item::issue(id, &labelled().issue_title(title)).recorded()
 }
 
 fn document(id: &str, title: &str) -> Document {
@@ -7787,7 +7875,7 @@ async fn a_project_or_a_document_neither_stores_nor_reports_either_delivery_key(
             &json!({"caller.x":1,"onetaskgraph.delivers":"not a list",
                     "onetaskgraph.item_kind":"project"}),
         )),
-        design("I_doc", "notes").body(&slotted(
+        design("I_doc", "notes").documented(&slotted(
             "doc prose",
             &json!({"caller.x":1,"onetaskgraph.delivered_by":["I_doc"]}),
         )),
@@ -7810,7 +7898,13 @@ async fn a_project_or_a_document_neither_stores_nor_reports_either_delivery_key(
             .unwrap()
             .unwrap()
             .metadata,
-        caller
+        BTreeMap::from([
+            ("caller.x".to_owned(), json!(1)),
+            (
+                TitleTemplate::METADATA_KEY.to_owned(),
+                json!(labelled().as_str()),
+            ),
+        ])
     );
 
     let reserved = BTreeMap::from([
@@ -8402,7 +8496,7 @@ fn metadata_board() -> Fixture {
                  \"onetaskgraph.item_kind\":\"project\",\"other.kept\":[true]}\n-->",
             )
             .status("In Progress"),
-        design("I_doc", "notes").body("Design prose."),
+        design("I_doc", "notes").documented("Design prose."),
     ])
 }
 
@@ -8479,8 +8573,8 @@ async fn a_metadata_key_is_set_by_one_body_update_that_changes_only_the_slot() {
                      \"onetaskgraph.delivers\":[\"I_9\"],\"onetaskgraph.item_kind\":\"task\"}\n-->";
     let project_body = "Plan prose.\n\n<!-- onetaskgraph.metadata\n{\"myapp.stage\":\"shipped\",\
                         \"onetaskgraph.item_kind\":\"project\",\"other.kept\":[true]}\n-->";
-    let document_body =
-        "Design prose.\n\n<!-- onetaskgraph.metadata\n{\"myapp.reviewed\":null}\n-->";
+    let document_body = "Design prose.\n\n<!-- onetaskgraph.metadata\n{\"myapp.reviewed\":null,\
+                         \"onetaskgraph.title_template\":\"DESIGN: {{ title }}\"}\n-->";
     assert_eq!(
         fixture.seen(),
         vec![
@@ -9652,7 +9746,7 @@ async fn health_names_the_board_it_read_and_the_source_declares_what_it_applies(
     // carries, in process, over a board it has already walked in full, and GitHub's
     // project-items connection has no filter argument to push any of them into.
     // `documents` is not one of those predicates — it says this board has documents, which
-    // it does: an issue whose title begins with the design prefix is one.
+    // it does: an issue whose metadata records a title template is one.
     assert_eq!(
         source.capabilities(),
         Capabilities {
@@ -13693,16 +13787,16 @@ async fn spending_the_last_of_the_budget_still_answers_rather_than_refusing() {
 ///
 /// `I_design` has sub-issues *and* the project marker, `I_loose` has neither, and
 /// `I_filed` is a sub-issue of a project — so each of the three arms that decide between a
-/// project and a task is present on a design issue, and each must lose to the prefix.
+/// project and a task is present on a document's issue, and each must lose to its title template.
 fn board_with_documents() -> Fixture {
     board(vec![
         design("I_design", "Alpha design")
-            .body("the engine core, reviewed\n\n<!-- onetaskgraph.metadata\n{\"onetaskgraph.item_kind\":\"project\",\"caller.flags\":[true,null]}\n-->")
+            .documented("the engine core, reviewed\n\n<!-- onetaskgraph.metadata\n{\"onetaskgraph.item_kind\":\"project\",\"caller.flags\":[true,null]}\n-->")
             .sub_issues(2)
             .labelled(&[("L_1", "bug")]),
-        design("I_loose", "Loose note").body("filed nowhere"),
+        design("I_loose", "Loose note").documented("filed nowhere"),
         design("I_filed", "Runbook")
-            .body("how to read the alpha design")
+            .documented("how to read the alpha design")
             .parent("I_plan")
             .labelled(&[("L_3", "core")]),
         Item::issue("I_plan", "Engine").sub_issues(1),
@@ -13711,22 +13805,22 @@ fn board_with_documents() -> Fixture {
 }
 
 #[tokio::test]
-async fn an_issue_titled_with_the_design_prefix_is_a_document_and_no_other_issue_is() {
+async fn an_issue_recording_a_title_template_is_a_document_and_no_other_issue_is() {
     let fixture = board_with_documents();
     let source = source(&fixture);
 
     assert_eq!(
         selected_documents(source.as_ref(), &DocumentQuery::default()).await,
         ["I_design", "I_loose", "I_filed"],
-        "every design-titled issue is a document, whatever else it looks like"
+        "every issue recording a title template is a document, whatever else it looks like"
     );
-    // Each of these would be something else if the prefix were read after the rule that
+    // Each of these would be something else if the template were read after the rule that
     // separates a project from a task: the first has sub-issues and the kind marker, the
     // second has neither and would be an empty project's twin, the third is a sub-issue.
     assert_eq!(
         selected_projects(source.as_ref(), &ProjectQuery::default()).await,
         ["I_plan"],
-        "a design issue is never a project, whatever sub-issues or marker it carries"
+        "a document is never a project, whatever sub-issues or marker it carries"
     );
     assert_eq!(
         selected_tasks(source.as_ref(), &TaskQuery::default()).await,
@@ -13744,17 +13838,17 @@ async fn an_issue_titled_with_the_design_prefix_is_a_document_and_no_other_issue
                 .await
                 .unwrap()
                 .is_none(),
-        "a design issue is not found by a task read or by a project read either"
+        "a document is not found by a task read or by a project read either"
     );
 
     let shown = source
         .get_document(&NativeId("I_design".to_owned()))
         .await
         .unwrap()
-        .expect("a design issue reads back as a document");
+        .expect("the issue reads back as a document");
     assert_eq!(
         shown.title, "Alpha design",
-        "the reported title is the one a person wrote, without the prefix"
+        "the reported title is the one a person wrote, without the template's text"
     );
     assert_eq!(shown.content.as_deref(), Some("the engine core, reviewed"));
     assert_eq!(shown.metadata["caller.flags"], json!([true, null]));
@@ -13790,7 +13884,7 @@ async fn an_issue_titled_with_the_design_prefix_is_a_document_and_no_other_issue
             .await
             .unwrap()
             .is_none(),
-        "an issue without the prefix is not a document"
+        "an issue recording no title template is not a document"
     );
 }
 
@@ -13835,7 +13929,7 @@ async fn every_predicate_a_document_query_carries_is_applied_before_it_is_paged(
         .await,
         ["I_design", "I_loose"]
     );
-    // The reported title is what a title search reads, so the prefix is not searchable
+    // The reported title is what a title search reads, so the template's text is not searchable
     // text: a person searching for what they wrote finds it, and one searching for the
     // encoding finds nothing.
     assert_eq!(
@@ -13880,12 +13974,12 @@ async fn every_predicate_a_document_query_carries_is_applied_before_it_is_paged(
             &document_query(
                 LabelFilter::default(),
                 ProjectFilter::Any,
-                text(DESIGN_TITLE_PREFIX, TextFields::TitleOrContent)
+                text(LABEL, TextFields::TitleOrContent)
             )
         )
         .await
         .is_empty(),
-        "the prefix is this source's encoding, not text a person wrote"
+        "the label is the title template's text, not the document's own title"
     );
 
     // Filtered before paged: a page of a filtered result is a page of the survivors.
@@ -14272,7 +14366,7 @@ async fn an_issue_says_where_it_is_as_a_link_and_a_draft_says_nothing_at_all() {
 }
 
 #[tokio::test]
-async fn a_document_written_to_this_board_puts_the_prefix_back_and_round_trips_intact() {
+async fn a_document_written_to_this_board_is_titled_through_its_template_and_round_trips_intact() {
     let fixture = board(vec![Item::issue("I_plan", "Engine").sub_issues(0)]);
     let source = source(&fixture);
     let mut item = document("D-1", "Alpha design");
@@ -14282,6 +14376,10 @@ async fn a_document_written_to_this_board_puts_the_prefix_back_and_round_trips_i
         ("caller.flags".to_owned(), json!([true, null])),
         ("caller.shape".to_owned(), json!({"nested": 3.5})),
         ("onetaskgraph.origin".to_owned(), json!("notes:D-1")),
+        (
+            TitleTemplate::METADATA_KEY.to_owned(),
+            json!(labelled().as_str()),
+        ),
     ]);
 
     let created = source
@@ -14290,8 +14388,8 @@ async fn a_document_written_to_this_board_puts_the_prefix_back_and_round_trips_i
         .expect("a document copies onto this board");
     assert_eq!(
         fixture.item(&created.0).title,
-        format!("{DESIGN_TITLE_PREFIX}Alpha design"),
-        "the issue on the board carries the prefix, so the board reads as one too"
+        "DESIGN: Alpha design",
+        "the issue on the board carries its template's text"
     );
 
     let read = source
@@ -14486,41 +14584,35 @@ async fn a_document_write_names_every_field_and_target_this_board_cannot_carry()
 }
 
 #[tokio::test]
-async fn a_task_or_project_titled_the_way_this_board_spells_a_document_is_refused_by_name() {
-    // Written, it would land as an issue this same source reads back as a document — so
-    // the field this destination cannot carry is named rather than silently reclassified.
+async fn a_task_or_project_may_be_titled_as_any_document_and_stays_what_it_is() {
+    // Only the title template its metadata records makes an issue a document, and a write of a
+    // task or a project never stores one.
     let fixture = board(vec![]);
     let source = source(&fixture);
-    let title = format!("{DESIGN_TITLE_PREFIX}Alpha design");
+    let title = format!("{LABEL}Alpha design");
+    let mut work = task("T-1", &title, status(StatusCategory::Todo, "Todo"));
+    work.metadata.insert(
+        TitleTemplate::METADATA_KEY.to_owned(),
+        json!(labelled().as_str()),
+    );
 
-    for message in [
-        refusal(
-            source
-                .write_task(&write(task(
-                    "T-1",
-                    &title,
-                    status(StatusCategory::Todo, "Todo"),
-                )))
-                .await
-                .expect_err("a task titled as a document"),
-        ),
-        refusal(
-            source
-                .write_project(&write(project(
-                    "P-1",
-                    &title,
-                    status(StatusCategory::Todo, "Todo"),
-                )))
-                .await
-                .expect_err("a project titled as a document"),
-        ),
-    ] {
-        assert!(message.contains(DESIGN_TITLE_PREFIX), "{message}");
-        assert!(message.contains("retitle it"), "{message}");
-    }
-    assert!(
-        fixture.state.lock().unwrap().items.is_empty(),
-        "the refusal comes before anything is created"
+    let filed = source.write_task(&write(work)).await.expect("a task");
+    let held = source.get_task(&filed).await.unwrap().expect("a task");
+    assert_eq!(held.title, title);
+    assert!(!held.metadata.contains_key(TitleTemplate::METADATA_KEY));
+    let plan = source
+        .write_project(&write(project(
+            "P-1",
+            &title,
+            status(StatusCategory::Todo, "Todo"),
+        )))
+        .await
+        .expect("a project");
+    let held = source.get_project(&plan).await.unwrap().expect("a project");
+    assert_eq!(held.title, title);
+    assert_eq!(
+        selected_documents(source.as_ref(), &DocumentQuery::default()).await,
+        Vec::<String>::new()
     );
 }
 
@@ -15762,11 +15854,7 @@ async fn a_whole_session_of_the_live_journey_costs_what_the_record_beside_it_say
     assert!(!issues.is_empty(), "the journey wrote its issues");
     for issue in issues {
         let title = issue[1]["title"].as_str().unwrap();
-        let suffix = onetaskgraph_github_live::titled_stamp(
-            title,
-            onetaskgraph_github_projects::DESIGN_TITLE_PREFIX,
-        )
-        .unwrap();
+        let suffix = onetaskgraph_github_live::titled_stamp(title).unwrap();
         let stamp = onetaskgraph_live::artifact::CiStamp::read(suffix).unwrap();
         assert_eq!(stamp.run().run_id(), 37616803489);
         assert_eq!(stamp.run().attempt(), 2);
@@ -16994,26 +17082,16 @@ async fn a_contradictory_update_or_an_absent_task_writes_nothing() {
 
 #[tokio::test]
 async fn an_update_this_board_cannot_carry_is_refused_by_name_and_writes_nothing() {
-    // A document's title and a priority on a board with no priority_mapping are refused
-    // before the item is read. Closing a draft item, which has no open or closed state, is
+    // A priority on a board with no priority_mapping is refused before the item is read. Closing a draft item, which has no open or closed state, is
     // refused after the one read that shows it is a draft, and sends no mutation.
     let fixture = update_board(settled_task());
-    for (update, names) in [
-        (
-            TaskUpdate {
-                title: Some(format!("{DESIGN_TITLE_PREFIX}a plan")),
-                ..TaskUpdate::default()
-            },
-            "retitle it",
-        ),
-        (
-            TaskUpdate {
-                priority: Some(Priority::High),
-                ..TaskUpdate::default()
-            },
-            "priority_mapping",
-        ),
-    ] {
+    for (update, names) in [(
+        TaskUpdate {
+            priority: Some(Priority::High),
+            ..TaskUpdate::default()
+        },
+        "priority_mapping",
+    )] {
         let error = source(&fixture)
             .update_task(&id("I_1"), &update)
             .await
@@ -19590,7 +19668,9 @@ async fn project_and_document_text_searches_narrow_by_whole_words_and_confirm_by
             .sub_issues(1),
         design("D_ship", "Ship notes"),
         design("D_shipment", "Shipment notes"),
-        Item::draft("D_draft", &format!("{DESIGN_TITLE_PREFIX}Ship draft")).status("Todo"),
+        Item::draft("D_draft", &format!("{LABEL}Ship draft"))
+            .recorded()
+            .status("Todo"),
     ]);
     let source = source(&fixture);
     // The draft is a document of this board, read off its items connection.
@@ -20222,9 +20302,33 @@ async fn a_project_or_document_text_with_no_searchable_words_is_refused_before_a
         .await;
     assert_eq!(
         fixture.searches(),
-        ["project:octo-org/7 is:issue in:title \"DESIGN:\" sort:created-desc"]
+        [
+            "project:octo-org/7 is:issue \"onetaskgraph.title_template\" in:body sort:created-desc",
+            "project:octo-org/7 is:issue NOT \"onetaskgraph.metadata\" in:body sort:created-desc",
+            "project:octo-org/7 is:issue sort:created-desc",
+        ]
     );
     assert_eq!(fixture.board_item_reads(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_document_on_more_boards_than_a_search_names_is_listed_and_one_off_this_board_is_not() {
+    let fixture = board(vec![
+        Item::issue("I_plan", "Engine").sub_issues(1),
+        design("I_everywhere", "On every board").also_on(&[1, 2, 3, 4]),
+        design("I_gone", "Taken off this board").only_on(&[1, 2, 3, 4]),
+        design("I_here", "Here"),
+    ]);
+    let listed = source(&fixture)
+        .query_documents(&DocumentQuery::default(), &page(10))
+        .await
+        .expect("the board answers a document query");
+    let titles: Vec<&str> = listed
+        .items
+        .iter()
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(titles, ["On every board", "Here"]);
 }
 
 #[tokio::test]
@@ -24239,7 +24343,7 @@ async fn a_document_s_comments_are_read_written_and_marked_by_who_wrote_them() {
     let fixture = board(vec![
         design("I_doc", "notes"),
         design("I_other_doc", "other notes"),
-        Item::draft("D_doc", &format!("{DESIGN_TITLE_PREFIX}draft notes")),
+        Item::draft("D_doc", &format!("{LABEL}draft notes")).recorded(),
     ]);
     let person = fixture.commented("I_doc", Some("octocat"), "A person's note.");
     let elsewhere = fixture.commented("I_other_doc", Some(COMMENTER), "On another document.");

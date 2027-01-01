@@ -42,8 +42,11 @@ use super::{SourceCache, digest};
 /// wrote is read as a miss. Version 5 admits the `in-review` status category, which an earlier
 /// release cannot read. Version 6 admits an asset's `image/svg+xml` content type, which an
 /// earlier release cannot read. Version 7 admits the content type of a file asset that is not an
-/// image — `text/html` and the rest — which an earlier release cannot read.
-pub const KIND_ENTRY_SCHEMA: u32 = 7;
+/// image — `text/html` and the rest — which an earlier release cannot read. Version 8
+/// changes no byte an entry holds: a source keeping its documents as issues now tells one by its
+/// metadata and never by its title, so an entry version 7 wrote may hold an issue as the kind its
+/// title made it, and is read as a miss.
+pub const KIND_ENTRY_SCHEMA: u32 = 8;
 
 /// Which kind an entry is: written into it and held to the directory it is read from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -165,7 +168,8 @@ pub(crate) struct ProjectEntry {
     pub(crate) project: Project,
 }
 
-/// One document as the cache keeps it, at its own `version`.
+/// One document as the cache keeps it, at its own `version`: told from a task by its metadata
+/// alone, its title its own without the label its tracker shows it under.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub(crate) struct DocumentEntry {
     /// [`KIND_ENTRY_SCHEMA`].

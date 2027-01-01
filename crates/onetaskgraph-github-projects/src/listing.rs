@@ -8,31 +8,42 @@
 //! count a kind is told by. So the rows of a listing are found first, by those few fields, and
 //! the rest is read for the rows a caller's page holds.
 //!
-//! **Which rows GitHub is asked for.** A document is an item whose title begins
-//! [`DESIGN_TITLE_PREFIX`](super::DESIGN_TITLE_PREFIX), which the board's own filter answers
-//! (`title:"DESIGN: *"`, 714 of the 4,458). A project is never filed under another, so the
-//! board's `no:parent-issue` filter answers every one (494 of them), beside the tasks and
-//! documents filed nowhere.
+//! **Projects.** A project is never filed under another, so the board's `no:parent-issue` filter
+//! answers every one (494 of the 4,458), beside the tasks and documents filed nowhere. Two things
+//! are asked beside it, in the same first request ([`graphql::LISTED_ITEMS`]), because a filter
+//! reads an index that can be behind:
 //!
-//! **What an index is behind on.** Each of those filters reads an index, so three things are
-//! asked beside it, in the same first request ([`graphql::LISTED_ITEMS`]):
-//!
-//! - the items that index left out. `no:parent-issue` holds them already, being every item the
-//!   index has no parent for; for a title it is the bucket `-title:*`, every item it has none for;
 //! - the board's newest [`MAX_PAGE_SIZE`] items, by no filter at all, which reads no index: an
 //!   item added a moment ago is the last of them;
 //! - the newest issues the board-scoped issue search names, because `ProjectV2.items` itself can
 //!   be behind on an issue just added — see [`GitHubProjectsSource::board`]. It is read on past
 //!   its first page only while a page still names an item the board did not.
 //!
-//! Every row is confirmed by its own title, parent and sub-issues, so nothing a filter let
-//! through is ever reported. What stays unseen until GitHub's index has it is a change to an item
-//! that is already there: an older item renamed into a document, or taken out of its project, in
-//! the last moments.
+//! An item whose parent that index left out is among what the filter answers already.
+//!
+//! **Documents.** A document is an issue whose metadata slot records a title template, whatever
+//! its title, and no filter of a board reads a body. The issue search does, slot included: 4,456
+//! of those 4,458 issues answered a search for the slot's own opening words, and the other two
+//! hold none. So a listing of documents asks that search ([`graphql::LISTED_DOCUMENTS`]) for the
+//! entry's key, and, for what its index left out, for the issues it holds no slot of at all;
+//! beside it the board ([`graphql::LISTED_NEWEST`]) answers its drafts, which no search finds,
+//! and its newest items by no filter. The two halves are sent side by side, and a hundred issues
+//! with their bodies took 3.3 seconds to answer.
+//!
+//! An issue no search has anything of is told by counting: the board says how many issues it
+//! holds and the search how many it does, which agreed on each of six boards on 2027-01-01. When
+//! the board holds more than its newest items account for, the whole board is read instead, which
+//! is slow and leaves nothing out.
+//!
+//! Every row is confirmed by its own parent and sub-issues, or by its own body, so nothing a
+//! filter or a search let through is ever reported. What stays unseen until GitHub's index has it
+//! is a change to an item that is already there: an older issue recorded as a document, or taken
+//! out of its project, in the last moments.
 //!
 //! **Nothing is cut short in silence.** A board's items have no limit, where its issue search
 //! stops at [`SEARCH_RESULT_LIMIT`] results. That is what a project listing used to be read from,
-//! and on that same board it answered 102 of the projects there. Should the search still be
+//! and on that same board it answered 102 of the projects there. A search for documents goes on
+//! past that limit from the creation time it stopped at. Should the search for projects still be
 //! naming items the board left out when it stops, the listing is refused, saying so.
 
 use std::collections::{BTreeMap, HashSet};
@@ -40,13 +51,13 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
-use onetaskgraph_plugin_api::{Cursor, ItemKind, NativeId, SourceError};
+use onetaskgraph_plugin_api::{Cursor, ItemKind, NativeId, SourceError, TitleTemplate};
 use serde_json::{Value, json};
 
 use super::{
-    BoardKind, ContentKind, DESIGN_TITLE_PREFIX, GitHubProjectsSource, LISTED_BODY_BATCH,
+    BOARD_ITEMS_PAGE_SIZE, BoardKind, ContentKind, GitHubProjectsSource, LISTED_BODY_BATCH,
     LISTED_DETAIL_BATCH, MAX_PAGE_SIZE, NESTED_PAGE_SIZE, Resolved, SubIssues, graphql,
-    offset_page, optional_str, required_bool, required_str, sub_issue_total,
+    offset_page, optional_str, required_bool, required_str, sub_issue_total, title_template,
     validate_cursor_progress,
 };
 
@@ -91,7 +102,7 @@ impl Listed {
 #[derive(Clone)]
 pub(super) struct Row {
     id: NativeId,
-    /// Its board item's id, when the board itself named it rather than the issue search.
+    /// Its board item's id, unless it was read whole when it was found.
     item: Option<String>,
     filed: bool,
 }
@@ -101,7 +112,7 @@ struct Candidate {
     id: NativeId,
     /// Its board item's id, when the board itself named it rather than the issue search.
     item: Option<String>,
-    title: String,
+    created: String,
     content: Content,
 }
 
@@ -112,7 +123,7 @@ enum Content {
     Issue { filed: bool, sub_issues: u64 },
 }
 
-/// What an item's light fields say of whether it is of the listing's kind.
+/// What an item's light fields say of whether it is a project.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Verdict {
     Listed,
@@ -132,49 +143,19 @@ impl Listing {
             Self::Documents => BoardKind::Document,
         }
     }
+}
 
-    /// The board filter answering a superset of this kind, as its index has them.
-    fn filter(self) -> String {
-        match self {
-            Self::Projects => "no:parent-issue".to_owned(),
-            Self::Documents => format!("title:\"{DESIGN_TITLE_PREFIX}*\""),
-        }
-    }
-
-    /// The issue search's qualifiers for the same, newest first.
-    fn search(self) -> String {
-        match self {
-            Self::Projects => "no:parent-issue sort:created-desc".to_owned(),
-            Self::Documents => format!(
-                "in:title \"{}\" sort:created-desc",
-                DESIGN_TITLE_PREFIX.trim_end()
-            ),
-        }
-    }
-
-    /// [`BoardKind::of`] is the rule; a board draft is no project here, as it never was of a
-    /// listing read from the issue search.
-    fn verdict(self, candidate: &Candidate) -> Verdict {
-        let (filed, sub_issues) = match candidate.content {
-            Content::Draft => (false, 0),
-            Content::Issue { filed, sub_issues } => (filed, sub_issues),
-        };
-        match (
-            self,
-            BoardKind::of(&candidate.title, filed, sub_issues, None),
-            candidate.content,
-        ) {
-            (Self::Documents, BoardKind::Document, _)
-            | (Self::Projects, BoardKind::Work(ItemKind::Project), Content::Issue { .. }) => {
-                Verdict::Listed
-            }
-            (
-                Self::Projects,
-                BoardKind::Work(ItemKind::Task),
-                Content::Issue { filed: false, .. },
-            ) => Verdict::OnlyIfMarked,
-            _ => Verdict::Another,
-        }
+/// What the light fields of `candidate` say of whether it is a project. [`BoardKind::of`] is the
+/// rule; a board draft is no project here, as it never was of a listing read from the issue
+/// search. A document holding sub-issues of its own is told apart when it is read whole.
+fn verdict(candidate: &Candidate) -> Verdict {
+    let Content::Issue { filed, sub_issues } = candidate.content else {
+        return Verdict::Another;
+    };
+    match BoardKind::of(None, filed, sub_issues, None) {
+        BoardKind::Work(ItemKind::Project) => Verdict::Listed,
+        BoardKind::Work(ItemKind::Task) if !filed => Verdict::OnlyIfMarked,
+        _ => Verdict::Another,
     }
 }
 
@@ -219,7 +200,7 @@ fn candidate(content: &Value, item: Option<&str>) -> Result<Option<Candidate>, S
     Ok(Some(Candidate {
         id: NativeId(required_str(content, "id")?.to_owned()),
         item: item.map(str::to_owned),
-        title: required_str(content, "title")?.to_owned(),
+        created: required_str(content, "createdAt")?.to_owned(),
         content: content_held,
     }))
 }
@@ -477,48 +458,34 @@ impl GitHubProjectsSource {
         if listing == Listing::Projects && self.sub_issues == SubIssues::Parent {
             return Ok(Vec::new());
         }
-        let listed = self.find_listed(listing).await?;
+        let listed = match listing {
+            Listing::Projects => self.find_projects().await?,
+            Listing::Documents => self.find_documents().await?,
+        };
         let rows = listed.rows.clone();
         self.listings()?.insert(listing, listed);
         Ok(rows)
     }
 
-    async fn find_listed(&self, listing: Listing) -> Result<Listed, SourceError> {
-        let filter = listing.filter();
-        let search = self.board_search(Some(&listing.search()));
+    async fn find_projects(&self) -> Result<Listed, SourceError> {
+        let search = self.board_search(Some(PROJECT_SEARCH));
         let data = self
             .graphql(
                 graphql::LISTED_ITEMS,
                 json!({"owner":self.owner,"number":self.project_number,"first":MAX_PAGE_SIZE,
-                       "filter":filter,"unindexed":UNTITLED,
-                       "bucketed":listing == Listing::Documents,"search":search,"type":"ISSUE"}),
+                       "filter":UNFILED,"search":search,"type":"ISSUE"}),
             )
             .await?;
         let board = self.listed_board(&data)?;
-        let member = |name: &str| {
-            board.get(name).ok_or_else(|| SourceError::Malformed {
-                message: format!("GitHub listing answered no {name} items"),
-            })
-        };
         let mut found = Found::default();
-        self.walk_listed(&filter, member("matching")?, &mut found)
+        self.walk_listed(UNFILED, member(board, "matching")?, &mut found)
             .await?;
-        if listing == Listing::Documents {
-            let unindexed = member("unindexed")?;
-            found.take(board_rows(unindexed)?);
-            let mut after = goes_on(unindexed, "hasNextPage", "endCursor", None)?;
-            while let Some(from) = after {
-                let (rows, next) = self.listed_forward(UNTITLED, &from).await?;
-                found.take(rows);
-                after = next;
-            }
-        }
-        found.take(board_rows(member("newest")?)?);
+        found.take(board_rows(member(board, "newest")?)?);
 
         let mut listed = Listed::default();
         let mut unmarked = Vec::new();
         for candidate in &found.candidates {
-            let verdict = listing.verdict(candidate);
+            let verdict = verdict(candidate);
             if verdict == Verdict::Another {
                 continue;
             }
@@ -528,32 +495,296 @@ impl GitHubProjectsSource {
             listed.rows.push(Row {
                 id: candidate.id.clone(),
                 item: candidate.item.clone(),
-                filed: matches!(candidate.content, Content::Issue { filed: true, .. }),
+                filed: false,
             });
         }
         let marked = self.marked_projects(&unmarked).await?;
+        let unmarked: HashSet<NativeId> = unmarked.into_iter().collect();
         listed
             .rows
             .retain(|row| !unmarked.contains(&row.id) || marked.contains(&row.id));
 
-        let searched = data
-            .get("search")
-            .cloned()
-            .ok_or_else(|| SourceError::Malformed {
-                message: "GitHub listing answered no search".into(),
-            })?;
+        let searched = member(&data, "search")?.clone();
         for item in self
-            .left_out_of_the_board(listing, &search, searched, &mut found)
+            .left_out_of_the_board(&search, searched, &mut found)
             .await?
         {
             listed.rows.push(Row {
                 id: item.id.clone(),
                 item: None,
-                filed: item.parent.is_some(),
+                filed: false,
             });
             listed.whole.insert(item.id.clone(), item);
         }
         Ok(listed)
+    }
+
+    /// Every document of the board: see the module documentation for what each part answers.
+    async fn find_documents(&self) -> Result<Listed, SourceError> {
+        let newest_first = |qualifiers: &str| {
+            self.board_search(Some(format!("{qualifiers} {NEWEST_FIRST}").trim_start()))
+        };
+        // What a document's body names, whatever its title.
+        let titled = format!("\"{}\" in:body", TitleTemplate::METADATA_KEY);
+        let (held, searched) = tokio::join!(
+            self.graphql(
+                graphql::LISTED_NEWEST,
+                json!({"owner":self.owner,"number":self.project_number,"first":MAX_PAGE_SIZE,
+                       "issues":"is:issue","drafts":DRAFTS}),
+            ),
+            self.graphql(
+                graphql::LISTED_DOCUMENTS,
+                json!({"search":newest_first(&titled),"unslotted":newest_first(UNSLOTTED),
+                       "indexed":newest_first(""),"type":"ISSUE","first":MAX_PAGE_SIZE,
+                       "boardItems":BOARD_ITEMS_PAGE_SIZE}),
+            )
+        );
+        let (held, searched) = (held?, searched?);
+        let board = self.listed_board(&held)?;
+        let newest = nodes(member(board, "newest")?)?;
+        if missing_from_the_search(
+            count(member(board, "issues")?, "totalCount")?,
+            newest,
+            member(&searched, "indexed")?,
+        )? {
+            return self.documents_of_the_whole_board().await;
+        }
+
+        let mut found = Documents::new(required_str(board, "id")?);
+        for (qualifiers, root) in [(titled.as_str(), "search"), (UNSLOTTED, "unslotted")] {
+            self.walk_search(qualifiers, member(&searched, root)?, &mut found)
+                .await?;
+        }
+        for node in newest {
+            let item = required_str(node, "id")?;
+            self.take_document(
+                node.get("content").unwrap_or(&Value::Null),
+                Some(item),
+                &mut found,
+            )?;
+        }
+
+        // What no light row tells is read whole: a draft's body, and which item of this board an
+        // issue on many boards is.
+        let mut drafts = Found::default();
+        let first = member(board, "drafts")?;
+        drafts.take(board_rows(first)?);
+        let mut after = goes_on(first, "hasNextPage", "endCursor", None)?;
+        while let Some(from) = after {
+            let (rows, next) = self.listed_forward(DRAFTS, &from).await?;
+            drafts.take(rows);
+            after = next;
+        }
+        let mut created: BTreeMap<NativeId, String> = std::mem::take(&mut found.elsewhere);
+        let elsewhere: Vec<NativeId> = created.keys().cloned().collect();
+        let items: Vec<String> = drafts
+            .candidates
+            .iter()
+            .filter_map(|draft| draft.item.clone())
+            .collect();
+        created.extend(
+            drafts
+                .candidates
+                .into_iter()
+                .map(|draft| (draft.id, draft.created)),
+        );
+        let mut whole = BTreeMap::new();
+        for item in self
+            .items_by_ids(&elsewhere)
+            .await?
+            .into_iter()
+            .flatten()
+            .chain(self.items_whole(&items).await?)
+            .filter(|item| item.kind == BoardKind::Document)
+        {
+            found.rows.insert(
+                item.id.clone(),
+                (
+                    created.remove(&item.id).unwrap_or_default(),
+                    Row {
+                        id: item.id.clone(),
+                        item: None,
+                        filed: item.parent.is_some(),
+                    },
+                ),
+            );
+            whole.insert(item.id.clone(), item);
+        }
+
+        let mut rows: Vec<(String, Row)> = found.rows.into_values().collect();
+        rows.sort_by(|(at, one), (then, other)| (at, &one.id).cmp(&(then, &other.id)));
+        Ok(Listed {
+            rows: rows.into_iter().map(|(_, row)| row).collect(),
+            whole,
+        })
+    }
+
+    /// The documents a read of the whole board answers, which no search bounds.
+    async fn documents_of_the_whole_board(&self) -> Result<Listed, SourceError> {
+        let mut listed = Listed::default();
+        for item in self.board().await?.items {
+            if item.kind == BoardKind::Document {
+                listed.rows.push(Row {
+                    id: item.id.clone(),
+                    item: None,
+                    filed: item.parent.is_some(),
+                });
+                listed.whole.insert(item.id.clone(), item);
+            }
+        }
+        Ok(listed)
+    }
+
+    /// Put `content` among `found` if its slot records a title template: on the board item
+    /// `item` when the board named it, and otherwise on the one of its own that is this board's.
+    /// An issue whose memberships name none — the search may still hold one taken off the board —
+    /// is no item of it.
+    fn take_document(
+        &self,
+        content: &Value,
+        item: Option<&str>,
+        found: &mut Documents,
+    ) -> Result<(), SourceError> {
+        if !["Issue", "DraftIssue"].contains(&optional_str(content, "__typename")?.unwrap_or("")) {
+            return Ok(());
+        }
+        let id = NativeId(required_str(content, "id")?.to_owned());
+        if found.rows.contains_key(&id) {
+            return Ok(());
+        }
+        let (_, slot) = self.visible(optional_str(content, "body")?.map(str::to_owned))?;
+        if title_template(&id.0, &slot)?.is_none() {
+            return Ok(());
+        }
+        let created = required_str(content, "createdAt")?.to_owned();
+        let item = match item {
+            Some(item) => item.to_owned(),
+            None => {
+                let memberships = member(content, "projectItems")?;
+                let own = nodes(memberships)?.iter().find(|node| {
+                    node.pointer("/project/id").and_then(Value::as_str) == Some(&found.board)
+                });
+                match own {
+                    Some(own) => required_str(own, "id")?.to_owned(),
+                    None => {
+                        if required_bool(member(memberships, "pageInfo")?, "hasNextPage")? {
+                            found.elsewhere.insert(id, created);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        let filed = content
+            .get("parent")
+            .is_some_and(|parent| !parent.is_null());
+        found.rows.insert(
+            id.clone(),
+            (
+                created,
+                Row {
+                    id,
+                    item: Some(item),
+                    filed,
+                },
+            ),
+        );
+        Ok(())
+    }
+
+    /// Every issue the board-scoped search for `qualifiers` answers, whose first page, newest
+    /// first, is `first`: the rest read from both ends side by side until all it counted are
+    /// read or an end has read them all. An end that reaches the search's limit goes on with a
+    /// search of its own from the creation time it got to.
+    async fn walk_search(
+        &self,
+        qualifiers: &str,
+        first: &Value,
+        found: &mut Documents,
+    ) -> Result<(), SourceError> {
+        let total = count(first, "issueCount")?;
+        let mut seen = HashSet::new();
+        let mut newest = SearchEnd::new(NEWEST_FIRST);
+        let mut oldest = SearchEnd::new(OLDEST_FIRST);
+        let mut over = self.take_page(&mut newest, first, &mut seen, found)?;
+        while !over && seen.len() < total {
+            // One page is enough for what is left, so the other end is left alone.
+            if total - seen.len() <= MAX_PAGE_SIZE as usize {
+                let page = self.documents_page(qualifiers, &newest).await?;
+                over = self.take_page(&mut newest, &page, &mut seen, found)?;
+                continue;
+            }
+            let (ahead, behind) = tokio::join!(
+                self.documents_page(qualifiers, &newest),
+                self.documents_page(qualifiers, &oldest)
+            );
+            over = self.take_page(&mut newest, &ahead?, &mut seen, found)?;
+            over |= self.take_page(&mut oldest, &behind?, &mut seen, found)?;
+        }
+        Ok(())
+    }
+
+    /// The next page of the search for `qualifiers` from `end`.
+    async fn documents_page(
+        &self,
+        qualifiers: &str,
+        end: &SearchEnd,
+    ) -> Result<Value, SourceError> {
+        let bound = end.from.as_ref().map_or_else(String::new, |from| {
+            let past = if end.order == NEWEST_FIRST {
+                "<="
+            } else {
+                ">="
+            };
+            format!(" created:{past}{from}")
+        });
+        let search = self.board_search(Some(&format!("{qualifiers}{bound} {}", end.order)));
+        let data = self
+            .graphql(
+                graphql::LISTED_DOCUMENTS_PAGE,
+                json!({"search":search,"type":"ISSUE","first":MAX_PAGE_SIZE,"after":end.after,
+                       "boardItems":BOARD_ITEMS_PAGE_SIZE}),
+            )
+            .await?;
+        Ok(member(&data, "search")?.clone())
+    }
+
+    /// Take `page`, which `end` was answered, and say whether `end` has now read all there is.
+    fn take_page(
+        &self,
+        end: &mut SearchEnd,
+        page: &Value,
+        seen: &mut HashSet<String>,
+        found: &mut Documents,
+    ) -> Result<bool, SourceError> {
+        for node in nodes(page)? {
+            seen.insert(required_str(node, "id")?.to_owned());
+            end.read += 1;
+            end.reached = Some(required_str(node, "createdAt")?.to_owned());
+            self.take_document(node, None, found)?;
+        }
+        let next = goes_on(page, "hasNextPage", "endCursor", end.after.as_deref())?;
+        if next.is_some() {
+            end.after = next;
+            return Ok(false);
+        }
+        if end.read < SEARCH_RESULT_LIMIT || count(page, "issueCount")? <= end.read {
+            return Ok(true);
+        }
+        if end.reached == end.from {
+            return Err(SourceError::Unavailable {
+                message: format!(
+                    "GitHub project {}/{} holds more than {SEARCH_RESULT_LIMIT} issues created in \
+                     one second, which is where its issue search stops, so this list would be \
+                     incomplete; next: name a project, whose documents are read from it",
+                    self.owner, self.project_number
+                ),
+            });
+        }
+        end.from = end.reached.take();
+        end.after = None;
+        end.read = 0;
+        Ok(false)
     }
 
     /// The board an answer of light rows names, or the refusal its absence is.
@@ -677,7 +908,7 @@ impl GitHubProjectsSource {
                 ItemKind::from_metadata(&slot).map_err(|message| SourceError::Malformed {
                     message: format!("GitHub issue {id}: {message}"),
                 })?;
-            if kind == Some(ItemKind::Project) {
+            if kind == Some(ItemKind::Project) && title_template(id, &slot)?.is_none() {
                 marked.insert(NativeId(id.to_owned()));
             }
         }
@@ -693,7 +924,6 @@ impl GitHubProjectsSource {
     /// last page was still naming such an item, because what lies past them cannot be read.
     async fn left_out_of_the_board(
         &self,
-        listing: Listing,
         search: &str,
         mut page: Value,
         found: &mut Found,
@@ -707,7 +937,7 @@ impl GitHubProjectsSource {
             let mut unknown = Vec::new();
             for node in results {
                 if let Some(candidate) = candidate(node, None)?
-                    && listing.verdict(&candidate) != Verdict::Another
+                    && verdict(&candidate) != Verdict::Another
                     && found.contents.insert(candidate.id.clone())
                 {
                     unknown.push(candidate.id);
@@ -724,7 +954,7 @@ impl GitHubProjectsSource {
                     .await?
                     .into_iter()
                     .flatten()
-                    .filter(|item| item.kind == listing.kind()),
+                    .filter(|item| item.kind == Listing::Projects.kind()),
             );
             let matches = count(&page, "issueCount")?;
             let next = goes_on(&page, "hasNextPage", "endCursor", asked.as_deref())?;
@@ -732,14 +962,13 @@ impl GitHubProjectsSource {
                 if rows >= SEARCH_RESULT_LIMIT && matches > rows && left_out.len() > before {
                     return Err(SourceError::Unavailable {
                         message: format!(
-                            "GitHub project {}/{} is behind on more of its {}s than can be read: \
+                            "GitHub project {}/{} is behind on more of its projects than can be read: \
                              its own items left out {} that its issue search names, and that \
                              search stops at {SEARCH_RESULT_LIMIT} of the {matches} it matches, \
                              so this list would be incomplete; next: run the command again once \
                              GitHub has caught up",
                             self.owner,
                             self.project_number,
-                            listing.kind().describes(),
                             left_out.len(),
                         ),
                     });
@@ -752,12 +981,7 @@ impl GitHubProjectsSource {
                     json!({"search":search,"type":"ISSUE","first":MAX_PAGE_SIZE,"after":next}),
                 )
                 .await?;
-            page = data
-                .get("search")
-                .cloned()
-                .ok_or_else(|| SourceError::Malformed {
-                    message: "GitHub listing answered no search".into(),
-                })?;
+            page = member(&data, "search")?.clone();
             asked = Some(next);
         }
     }
@@ -774,6 +998,95 @@ impl GitHubProjectsSource {
     }
 }
 
-/// The board filter for the items whose title GitHub's index does not hold. `no:title` is no
-/// filter GitHub knows, and answers the whole board.
-const UNTITLED: &str = "-title:*";
+/// The board filter for what is filed under nothing, as its index has it.
+const UNFILED: &str = "no:parent-issue";
+/// The board filter for its drafts.
+const DRAFTS: &str = "is:draft";
+const NEWEST_FIRST: &str = "sort:created-desc";
+const OLDEST_FIRST: &str = "sort:created-asc";
+/// The issue search's qualifiers for [`UNFILED`], newest first.
+const PROJECT_SEARCH: &str = "no:parent-issue sort:created-desc";
+/// The issue search's qualifiers for the issues its index holds no metadata slot of.
+const UNSLOTTED: &str = "NOT \"onetaskgraph.metadata\" in:body";
+
+/// The documents a listing has found, each with when it was created, which is their order.
+struct Documents {
+    /// The board's own node id, by which an issue's memberships name it.
+    board: String,
+    rows: BTreeMap<NativeId, (String, Row)>,
+    /// Those on more boards than a row names, this one not among the ones it does.
+    elsewhere: BTreeMap<NativeId, String>,
+}
+
+impl Documents {
+    fn new(board: &str) -> Self {
+        Self {
+            board: board.to_owned(),
+            rows: BTreeMap::new(),
+            elsewhere: BTreeMap::new(),
+        }
+    }
+}
+
+/// One end of a search being read from both, and how far it has got.
+struct SearchEnd {
+    order: &'static str,
+    /// The creation time its current search begins at, past the limit of the one before.
+    from: Option<String>,
+    after: Option<String>,
+    /// How many results its current search has answered, and when the last was created.
+    read: usize,
+    reached: Option<String>,
+}
+
+impl SearchEnd {
+    const fn new(order: &'static str) -> Self {
+        Self {
+            order,
+            from: None,
+            after: None,
+            read: 0,
+            reached: None,
+        }
+    }
+}
+
+/// Whether the board holds an issue the search has nothing of: more issues, by `held`, than the
+/// search counts in `indexed`, beyond those of `newest` the search is only yet to hear of.
+fn missing_from_the_search(
+    held: usize,
+    newest: &[Value],
+    indexed: &Value,
+) -> Result<bool, SourceError> {
+    let total = count(indexed, "issueCount")?;
+    if held <= total {
+        return Ok(false);
+    }
+    let mut known = HashSet::new();
+    let mut oldest: Option<&str> = None;
+    for node in nodes(indexed)? {
+        known.insert(required_str(node, "id")?);
+        let created = required_str(node, "createdAt")?;
+        oldest = Some(oldest.map_or(created, |oldest| oldest.min(created)));
+    }
+    // Every issue the search holds created after the oldest it named is among those it named.
+    let named_all = known.len() >= total;
+    let mut unheard = 0;
+    for content in newest.iter().filter_map(|node| node.get("content")) {
+        if optional_str(content, "__typename")? == Some("Issue")
+            && !known.contains(required_str(content, "id")?)
+            && (named_all
+                || oldest.is_none_or(|oldest| content["createdAt"].as_str() > Some(oldest)))
+        {
+            unheard += 1;
+        }
+    }
+    Ok(held > total + unheard)
+}
+
+/// What `value` answers under `name`, or the refusal its absence is.
+fn member<'a>(value: &'a Value, name: &str) -> Result<&'a Value, SourceError> {
+    value.get(name).ok_or_else(|| SourceError::Malformed {
+        message: format!("GitHub answered a listing with no {name}"),
+    })
+}

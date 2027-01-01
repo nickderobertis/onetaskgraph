@@ -6,7 +6,16 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from pydantic import BaseModel, Field, JsonValue
+from pydantic import BaseModel, Field, JsonValue, RootModel
+
+
+class TitleTemplate(RootModel[str]):
+    root: Annotated[
+        str,
+        Field(
+            description="How a document is titled where its source holds it as an issue: one line of literal text with exactly one `{{ title }}`, which stands for the document's own title."
+        ),
+    ]
 
 
 class RenderedTemplate(BaseModel):
@@ -23,3 +32,9 @@ class RenderedTemplate(BaseModel):
             description="Every declared variable and the value it rendered with — an answer, a default, or\n`null` for an optional variable given neither."
         ),
     ]
+    title_template: Annotated[
+        TitleTemplate | None,
+        Field(
+            description="How a document holding this rendering is titled: the `title_template` of the file of\nthe chain nearest the rendered one that declares it, and absent when none does."
+        ),
+    ] = None

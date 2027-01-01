@@ -43,6 +43,8 @@ const DOCUMENTS: usize = 150;
 const EMPTY: usize = 15;
 /// Of the tasks, those filed under no project.
 const LOOSE: usize = 45;
+/// The title template most documents of a board record.
+const DESIGN: &str = "DESIGN: {{ title }}";
 
 /// What GitHub took to answer each kind of request a listing sends, at the size it sends it: the
 /// document, the most rows or ids it asks for, and the milliseconds. Read from this host's
@@ -50,19 +52,44 @@ const LOOSE: usize = 45;
 /// 2027-01-01. Where a kind is sent side by side, the figure is the mean of the slowest of each
 /// group, which is what the group waited for.
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] A record of what one host saw GitHub take, which nothing offline can re-take: no check may spend the shared board token. A document sent at a size or of a kind it does not name fails the journey, so it cannot be priced by a stale or missing row.
-const RECORDED: [(&str, u64, u64); 5] = [
+const RECORDED: [(&str, u64, u64); 8] = [
     (graphql::LISTED_ITEMS, 100, 3_247),
+    (graphql::LISTED_NEWEST, 100, 2_273),
+    (graphql::LISTED_DOCUMENTS, 100, 3_580),
+    (graphql::LISTED_DOCUMENTS_PAGE, 100, 2_877),
     (graphql::LISTED_FORWARD, 100, 1_235),
     (graphql::LISTED_BACKWARD, 100, 1_235),
     (graphql::LISTED_BODIES, 100, 6_457),
     (graphql::LISTED_DETAILS, 25, 2_244),
 ];
 
-/// One issue of a generated board, its body about 2 KB as a plan's are at least.
+/// `body` ending in the metadata slot this source writes, holding `slot`.
+fn slotted(body: &str, slot: &Value) -> String {
+    format!("{body}\n\n<!-- onetaskgraph.metadata\n{slot}\n-->")
+}
+
+/// `issue` with `slot` in place of the metadata its body records.
+fn recording(mut issue: Value, slot: &Value) -> Value {
+    let body = issue["body"].as_str().expect("a body");
+    let text = body
+        .split_once("\n\n<!-- onetaskgraph.metadata")
+        .map_or(body, |(text, _)| text);
+    issue["body"] = json!(slotted(text, slot));
+    issue
+}
+
+/// `issue`, recorded as the document it is by the title template its title is made from.
+fn titled(issue: Value, template: &str) -> Value {
+    recording(issue, &json!({"onetaskgraph.title_template": template}))
+}
+
+/// One issue of a generated board as this source writes one: its body about 2 KB, as a plan's
+/// are at least, and ending in a metadata slot, as 4,456 of a public board's 4,458 did.
 fn issue(id: &str, title: &str, parent: Option<&str>) -> Value {
     let sentence = format!("{title}, as its author wrote it for whoever picks it up. ");
     json!({"item":format!("ITEM-{id}"),"id":id,"type":"Issue","title":title,
-           "body":sentence.repeat(2_048 / sentence.len() + 1),"state":"OPEN","reason":null,
+           "body":slotted(&sentence.repeat(2_048 / sentence.len() + 1), &json!({"plan.size": "s"})),
+           "state":"OPEN","reason":null,
            "parent":parent,"repo":"nickderobertis/onetaskgraph","status":"Todo","origin":"",
            "labels":[]})
 }
@@ -74,12 +101,8 @@ fn draft(id: &str, title: &str) -> Value {
 }
 
 /// `issue`, marked in its body as the project it is before any task is filed under it.
-fn marked(mut issue: Value) -> Value {
-    let body = issue["body"].as_str().unwrap().to_owned();
-    issue["body"] = json!(format!(
-        "{body}\n\n<!-- onetaskgraph.metadata\n{{\"onetaskgraph.item_kind\":\"project\"}}\n-->"
-    ));
-    issue
+fn marked(issue: Value) -> Value {
+    recording(issue, &json!({"onetaskgraph.item_kind": "project"}))
 }
 
 /// `total` items: `projects` of them projects, the last `empty` with no task, `documents` of them
@@ -104,10 +127,14 @@ fn plans(
         });
     }
     for n in 0..documents {
-        kinds.push(issue(
-            &format!("BD-{n}"),
-            &format!("DESIGN: Board plan {n}"),
-            Some(&under(n)),
+        let (title, template) = match n % 3 {
+            0 => (format!("DESIGN: Board plan {n}"), "DESIGN: {{ title }}"),
+            1 => (format!("Board plan {n} (review)"), "{{ title }} (review)"),
+            _ => (format!("Board plan {n}"), "{{ title }}"),
+        };
+        kinds.push(titled(
+            issue(&format!("BD-{n}"), &title, Some(&under(n))),
+            template,
         ));
     }
     for n in 0..tasks {
@@ -123,6 +150,19 @@ fn plans(
     (0..total)
         .map(|at| scattered[(at * 1_009) % total].take().expect("each once"))
         .collect()
+}
+
+/// A request for every document of the board, `limit` to a page.
+fn every_document(limit: u32) -> onetaskgraph_core::DocumentRequest {
+    onetaskgraph_core::DocumentRequest {
+        sources: vec![onetaskgraph_plugin_api::SourceName::new("board").expect("a name")],
+        filters: onetaskgraph_core::DocumentFilters::default(),
+        project: onetaskgraph_core::ProjectSelector::Any,
+        paging: onetaskgraph_core::Paging {
+            limit: NonZeroU32::new(limit).expect("a page"),
+            token: None,
+        },
+    }
 }
 
 struct Board {
@@ -265,6 +305,19 @@ impl Board {
         onetaskgraph_core::Engine::build(&loaded.config, &loaded.secrets)
     }
 
+    /// Every document the board holds, listed by a linked engine, `limit` at most.
+    fn documents_of_an_engine(&self, limit: u32) -> Vec<Value> {
+        let request = every_document(limit);
+        tokio::runtime::Runtime::new()
+            .expect("a runtime")
+            .block_on(self.engine().documents(&request))
+            .expect("listed")
+            .items
+            .iter()
+            .map(|item| serde_json::to_value(item).expect("JSON"))
+            .collect()
+    }
+
     /// Every project, or every document, a process that has read the whole board answers: the
     /// read every listing of either kind used to make.
     fn read_whole(&self, kind: &str) -> Vec<Value> {
@@ -364,27 +417,41 @@ fn by_id(mut listed: Vec<Value>) -> Vec<Value> {
 #[test]
 fn an_unscoped_list_answers_what_a_read_of_the_whole_board_does_however_far_an_index_is_behind() {
     let mut held = plans(1_300, 120, 12, 130, 60);
+    let mut naming = issue("BX-6", "How a document is told", None);
+    naming["body"] = json!(slotted(
+        "An issue is a document when it records `onetaskgraph.title_template`.",
+        &json!({"plan.size": "s"})
+    ));
+    let mut by_hand = issue("BX-12", "Typed in by a person", None);
+    by_hand["body"] = json!("No metadata at all.");
     held.extend([
-        // A draft titled as a document is one, and a draft is never a project.
-        draft("BX-1", "DESIGN: Sketch of a board"),
+        // A draft recorded as a document is one, and a draft is never a project.
+        titled(draft("BX-1", "DESIGN: Sketch of a board"), DESIGN),
         draft("BX-2", "Sketch of a task"),
-        // The index of titles holds none of this document, and never has.
-        issue("BX-3", "DESIGN: Left out of the index", None),
+        // The search's index holds none of this document's body, and never has.
+        titled(issue("BX-3", "DESIGN: Left out of the index", None), DESIGN),
         // The index of parents holds none for this task, so it is answered among what is filed
         // nowhere, though it is filed.
         issue("BX-4", "Filed, and not indexed as filed", Some("BP-1")),
-        // What a filter matches ignoring case and position, and is no document.
-        issue("BX-5", "design: how the lights work", None),
-        issue("BX-6", "Re-DESIGN: the porch", None),
+        // What is titled like a document and recorded as none, what names the entry in its prose,
+        // and what a person wrote by hand.
+        issue("BX-5", "DESIGN: how the lights work", None),
+        naming,
+        by_hand,
         // Added a moment ago: no filter and no search has any of these yet.
-        issue("BX-7", "DESIGN: Written a moment ago", None),
+        titled(issue("BX-7", "DESIGN: Written a moment ago", None), DESIGN),
         marked(issue("BX-8", "Started a moment ago", None)),
         // And two the search already names while the board's own items are behind on them.
-        issue("BX-9", "DESIGN: Behind on the board", Some("BP-2")),
+        titled(
+            issue("BX-9", "DESIGN: Behind on the board", Some("BP-2")),
+            DESIGN,
+        ),
         marked(issue("BX-10", "A plan behind on the board", None)),
+        // A document nobody filed, which is no project either.
+        titled(marked(issue("BX-11", "DESIGN: Of no plan", None)), DESIGN),
     ]);
     let board = Board::holding(held);
-    board.github.omit_from_title_index("BX-3");
+    board.github.omit_from_body_index("BX-3");
     board.github.omit_from_parent_index("BX-4");
     for id in ["BX-7", "BX-8"] {
         board.github.leave_unindexed(id);
@@ -397,14 +464,14 @@ fn an_unscoped_list_answers_what_a_read_of_the_whole_board_does_however_far_an_i
         (
             "document",
             130,
-            &["BX-1", "BX-3", "BX-7", "BX-9"][..],
-            &["BX-5", "BX-6"][..],
+            &["BX-1", "BX-3", "BX-7", "BX-9", "BX-11"][..],
+            &["BX-5", "BX-6", "BX-12"][..],
         ),
         (
             "project",
             120,
             &["BX-8", "BX-10"][..],
-            &["BX-2", "BX-4"][..],
+            &["BX-2", "BX-4", "BX-11"][..],
         ),
     ] {
         let (listed, sent) = board.list(kind, "1000", None);
@@ -455,22 +522,95 @@ fn an_unscoped_list_answers_what_a_read_of_the_whole_board_does_however_far_an_i
     }
 }
 
+/// How many requests of `sent` are `document` and hold `text` in the search or filter they send.
+fn asking(sent: &[(String, Value)], document: &str, text: &str) -> usize {
+    sent.iter()
+        .filter(|(held, variables)| {
+            held == document
+                && ["search", "filter"].iter().any(|name| {
+                    variables[name]
+                        .as_str()
+                        .is_some_and(|asked| asked.contains(text))
+                })
+        })
+        .count()
+}
+
 #[test]
-fn every_document_the_title_index_left_out_is_listed_past_its_first_page() {
-    let board = Board::holding(plans(300, 20, 2, 150, 10));
+fn every_document_the_index_left_out_and_every_draft_is_listed_past_its_first_page() {
+    let mut held = vec![titled(draft("BX-1", "DESIGN: The first draft"), DESIGN)];
+    held.extend((0..120).map(|n| draft(&format!("BS-{n}"), &format!("Sketch {n}"))));
+    held.extend(plans(300, 20, 2, 150, 10));
+    let board = Board::holding(held);
     for n in 0..130 {
-        board.github.omit_from_title_index(&format!("BD-{n}"));
+        board.github.omit_from_body_index(&format!("BD-{n}"));
     }
     let (listed, sent) = board.list("document", "1000", None);
     let held = ids(&items(&listed));
     assert_eq!(held.iter().filter(|id| id.starts_with("BD-")).count(), 150);
+    assert!(held.contains("BX-1"), "a draft past its first page");
+    let more = |document, text| asking(&sent, document, text);
+    assert_eq!(more(graphql::LISTED_DOCUMENTS_PAGE, "NOT"), 1);
+    assert_eq!(more(graphql::LISTED_FORWARD, "is:draft"), 1);
+}
+
+#[test]
+fn a_document_the_search_holds_nothing_of_is_found_by_reading_the_whole_board() {
+    let board = Board::holding(plans(400, 20, 2, 60, 10));
+    let long_ago = board
+        .github
+        .issues()
+        .iter()
+        .filter_map(|item| item["id"].as_str())
+        .find(|id| id.starts_with("BD-"))
+        .expect("a document")
+        .to_owned();
+    board.github.omit_from_the_search(&long_ago);
+    let (listed, sent) = board.list("document", "1000", None);
+    let held = ids(&items(&listed));
+    assert!(held.contains(&long_ago));
+    assert_eq!(held.iter().filter(|id| id.starts_with("BD-")).count(), 60);
+    assert!(
+        sent.iter().any(|(document, _)| document == graphql::BOARD),
+        "the board counts an issue more than the search does"
+    );
+}
+
+#[test]
+fn more_documents_than_one_search_answers_are_all_listed() {
+    // From either end a search answers a thousand, so these take one past that from each.
+    let held = (0..2_150)
+        .map(|n| {
+            let mut short = issue(&format!("BD-{n}"), &format!("DESIGN: Note {n}"), None);
+            short["body"] = json!("A note.");
+            titled(short, DESIGN)
+        })
+        .collect();
+    let board = Board::holding(held);
+    let held = ids(&board.documents_of_an_engine(5_000));
     assert_eq!(
-        sent.iter()
-            .filter(|(document, variables)| document == graphql::LISTED_FORWARD
-                && variables["filter"] == "-title:*")
-            .count(),
-        1,
-        "the rest of what the index left out is one more page"
+        held.iter().filter(|id| id.starts_with("BD-")).count(),
+        2_150
+    );
+}
+
+#[test]
+fn documents_github_cannot_tell_apart_past_its_search_limit_are_refused_as_incomplete() {
+    let held = (0..2_150)
+        .map(|n| {
+            let mut at_once = issue(&format!("BD-{n}"), &format!("DESIGN: Note {n}"), None);
+            at_once["body"] = json!("A note.");
+            at_once["createdAt"] = json!("2026-02-01T00:00:00Z");
+            titled(at_once, DESIGN)
+        })
+        .collect();
+    let board = Board::holding(held);
+    let (output, _) = board.run(&["document", "list", "--source", "board", "--json"]);
+    assert_eq!(output.status.code(), Some(4), "{}", stdout(&output));
+    assert!(
+        stderr(&output).contains("this list would be incomplete"),
+        "{}",
+        stderr(&output)
     );
 }
 
@@ -482,7 +622,7 @@ fn a_list_narrowed_by_a_label_or_by_no_project_reads_what_it_narrows() {
             item["labels"] = json!([["L-urgent", "urgent"]]);
         }
     }
-    held.push(issue("BX-1", "DESIGN: Of no plan", None));
+    held.push(titled(issue("BX-1", "DESIGN: Of no plan", None), DESIGN));
     let board = Board::holding(held);
     let listed = |arguments: &[&str]| {
         let (output, _) = board.run(arguments);
@@ -579,7 +719,7 @@ fn an_item_gone_by_the_time_it_is_read_is_left_out_and_one_read_refused_fails_th
     // One a person made a task of in between is no document any more.
     board
         .github
-        .retitle_before_it_is_read("BD-9", "No longer a design");
+        .rewrite_before_it_is_read("BD-9", "No longer a design.");
     let (listed, _) = board.list("document", "100", None);
     let held = ids(&items(&listed));
     assert!(!held.contains("BD-9") && held.contains("BD-8"), "{held:?}");
@@ -600,15 +740,7 @@ fn a_long_lived_engine_lists_the_board_afresh_once_its_command_is_over() {
     let engine = board.engine();
     let runtime = tokio::runtime::Runtime::new().expect("a runtime");
     let documents = || -> Vec<(String, String)> {
-        let request = onetaskgraph_core::DocumentRequest {
-            sources: vec![onetaskgraph_plugin_api::SourceName::new("board").expect("a name")],
-            filters: onetaskgraph_core::DocumentFilters::default(),
-            project: onetaskgraph_core::ProjectSelector::Any,
-            paging: onetaskgraph_core::Paging {
-                limit: NonZeroU32::new(100).expect("a page"),
-                token: None,
-            },
-        };
+        let request = every_document(100);
         runtime
             .block_on(engine.documents(&request))
             .expect("listed")
@@ -624,20 +756,25 @@ fn a_long_lived_engine_lists_the_board_afresh_once_its_command_is_over() {
             .map(|(_, title)| title.clone())
     };
     let first = documents();
-    assert!(title(&first, "BD-1").is_some() && title(&first, "BT-3").is_none());
+    assert!(title(&first, "BD-0").is_some() && title(&first, "BT-3").is_none());
 
     // A person renames one document, makes a task of another and a document of a task. Within the
     // command nothing else is taken to write the board, so what it found stands.
-    board.github.edit_title("BD-1", "DESIGN: Renamed since");
-    board.github.edit_title("BD-2", "No longer a design");
+    board.github.edit_title("BD-0", "DESIGN: Renamed since");
+    board.github.edit_body("BD-2", "No longer a design.");
     board.github.edit_title("BT-3", "DESIGN: Written up since");
+    let recorded = slotted(
+        "Written up.",
+        &json!({"onetaskgraph.title_template": DESIGN}),
+    );
+    board.github.edit_body("BT-3", &recorded);
     assert_eq!(documents(), first);
 
     runtime
         .block_on(engine.end_command())
         .expect("the command ends");
     let after = documents();
-    assert_eq!(title(&after, "BD-1").as_deref(), Some("Renamed since"));
+    assert_eq!(title(&after, "BD-0").as_deref(), Some("Renamed since"));
     assert_eq!(title(&after, "BD-2"), None);
     assert_eq!(title(&after, "BT-3").as_deref(), Some("Written up since"));
 }
@@ -646,7 +783,9 @@ fn a_long_lived_engine_lists_the_board_afresh_once_its_command_is_over() {
 fn side_by_side(document: &str) -> usize {
     match document {
         // The walk's two ends.
-        graphql::LISTED_FORWARD | graphql::LISTED_BACKWARD => 2,
+        graphql::LISTED_FORWARD | graphql::LISTED_BACKWARD | graphql::LISTED_DOCUMENTS_PAGE => 2,
+        // The board's half of a document listing's beginning, and the search's.
+        graphql::LISTED_NEWEST | graphql::LISTED_DOCUMENTS => 2,
         graphql::LISTED_BODIES | graphql::LISTED_DETAILS => 4,
         _ => 1,
     }
@@ -666,25 +805,53 @@ fn a_page_s_items_are_read_side_by_side_and_so_are_the_two_ends_of_a_walk() {
     assert_eq!(items(&listed).len(), 100);
     assert!(reads.happened(), "four reads under way at once");
 
-    // Three hundred and fifty documents: a first page, then a pair from both ends, then the rest.
-    let board = Board::holding(plans(500, 30, 3, 350, 10));
-    let (config, ends) = Meeting::before(
+    // The board's half of a document listing and the search's.
+    let (config, halves) = Meeting::before(
         &board.config,
-        &["after:$after,query:$filter", "before:$before,query:$filter"],
-        side_by_side(graphql::LISTED_FORWARD),
+        &["newest:items(last:$first)", "unslotted:search("],
+        side_by_side(graphql::LISTED_DOCUMENTS),
     );
     board.configure(&config);
-    let (listed, sent) = board.list("document", "1000", None);
-    assert!(ends.happened(), "both ends of the walk under way at once");
-    let held = ids(&items(&listed));
-    assert_eq!(held.iter().filter(|id| id.starts_with("BD-")).count(), 350);
-    let walked: Vec<&str> = sent.iter().map(|(document, _)| document.as_str()).collect();
-    let of = |wanted: &str| walked.iter().filter(|sent| **sent == wanted).count();
-    assert_eq!(
-        (of(graphql::LISTED_FORWARD), of(graphql::LISTED_BACKWARD)),
-        (2, 1),
-        "each page is read once, from one end or the other"
-    );
+    board.list("document", "1", None);
+    assert!(halves.happened(), "both halves under way at once");
+
+    // Three hundred and fifty of either kind: a first page, then a pair from both ends, then the
+    // rest.
+    for (kind, prefix, board, ends, pages) in [
+        (
+            "document",
+            "BD-",
+            Board::holding(plans(500, 30, 3, 350, 10)),
+            &["type:$type,first:$first,after:$after"][..],
+            (
+                graphql::LISTED_DOCUMENTS_PAGE,
+                graphql::LISTED_DOCUMENTS_PAGE,
+                3,
+            ),
+        ),
+        (
+            "project",
+            "BP-",
+            Board::holding(plans(500, 350, 240, 30, 10)),
+            &["after:$after,query:$filter", "before:$before,query:$filter"][..],
+            (graphql::LISTED_FORWARD, graphql::LISTED_BACKWARD, 3),
+        ),
+    ] {
+        let (config, ends) = Meeting::before(&board.config, ends, 2);
+        board.configure(&config);
+        let (listed, sent) = board.list(kind, "1000", None);
+        assert!(ends.happened(), "{kind}: both ends under way at once");
+        let held = ids(&items(&listed));
+        assert_eq!(held.iter().filter(|id| id.starts_with(prefix)).count(), 350);
+        let (one, other, expected) = pages;
+        assert_eq!(
+            sent.iter()
+                .filter(|(document, _)| document == one || document == other)
+                .count(),
+            expected,
+            "{kind}: each page is read once, from one end or the other"
+        );
+    }
 }
 
 /// What one request was recorded taking, by its kind and how many rows or ids it asks for.
@@ -719,12 +886,39 @@ struct PhaseCost {
     millis: u64,
 }
 
+/// Whether `next` was under way beside `one`, which was sent just before it: one of the same kind,
+/// but for a walk, whose lone last page is no pair — a pair is a request from either end — and for
+/// a document listing's two halves.
+fn beside(one: &(String, Value), next: &(String, Value)) -> bool {
+    let kinds = [one.0.as_str(), next.0.as_str()];
+    let both_of = |pair: [&str; 2]| pair.iter().all(|kind| kinds.contains(kind));
+    let oldest_first = |sent: &(String, Value)| {
+        sent.1["search"]
+            .as_str()
+            .is_some_and(|search| search.ends_with("sort:created-asc"))
+    };
+    match one.0.as_str() {
+        graphql::LISTED_FORWARD | graphql::LISTED_BACKWARD => {
+            both_of([graphql::LISTED_FORWARD, graphql::LISTED_BACKWARD])
+        }
+        graphql::LISTED_NEWEST | graphql::LISTED_DOCUMENTS => {
+            both_of([graphql::LISTED_NEWEST, graphql::LISTED_DOCUMENTS])
+        }
+        graphql::LISTED_DOCUMENTS_PAGE => {
+            one.0 == next.0 && oldest_first(one) != oldest_first(next)
+        }
+        _ => one.0 == next.0,
+    }
+}
+
 /// What `sent` waited for, phase by phase: each request at its recorded latency, those of one kind
 /// sent side by side as the longest of them.
 fn charged(sent: &[(String, Value)]) -> Result<Vec<PhaseCost>, String> {
     let doing = |document: &str| match document {
-        graphql::LISTED_ITEMS => "first page",
-        graphql::LISTED_FORWARD | graphql::LISTED_BACKWARD => "later pages",
+        graphql::LISTED_ITEMS | graphql::LISTED_NEWEST | graphql::LISTED_DOCUMENTS => "first page",
+        graphql::LISTED_FORWARD | graphql::LISTED_BACKWARD | graphql::LISTED_DOCUMENTS_PAGE => {
+            "later pages"
+        }
         graphql::LISTED_BODIES => "kinds",
         graphql::LISTED_DETAILS => "items of the page",
         _ => "other",
@@ -733,19 +927,11 @@ fn charged(sent: &[(String, Value)]) -> Result<Vec<PhaseCost>, String> {
     let mut at = 0;
     while at < sent.len() {
         let phase = doing(&sent[at].0);
-        // A walk's lone last page is no pair: a pair is a request from either end.
-        let paired = |document: &str| {
-            document == graphql::LISTED_FORWARD || document == graphql::LISTED_BACKWARD
-        };
         let mut together = 1;
         while together < side_by_side(&sent[at].0)
-            && sent.get(at + together).is_some_and(|(next, _)| {
-                if paired(next) {
-                    *next != sent[at].0 && paired(&sent[at].0)
-                } else {
-                    *next == sent[at].0
-                }
-            })
+            && sent
+                .get(at + together)
+                .is_some_and(|next| beside(&sent[at], next))
         {
             together += 1;
         }

@@ -17,9 +17,16 @@ use onetaskgraph_live::artifact::{CiRun, CiRunField, WIDEST_CI_STAMP, WIDEST_STA
 
 /// The prefix of every issue — and so of every board item — the GitHub Projects lane writes.
 ///
-/// The rest of a title is a stamp, in either form, and a *document* the lane writes carries
-/// that source's own design prefix in front of the whole ([`titled_stamp`] takes it off).
+/// The rest of a title is a stamp, in either form. A *document* an earlier release of the source
+/// wrote has [`DOCUMENT_LABEL`] in front of the whole ([`titled_stamp`] takes it off).
 pub const ARTIFACT_PREFIX: &str = "onetaskgraph live cleanup ";
+
+/// The label residue of this lane may carry in front of [`ARTIFACT_PREFIX`].
+///
+/// Release 0.22.0 and earlier put it on the title of every document they wrote, so an
+/// interrupted run of a branch still on one leaves it behind. The source this lane drives names
+/// no label, and the lane writes none.
+pub const DOCUMENT_LABEL: &str = "DESIGN: ";
 
 /// The prefix of the one repository label each GitHub Projects lane run creates.
 ///
@@ -109,15 +116,13 @@ pub fn ci_run(
 
 /// The stamp half of an issue title the GitHub Projects lane wrote, in either form, unread.
 ///
-/// `design_prefix` is the source's own spelling of a document — the lane's documents carry
-/// it in front of [`ARTIFACT_PREFIX`] — and it is a parameter so this crate need not depend
-/// on the plugin whose tests depend on it: the lane and the janitor both pass the plugin
-/// crate's `DESIGN_TITLE_PREFIX`. At most one is taken off, and [`ARTIFACT_PREFIX`] must
-/// follow it directly; any other title is not the lane's and gets `None`.
+/// A document's may have [`DOCUMENT_LABEL`] in front of [`ARTIFACT_PREFIX`]. At most one is
+/// taken off, and [`ARTIFACT_PREFIX`] must follow it directly; any other title is not the
+/// lane's and gets `None`.
 #[must_use]
-pub fn titled_stamp<'title>(title: &'title str, design_prefix: &str) -> Option<&'title str> {
+pub fn titled_stamp(title: &str) -> Option<&str> {
     title
-        .strip_prefix(design_prefix)
+        .strip_prefix(DOCUMENT_LABEL)
         .unwrap_or(title)
         .strip_prefix(ARTIFACT_PREFIX)
 }

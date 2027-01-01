@@ -373,6 +373,9 @@ async fn an_updating_copy_keeps_every_key_only_the_destination_holds() {
     }
 }
 
+/// The owner of a key whose value is the source's when it holds one and else the destination's.
+const STATED_OR_KEPT: &str = "the source where it states one";
+
 /// The reserved-key table of `docs/metadata.md`, as `(key, owner)` pairs: the backticked keys
 /// of each row's first cell, against the first words of its second.
 fn reserved_key_owners() -> Vec<(String, String)> {
@@ -391,10 +394,16 @@ fn reserved_key_owners() -> Vec<(String, String)> {
         .take_while(|line| line.starts_with('|'))
     {
         let cells: Vec<&str> = row.split('|').map(str::trim).collect();
-        let owner = ["the copy", "the destination", "the source", "neither"]
-            .into_iter()
-            .find(|owner| cells[2].starts_with(owner))
-            .unwrap_or_else(|| panic!("a row naming no owner this test knows: {row}"));
+        let owner = [
+            "the copy",
+            "the destination",
+            STATED_OR_KEPT,
+            "the source",
+            "neither",
+        ]
+        .into_iter()
+        .find(|owner| cells[2].starts_with(owner))
+        .unwrap_or_else(|| panic!("a row naming no owner this test knows: {row}"));
         for key in cells[1].split('`').skip(1).step_by(2) {
             owners.push((key.to_owned(), owner.to_owned()));
         }
@@ -448,7 +457,7 @@ async fn every_reserved_key_has_the_owner_docs_metadata_states_on_an_update() {
                 source.insert(key.clone(), reserved_value(key, "source"));
                 destination.insert(key.clone(), reserved_value(key, "destination"));
             }
-            "the source" => {
+            "the source" | STATED_OR_KEPT => {
                 destination.insert(key.clone(), reserved_value(key, "destination"));
             }
             _ => {}
@@ -499,7 +508,8 @@ async fn every_reserved_key_has_the_owner_docs_metadata_states_on_an_update() {
             // no lineage is recorded beside it.
             "the copy" if key == GlobalId::LINEAGE_KEY => None,
             "the copy" => Some(json!("from:T-1")),
-            "the destination" => Some(reserved_value(key, "destination")),
+            // The source states none here, so what the destination holds stands.
+            "the destination" | STATED_OR_KEPT => Some(reserved_value(key, "destination")),
             _ => None,
         };
         assert_eq!(

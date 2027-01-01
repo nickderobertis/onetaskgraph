@@ -61,6 +61,9 @@ const PRICES: &[(&str, u64)] = &[
     // What a listing naming no project finds its rows with, and then reads the ones its page holds
     // with: light rows are a point a page of a hundred.
     (graphql::LISTED_ITEMS, 1),
+    (graphql::LISTED_NEWEST, 1),
+    (graphql::LISTED_DOCUMENTS, 2),
+    (graphql::LISTED_DOCUMENTS_PAGE, 1),
     (graphql::LISTED_FORWARD, 1),
     (graphql::LISTED_BACKWARD, 1),
     (graphql::LISTED_SEARCH, 1),

@@ -293,7 +293,11 @@ def test_the_generated_package_is_built_from_the_schema_bundle_this_sdk_expects(
     # read from the raw document and the roots from the validated one.
     bundle = generate.validate_schema_bundle(emitted_bundle)
 
-    assert emitted_bundle["version"] == 85
+    assert emitted_bundle["version"] == 86
+    # Version 85: a template states how its documents are titled, and a migration names the title
+    # of each issue it records as one.
+    assert "title_template" in emitted_bundle["roots"]["RenderedTemplate"]["properties"]
+    assert "title" in json.dumps(emitted_bundle["roots"]["StoredFormsMigrated"])
     # Version 84: a review binds the image content it approved — `digest_version` 4 — and a
     # record predating that over a document referencing a local image is void, `images-unbound`.
     assert "images-unbound" in json.dumps(emitted_bundle["roots"]["VoidReason"])

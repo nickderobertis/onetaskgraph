@@ -296,6 +296,7 @@ mod template_schemas;
 // engine's (`Engine::update_task` decides what is reported and which delivered tasks move), so
 // it cannot sit behind one plugin crate's edge, which AGENTS.md forbids depending on the engine
 // at any depth; each plugin's own half is proven behind its own edge in its own tests.
+mod title_templates;
 mod update;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] No credential and no network: the
 // journeys drive the binary from a folder of Markdown into a second folder, the loopback board

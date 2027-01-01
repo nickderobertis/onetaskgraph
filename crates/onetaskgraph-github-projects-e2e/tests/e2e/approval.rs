@@ -513,7 +513,7 @@ fn a_stale_version_refuses_the_approval_and_leaves_its_review_task_open() {
     let id = format!("board:{document}");
     let stale = shown_version(&plan, &id);
     plan.github
-        .edit_body(&document, "Edited on the board after the version was read.");
+        .edit_text(&document, "Edited on the board after the version was read.");
     let (refused, calls) = set_expecting(&plan, &id, KEY, &stale);
     assert_ne!(refused.status.code(), Some(0), "{}", stdout(&refused));
     assert_eq!(sent(&calls), [GUARDED_READ], "nothing was written");
@@ -549,7 +549,7 @@ fn a_document_write_expecting_a_version_the_board_has_moved_past_unseen_is_refus
         let version = shown_version(&plan, &id);
         // Changed on the board directly: nothing here reads it.
         plan.github
-            .edit_body(&document, "Edited on the board after the token was read.");
+            .edit_text(&document, "Edited on the board after the token was read.");
         let edited = plan.github.body(&document);
         let (refused, calls) = set_expecting(&plan, &id, KEY, &version);
         assert_ne!(

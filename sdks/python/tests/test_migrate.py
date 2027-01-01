@@ -64,7 +64,23 @@ def test_a_folder_of_markdown_answers_nothing_to_migrate_and_moves_nothing(
             "current": 0,
             "failed": [],
         }
+    # A folder holds its documents as documents, so recording them by title finds nothing either.
+    recorded = asyncio.run(
+        client.sources_migrate("plan", document_title="REPORT: {{ title }}", except_=["plan:T-1"])
+    )
+    assert recorded.rewritten == []
     assert tree(folder) == before
+
+
+def test_a_title_template_with_no_text_of_its_own_is_refused(
+    binary: Path, tmp_path: Path, folder: Path
+) -> None:
+    """It would fit every item, so the command refuses it, and the SDK raises that."""
+    with pytest.raises(OnetaskgraphError) as refused:
+        asyncio.run(
+            client_over(binary, tmp_path).sources_migrate("plan", document_title="{{ title }}")
+        )
+    assert "no text of its own" in str(refused.value)
 
 
 def test_an_unknown_source_is_refused_as_a_failure(
@@ -88,6 +104,7 @@ FAILED = {
             "kind": "document",
             "id": "work:D-1",
             "from": "multi-line-comment-slot",
+            "title": "REPORT: Cost",
             "reason": "Linear reported documentUpdate was unsuccessful",
         }
     ],
@@ -114,4 +131,5 @@ def test_a_migration_that_left_an_item_unrewritten_returns_its_report_on_exit_1(
     report = asyncio.run(client_over(stand_in, tmp_path).sources_migrate("work"))
     # `from` is a Python keyword: the model holds it as `from_`, and writes it back as `from`.
     assert report.rewritten[0].from_ == "html-comment-slot"
-    assert report.model_dump(mode="json", by_alias=True) == FAILED
+    assert (report.rewritten[0].title, report.failed[0].title) == (None, "REPORT: Cost")
+    assert report.model_dump(mode="json", by_alias=True, exclude_none=True) == FAILED

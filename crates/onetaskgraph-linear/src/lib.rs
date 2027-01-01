@@ -559,8 +559,8 @@ use onetaskgraph_plugin_api::{
     MetadataKey, MetadataRecord, NativeId, NewComment, Page, PageRequest, Priority, Project,
     ProjectFilter, ProjectQuery, Repository, SecretResolver, SourceError, SourceName, SourcePlugin,
     Status, StatusCategory, StatusMapping, StatusName, Support, Task, TaskDetailRead, TaskQuery,
-    TaskRef, TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, UpdatedField,
-    WriteSupport, WrittenBy,
+    TaskRef, TaskSource, TaskUpdate, TaskUpdateOutcome, TextFields, TextQuery, TitleTemplate,
+    UpdatedField, WriteSupport, WrittenBy,
 };
 use schemars::{Schema, schema_for};
 use secrecy::{ExposeSecret, SecretString};
@@ -605,7 +605,7 @@ mod shared;
 mod slot;
 mod teams;
 mod write_scope;
-pub use plans::{ADOPTED_KEY, DESIGN_TITLE_PREFIX, Plans};
+pub use plans::{ADOPTED_KEY, Plans};
 pub use teams::StatusTeam;
 pub use write_scope::WriteItems;
 
@@ -1395,8 +1395,8 @@ pub struct LinearConfig {
     metadata_fields: Vec<fields::MetadataFieldConfig>,
     /// How this source holds a plan: `project`, the default — a plan is a Linear project, its
     /// tasks the project's issues and a document a Linear document — or `issue` — a plan is a
-    /// Linear issue, its tasks that issue's sub-issues, and a document a sub-issue titled
-    /// `DESIGN: <title>`.
+    /// Linear issue, its tasks that issue's sub-issues, and a document a sub-issue recording
+    /// the title template its title is made from.
     ///
     /// Under `issue`, a new plan issue is created in `team` and, where set, `project`; a
     /// sub-issue is always created in its plan issue's own team and Linear project, whatever
@@ -5129,6 +5129,11 @@ impl TaskSource for LinearSource {
     fn adopts_into(&self) -> bool {
         self.issue_plans()
     }
+    /// Under `plans: issue` a document is an issue, titled through the template it records; under
+    /// the default it is a Linear document, and the entry is ordinary metadata.
+    fn titles_documents(&self) -> bool {
+        self.issue_plans()
+    }
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             projects: Support::Native,
@@ -5325,7 +5330,10 @@ impl TaskSource for LinearSource {
             .map_err(|message| SourceError::Malformed { message })
     }
     async fn get_task(&self, id: &NativeId) -> Result<Option<Task>, SourceError> {
-        Ok(self.issue_held(id, Read::Load).await?.map(|(task, _)| task))
+        let Some((task, _)) = self.issue_held(id, Read::Load).await? else {
+            return Ok(None);
+        };
+        Ok((!self.holds_document(&task)?).then_some(task))
     }
     /// Each issue with the page of its comments `comments` names in one request,
     /// [`graphql::ISSUE_DETAIL`]; an issue alone, as [`get_task`](Self::get_task) reads it,
@@ -5335,24 +5343,34 @@ impl TaskSource for LinearSource {
         ids: &[NativeId],
         comments: Option<&PageRequest>,
     ) -> Vec<Result<Option<TaskDetailRead>, SourceError>> {
-        if let Some(page) = comments
-            && let Some(read) = self.details_batched(ids, page).await
-        {
-            return read;
-        }
-        let mut read = Vec::with_capacity(ids.len());
-        for id in ids {
-            read.push(match comments {
-                Some(page) => self.issue_detail(id, page).await,
-                None => self.issue_held(id, Read::Load).await.map(|held| {
-                    held.map(|(task, _)| TaskDetailRead {
-                        task,
-                        comments: None,
-                    })
-                }),
-            });
-        }
-        read
+        let batched = match comments {
+            Some(page) => self.details_batched(ids, page).await,
+            None => None,
+        };
+        let read = match batched {
+            Some(read) => read,
+            None => {
+                let mut read = Vec::with_capacity(ids.len());
+                for id in ids {
+                    read.push(match comments {
+                        Some(page) => self.issue_detail(id, page).await,
+                        None => self.issue_held(id, Read::Load).await.map(|held| {
+                            held.map(|(task, _)| TaskDetailRead {
+                                task,
+                                comments: None,
+                            })
+                        }),
+                    });
+                }
+                read
+            }
+        };
+        read.into_iter()
+            .map(|held| match held? {
+                Some(held) if self.holds_document(&held.task)? => Ok(None),
+                held => Ok(held),
+            })
+            .collect()
     }
     async fn get_project(&self, id: &NativeId) -> Result<Option<Project>, SourceError> {
         if self.issue_plans() {
@@ -5553,8 +5571,11 @@ impl TaskSource for LinearSource {
         write: &ItemWrite<Document>,
         assets: Option<&onetaskgraph_plugin_api::AssetWrite>,
     ) -> Option<onetaskgraph_plugin_api::BodySize> {
-        let (content, metadata) =
+        let (content, mut metadata) =
             served(write.item.content.as_deref(), &write.item.metadata, assets);
+        if self.issue_plans() && !metadata.contains_key(TitleTemplate::METADATA_KEY) {
+            TitleTemplate::plain().record(&mut metadata);
+        }
         body_size(Self::long_form(
             content.as_deref(),
             &metadata,
@@ -5679,8 +5700,9 @@ impl TaskSource for LinearSource {
     async fn delete_task(&self, id: &NativeId) -> Result<(), SourceError> {
         // An id naming nothing is the state this asks for, not an error — Linear reports
         // an unknown issue as an errored response rather than an unsuccessful payload, and
-        // `get_task` answering `None` is what says the item is already gone.
-        if self.get_task(id).await?.is_none() {
+        // the read answering `None` is what says the item is already gone. A plan and a document
+        // held as issues are deleted here too, so it is the issue that is read.
+        if self.issue_held(id, Read::Load).await?.is_none() {
             return Ok(());
         }
         self.take_written(MetadataRecord::Task, id);
@@ -5770,7 +5792,8 @@ impl TaskSource for LinearSource {
     ) -> Result<onetaskgraph_plugin_api::AssetsWritten, SourceError> {
         if self.issue_plans() {
             let placement = self.placement_for(write.item.project.as_ref()).await?;
-            return plans::at(placement, self.task_with_assets(write, assets)).await;
+            let write = plans::task_of_plan(write);
+            return plans::at(placement, self.task_with_assets(&write, assets)).await;
         }
         self.hold_issue_upload(write.target.as_ref(), write.item.project.as_ref())
             .await?;
@@ -6527,10 +6550,7 @@ impl TaskSource for LinearSource {
             return Err(refused);
         }
         if self.issue_plans() {
-            return Ok(self
-                .set_task_metadata(id, key, value)
-                .await?
-                .and_then(plans::as_document));
+            return self.set_plan_document_metadata(id, key, value).await;
         }
         let Some((document, content)) = self.document_held(id).await? else {
             return Ok(None);
@@ -6586,21 +6606,32 @@ impl TaskSource for LinearSource {
         _answers: &std::collections::BTreeMap<String, Value>,
     ) -> Result<Option<()>, SourceError> {
         if self.issue_plans() {
+            return Ok(self
+                .set_plan_document_rendering(id, content, provenance, None, None)
+                .await?
+                .map(|_| ()));
+        }
+        Ok(self
+            .rendered_document(id, content, provenance, None, None)
+            .await?
+            .map(|_| ()))
+    }
+    async fn set_document_rendering_titled(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &Value,
+        _answers: &std::collections::BTreeMap<String, Value>,
+        assets: Option<&onetaskgraph_plugin_api::AssetWrite>,
+        title_template: &TitleTemplate,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
+        if self.issue_plans() {
             return self
-                .set_task_rendering(id, content, provenance, _answers)
+                .set_plan_document_rendering(id, content, provenance, assets, Some(title_template))
                 .await;
         }
-        let Some((document, held)) = self.document_held(id).await? else {
-            return Ok(None);
-        };
-        let (_, mut slot) = metadata_description(held.clone())?;
-        slot.insert(MetadataKey::TEMPLATE_KEY.to_owned(), provenance.clone());
-        let rewritten = Self::described(Some(content), &slot)?;
-        if rewritten != held {
-            self.write_document_content(&document.id, rewritten.as_deref())
-                .await?;
-        }
-        Ok(Some(()))
+        self.rendered_document(id, content, provenance, assets, Some(title_template))
+            .await
     }
     async fn set_task_rendering_with_assets(
         &self,
@@ -6639,25 +6670,11 @@ impl TaskSource for LinearSource {
     ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
         if self.issue_plans() {
             return self
-                .set_task_rendering_with_assets(id, content, provenance, _answers, assets)
+                .set_plan_document_rendering(id, content, provenance, Some(assets), None)
                 .await;
         }
-        let Some((item, held)) = self.document_held(id).await? else {
-            return Ok(None);
-        };
-        let (_, mut metadata) = metadata_description(held)?;
-        metadata.insert(MetadataKey::TEMPLATE_KEY.to_owned(), provenance.clone());
-        self.hold_document_upload(Some(&item.id), None).await?;
-        let uploads = self.upload_assets(assets).await?;
-        let content =
-            onetaskgraph_plugin_api::serve_asset_references(content, &mut metadata, &uploads);
-        let written = Self::described(Some(&content), &metadata)?;
-        self.write_document_content(&item.id, written.as_deref())
-            .await?;
-        Ok(Some(onetaskgraph_plugin_api::AssetsWritten {
-            id: item.id,
-            content: Some(content),
-        }))
+        self.rendered_document(id, content, provenance, Some(assets), None)
+            .await
     }
     /// One project's rendering, on the terms of `set_task_rendering`, through one
     /// `projectUpdate` carrying the content alone.
@@ -6858,6 +6875,18 @@ impl TaskSource for LinearSource {
     ) -> Result<onetaskgraph_plugin_api::StoredFormMigration, SourceError> {
         self.migrate(dry_run).await
     }
+    /// Nothing under `plans: project`, whose documents are Linear documents, and nothing sent.
+    async fn record_document_titles(
+        &self,
+        title: &TitleTemplate,
+        except: &[NativeId],
+        dry_run: bool,
+    ) -> Result<onetaskgraph_plugin_api::StoredFormMigration, SourceError> {
+        if !self.issue_plans() {
+            return Ok(onetaskgraph_plugin_api::StoredFormMigration::default());
+        }
+        self.record_titles(title, except, dry_run).await
+    }
 
     /// What the last response this source received said about each rate-limit window, held
     /// as it came and never merged — empty before its first. No request is sent for it, so it
@@ -6990,15 +7019,25 @@ impl LinearSource {
         }
     }
 
+    /// Whether `task`, an issue read by id, holds a document under `plans: issue`: by id as in a
+    /// listing, such an issue is never a task.
+    fn holds_document(&self, task: &Task) -> Result<bool, SourceError> {
+        Ok(self.issue_plans() && plans::kind_of(task)? == plans::IssueKind::Document)
+    }
+
     /// The backend id of the issue `task` names, or `None` when this source holds no such
-    /// task — resolved by `get_task` itself, so a comment call and a task read cannot
-    /// disagree about whether a task is there.
+    /// issue — resolved by the read `get_task` makes, so a comment call and a task read cannot
+    /// disagree about whether an issue is there. Under `plans: issue` a document is an issue too,
+    /// and its comments are that issue's.
     ///
     /// The id Linear answers with rather than the one asked for, because `issue(id:)` also
     /// takes an identifier such as `ENG-1`, and the comment's own `issue{id}` is compared
     /// against — and a comment is created on — the backend id.
     async fn commented_issue(&self, task: &NativeId) -> Result<Option<NativeId>, SourceError> {
-        Ok(self.get_task(task).await?.map(|task| task.id))
+        Ok(self
+            .issue_held(task, Read::Load)
+            .await?
+            .map(|(issue, _)| issue.id))
     }
 
     /// Whether `comment` is a comment on the issue `task` names.
@@ -7148,11 +7187,7 @@ impl LinearSource {
         // Under `plans: issue` a plan and a document are issues, written as tasks: what Linear
         // stored is held under the record each reads as too, as that record reads it.
         if self.issue_plans() && record == MetadataRecord::Task {
-            let title = payload
-                .get("title")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let viewed = match plans::kind_by(title, &metadata) {
+            let viewed = match plans::kind_by(id, &metadata)? {
                 plans::IssueKind::Document => Some((MetadataRecord::Document, content.clone())),
                 plans::IssueKind::Project => Some((
                     MetadataRecord::Project,
@@ -7651,6 +7686,44 @@ impl LinearSource {
         .filter(|(document, _)| self.in_scope(document.project.as_ref())))
     }
 
+    /// One Linear document's rendering: one read, and one `documentUpdate` carrying the content
+    /// alone — its assets uploaded and linked when it carries them, and its title template kept
+    /// as the metadata entry it is here when it states one.
+    async fn rendered_document(
+        &self,
+        id: &NativeId,
+        content: &str,
+        provenance: &Value,
+        assets: Option<&onetaskgraph_plugin_api::AssetWrite>,
+        title_template: Option<&TitleTemplate>,
+    ) -> Result<Option<onetaskgraph_plugin_api::AssetsWritten>, SourceError> {
+        let Some((item, held)) = self.document_held(id).await? else {
+            return Ok(None);
+        };
+        let (_, mut metadata) = metadata_description(held.clone())?;
+        metadata.insert(MetadataKey::TEMPLATE_KEY.to_owned(), provenance.clone());
+        if let Some(title_template) = title_template {
+            title_template.record(&mut metadata);
+        }
+        let content = match assets {
+            Some(assets) => {
+                self.hold_document_upload(Some(&item.id), None).await?;
+                let uploads = self.upload_assets(assets).await?;
+                onetaskgraph_plugin_api::serve_asset_references(content, &mut metadata, &uploads)
+            }
+            None => content.to_owned(),
+        };
+        let written = Self::described(Some(&content), &metadata)?;
+        if assets.is_some() || written != held {
+            self.write_document_content(&item.id, written.as_deref())
+                .await?;
+        }
+        Ok(Some(onetaskgraph_plugin_api::AssetsWritten {
+            id: item.id,
+            content: Some(content),
+        }))
+    }
+
     /// Send one issue's new `description` alone, and nothing else about it, answering the issue
     /// as the write's own answer selected it.
     async fn write_description_alone(
@@ -7658,11 +7731,23 @@ impl LinearSource {
         id: &NativeId,
         description: Option<&str>,
     ) -> Result<Value, SourceError> {
+        self.write_issue_text(id, None, description).await
+    }
+
+    /// Send one issue's new `description`, and its `title` beside it when one is given, and
+    /// nothing else about it, answering the issue as the write's own answer selected it.
+    async fn write_issue_text(
+        &self,
+        id: &NativeId,
+        title: Option<&str>,
+        description: Option<&str>,
+    ) -> Result<Value, SourceError> {
+        let mut input = json!({"description":description});
+        if let Some(title) = title {
+            input["title"] = Value::String(title.to_owned());
+        }
         let data = self
-            .send(
-                graphql::ISSUE_UPDATE,
-                json!({"id":id.0,"input":{"description":description}}),
-            )
+            .send(graphql::ISSUE_UPDATE, json!({"id":id.0,"input":input}))
             .await?;
         let issue = mutation_payload(&data, MutationRoot::IssueUpdate)?
             .get("issue")

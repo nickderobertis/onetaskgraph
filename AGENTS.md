@@ -84,6 +84,7 @@ silence. See the note on `Health` below for the one difference it carries delibe
   `LinkTypeConfig`; the
   comment types `Comment`, `CommentBody`, `NewComment`, `CommentOrigin`, `CommentCopy`,
   `AuthorKind`, `TaskDetailRead`, `DocumentComment` and `WrittenBy`; the section types `StoredHeading`, `BodyMarkup` and `SharedBodyMarkup`; the
+  document-titling type `TitleTemplate`; the
   metering types `Metering` and `Metered`; the quota types `QuotaReading`, `RequestGate`,
   `GatedRequest`, `AdmittedRequest`, `ReportedCost`, `RequestReport` and `RequestOutcome`; the metadata-projection types `ProjectedValue` and `ProjectedField`; the `status_mapping` types `StatusMapping`,
   `StatusNames`, `StatusName` and `UnmappedStatus`; the image-asset types `Asset`,
@@ -1781,10 +1782,11 @@ them do; this is the inventory of what is owed, not a status board.
      with no review, one into a source that keeps titles or a stdio plugin declaring nothing, and
      `--update-fields status` over a counterpart copy as before.
 187. `document list` and `project list` naming no project answer, on a GitHub board of more than
-     1,000 issues, the very items and fields a read of the whole board does — a draft titled as a
-     document, an item GitHub's title index left out, one added a moment ago that no index has, and
-     one the board's own items are behind on among them — in one order a page at a time, sending no
-     page of the board or of its whole issue search; a text more than 1,000 issues hold is answered
+     1,000 issues, the very items and fields a read of the whole board does — a draft recorded as a
+     document, one whose body GitHub's search left out, one added a moment ago that no index has, and
+     one the board's own items are behind on among them, whatever a document's title — in one order a
+     page at a time, sending no page of the board or of its whole issue search, and reading the
+     board only where it counts an issue more than the search does; a text more than 1,000 issues hold is answered
      whole; and a list GitHub cannot give whole is refused saying it would be incomplete.
      `github-unscoped-list-seconds` holds the slower of the two, each request charged its recorded
      latency once, and a kind of request with none recorded fails the journey naming it.
@@ -1800,6 +1802,24 @@ them do; this is the inventory of what is owed, not a status board.
      `TaskSource::projected_fields` then answers the same, the board having been sent only reads of
      the tickets asked for — with the cache off, on, and filled by an earlier process before the
      edit; a Linear source, projecting onto no field, has none to answer.
+191. An issue of a GitHub board, or of a Linear source with `plans: issue`, is a document exactly
+     when its metadata records `onetaskgraph.title_template`, whatever its title: a plan copied
+     with documents titled through four templates — none, two labels and text on both sides — is
+     listed by a process holding no template under each document's own title and found by origin,
+     its tasks may be titled as any document, a template changed at the origin and a title a
+     person changed are written back on the same issue, and `github-plan-document-read-requests`
+     and `linear-plan-document-read-requests` hold the listing and the look-up.
+192. `sources migrate --document-title` over a tracker as 0.22.0 leaves it names each fitting
+     issue under `--dry-run` and writes nothing, then records that one key on each, open or
+     closed, its title, text, reviews and approvals standing; leaves an `--except` and every
+     non-fitting item; repeats with no write; reports a refused item and records the rest; and
+     refuses a template with no text of its own before any read, and on a public source one the
+     write policy refuses before anything is sent, never printing it. A copy of a document whose
+     issue is unrecorded is refused naming it and the command, `--recreate` or not.
+193. A template's `title_template` is stored by `document create` and `document render`, the
+     nearest declaration of a chain winning, one declaring none leaving the document's own, and no
+     task keeping it; each form outside its grammar is refused naming the key and the rule — in
+     front matter, on a hosted write before anything is sent, and on a read.
 
 ## The public boundary
 
