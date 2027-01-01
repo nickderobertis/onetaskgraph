@@ -51,14 +51,15 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::Poll;
 
+use chrono::{DateTime, SecondsFormat, Utc};
 use onetaskgraph_plugin_api::{Cursor, ItemKind, NativeId, SourceError, TitleTemplate};
 use serde_json::{Value, json};
 
 use super::{
     BOARD_ITEMS_PAGE_SIZE, BoardKind, ContentKind, GitHubProjectsSource, LISTED_BODY_BATCH,
     LISTED_DETAIL_BATCH, MAX_PAGE_SIZE, NESTED_PAGE_SIZE, Resolved, SubIssues, graphql,
-    offset_page, optional_str, required_bool, required_str, sub_issue_total, title_template,
-    validate_cursor_progress,
+    offset_page, optional_str, optional_time, required_bool, required_str, sub_issue_total,
+    title_template, validate_cursor_progress,
 };
 
 /// How many results GitHub's issue search answers at most, however many issues match.
@@ -67,6 +68,13 @@ pub(super) const SEARCH_RESULT_LIMIT: usize = 1_000;
 /// How many requests a listing has under way at once: enough that a page of it waits for one of
 /// them and not for each, and few beside the hundred GitHub allows an account.
 const SIDE_BY_SIDE: usize = 4;
+
+/// The id of an item of a board, which is not the id of the issue or draft on it.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct BoardItemId(String);
+
+/// A board's own node id, by which an issue's memberships name it.
+struct BoardId(String);
 
 /// Which kind of item a listing is of.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -103,7 +111,7 @@ impl Listed {
 pub(super) struct Row {
     id: NativeId,
     /// Its board item's id, unless it was read whole when it was found.
-    item: Option<String>,
+    item: Option<BoardItemId>,
     filed: bool,
 }
 
@@ -111,8 +119,8 @@ pub(super) struct Row {
 struct Candidate {
     id: NativeId,
     /// Its board item's id, when the board itself named it rather than the issue search.
-    item: Option<String>,
-    created: String,
+    item: Option<BoardItemId>,
+    created: DateTime<Utc>,
     content: Content,
 }
 
@@ -134,7 +142,7 @@ enum Verdict {
 
 /// What a request of light rows answered: each node's own id, whatever it holds, beside the
 /// candidate it is when it is an issue or a draft.
-type Rows = Vec<(String, Option<Candidate>)>;
+type Rows = Vec<(BoardItemId, Option<Candidate>)>;
 
 impl Listing {
     fn kind(self) -> BoardKind {
@@ -186,7 +194,10 @@ async fn side_by_side<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
 }
 
 /// The issue or draft `content` shows, on the board item `item` when the board named it.
-fn candidate(content: &Value, item: Option<&str>) -> Result<Option<Candidate>, SourceError> {
+fn candidate(
+    content: &Value,
+    item: Option<&BoardItemId>,
+) -> Result<Option<Candidate>, SourceError> {
     let content_held = match optional_str(content, "__typename")? {
         Some("DraftIssue") => Content::Draft,
         Some("Issue") => Content::Issue {
@@ -199,10 +210,22 @@ fn candidate(content: &Value, item: Option<&str>) -> Result<Option<Candidate>, S
     };
     Ok(Some(Candidate {
         id: NativeId(required_str(content, "id")?.to_owned()),
-        item: item.map(str::to_owned),
-        created: required_str(content, "createdAt")?.to_owned(),
+        item: item.cloned(),
+        created: created_at(content)?,
         content: content_held,
     }))
+}
+
+/// When GitHub says the issue or draft `content` was created.
+fn created_at(content: &Value) -> Result<DateTime<Utc>, SourceError> {
+    optional_time(content, "createdAt")?.ok_or_else(|| SourceError::Malformed {
+        message: "GitHub answered a listing with no createdAt".into(),
+    })
+}
+
+/// The id of the board item `node`.
+fn board_item_id(node: &Value) -> Result<BoardItemId, SourceError> {
+    Ok(BoardItemId(required_str(node, "id")?.to_owned()))
 }
 
 /// The nodes of `connection`, which GitHub answers as an array.
@@ -220,9 +243,9 @@ fn board_rows(connection: &Value) -> Result<Rows, SourceError> {
     nodes(connection)?
         .iter()
         .map(|node| {
-            let item = required_str(node, "id")?;
-            let content = node.get("content").unwrap_or(&Value::Null);
-            Ok((item.to_owned(), candidate(content, Some(item))?))
+            let item = board_item_id(node)?;
+            let content = candidate(node.get("content").unwrap_or(&Value::Null), Some(&item))?;
+            Ok((item, content))
         })
         .collect()
 }
@@ -263,7 +286,7 @@ fn count(connection: &Value, name: &str) -> Result<usize, SourceError> {
 #[derive(Default)]
 struct Found {
     /// Every board item read, whatever it holds, which is what says a walk has met itself.
-    items: HashSet<String>,
+    items: HashSet<BoardItemId>,
     /// Every issue and draft read, so one the search names again is not taken for a new one.
     contents: HashSet<NativeId>,
     candidates: Vec<Candidate>,
@@ -317,7 +340,7 @@ impl GitHubProjectsSource {
                 }
                 None if of_kind => rows.push(Row {
                     id: written.id.clone(),
-                    item: Some(written.item_id.clone()),
+                    item: Some(BoardItemId(written.item_id.clone())),
                     filed: written.parent.is_some(),
                 }),
                 None => {}
@@ -386,11 +409,12 @@ impl GitHubProjectsSource {
 
     /// The board items `ids` names, each resolved as a read of the board resolves it. An item
     /// taken off the board since is answered as nothing.
-    async fn items_whole(&self, ids: &[String]) -> Result<Vec<Resolved>, SourceError> {
+    async fn items_whole(&self, ids: &[BoardItemId]) -> Result<Vec<Resolved>, SourceError> {
         let shared = json!({"nestedFirst":NESTED_PAGE_SIZE,"duplicates":true});
+        let ids: Vec<&str> = ids.iter().map(|id| id.0.as_str()).collect();
         let mut read = Vec::with_capacity(ids.len());
         for node in self
-            .listed_nodes(graphql::LISTED_DETAILS, LISTED_DETAIL_BATCH, ids, &shared)
+            .listed_nodes(graphql::LISTED_DETAILS, LISTED_DETAIL_BATCH, &ids, &shared)
             .await?
         {
             if let Some(item) = self.resolve(&node)? {
@@ -407,10 +431,10 @@ impl GitHubProjectsSource {
         &self,
         document: &str,
         slots: usize,
-        ids: &[String],
+        ids: &[&str],
         shared: &Value,
     ) -> Result<Vec<Value>, SourceError> {
-        let batches: Vec<&[String]> = ids.chunks(slots).collect();
+        let batches: Vec<&[&str]> = ids.chunks(slots).collect();
         let mut read = Vec::with_capacity(ids.len());
         for together in batches.chunks(SIDE_BY_SIDE) {
             let asked = together
@@ -437,7 +461,7 @@ impl GitHubProjectsSource {
                     if node.is_null() {
                         continue;
                     }
-                    if required_str(&node, "id")? != id {
+                    if required_str(&node, "id")? != *id {
                         return Err(SourceError::Malformed {
                             message: format!("GitHub answered another item when asked for {id}"),
                         });
@@ -551,13 +575,13 @@ impl GitHubProjectsSource {
             return self.documents_of_the_whole_board().await;
         }
 
-        let mut found = Documents::new(required_str(board, "id")?);
+        let mut found = Documents::new(BoardId(required_str(board, "id")?.to_owned()));
         for (qualifiers, root) in [(titled.as_str(), "search"), (UNSLOTTED, "unslotted")] {
             self.walk_search(qualifiers, member(&searched, root)?, &mut found)
                 .await?;
         }
         for node in newest {
-            let item = required_str(node, "id")?;
+            let item = board_item_id(node)?;
             self.take_document(
                 node.get("content").unwrap_or(&Value::Null),
                 Some(item),
@@ -576,9 +600,9 @@ impl GitHubProjectsSource {
             drafts.take(rows);
             after = next;
         }
-        let mut created: BTreeMap<NativeId, String> = std::mem::take(&mut found.elsewhere);
+        let mut created: BTreeMap<NativeId, DateTime<Utc>> = std::mem::take(&mut found.elsewhere);
         let elsewhere: Vec<NativeId> = created.keys().cloned().collect();
-        let items: Vec<String> = drafts
+        let items: Vec<BoardItemId> = drafts
             .candidates
             .iter()
             .filter_map(|draft| draft.item.clone())
@@ -598,10 +622,15 @@ impl GitHubProjectsSource {
             .chain(self.items_whole(&items).await?)
             .filter(|item| item.kind == BoardKind::Document)
         {
+            let created = created
+                .remove(&item.id)
+                .ok_or_else(|| SourceError::Malformed {
+                    message: "GitHub answered a listing with an item it was not asked for".into(),
+                })?;
             found.rows.insert(
                 item.id.clone(),
                 (
-                    created.remove(&item.id).unwrap_or_default(),
+                    created,
                     Row {
                         id: item.id.clone(),
                         item: None,
@@ -612,7 +641,7 @@ impl GitHubProjectsSource {
             whole.insert(item.id.clone(), item);
         }
 
-        let mut rows: Vec<(String, Row)> = found.rows.into_values().collect();
+        let mut rows: Vec<(DateTime<Utc>, Row)> = found.rows.into_values().collect();
         rows.sort_by(|(at, one), (then, other)| (at, &one.id).cmp(&(then, &other.id)));
         Ok(Listed {
             rows: rows.into_iter().map(|(_, row)| row).collect(),
@@ -643,7 +672,7 @@ impl GitHubProjectsSource {
     fn take_document(
         &self,
         content: &Value,
-        item: Option<&str>,
+        item: Option<BoardItemId>,
         found: &mut Documents,
     ) -> Result<(), SourceError> {
         if !["Issue", "DraftIssue"].contains(&optional_str(content, "__typename")?.unwrap_or("")) {
@@ -657,16 +686,16 @@ impl GitHubProjectsSource {
         if title_template(&id.0, &slot)?.is_none() {
             return Ok(());
         }
-        let created = required_str(content, "createdAt")?.to_owned();
+        let created = created_at(content)?;
         let item = match item {
-            Some(item) => item.to_owned(),
+            Some(item) => item,
             None => {
                 let memberships = member(content, "projectItems")?;
                 let own = nodes(memberships)?.iter().find(|node| {
-                    node.pointer("/project/id").and_then(Value::as_str) == Some(&found.board)
+                    node.pointer("/project/id").and_then(Value::as_str) == Some(&found.board.0)
                 });
                 match own {
-                    Some(own) => required_str(own, "id")?.to_owned(),
+                    Some(own) => board_item_id(own)?,
                     None => {
                         if required_bool(member(memberships, "pageInfo")?, "hasNextPage")? {
                             found.elsewhere.insert(id, created);
@@ -733,7 +762,6 @@ impl GitHubProjectsSource {
     ) -> Result<Value, SourceError> {
         let bound = end
             .from
-            .as_ref()
             .map_or_else(String::new, |from| format!(" {}", end.order.from(from)));
         let search = self.board_search(Some(&format!("{qualifiers}{bound} {}", end.order.sort())));
         let data = self
@@ -757,7 +785,7 @@ impl GitHubProjectsSource {
         for node in nodes(page)? {
             seen.insert(required_str(node, "id")?.to_owned());
             end.read += 1;
-            end.reached = Some(required_str(node, "createdAt")?.to_owned());
+            end.reached = Some(created_at(node)?);
             self.take_document(node, None, found)?;
         }
         let next = goes_on(page, "hasNextPage", "endCursor", end.after.as_deref())?;
@@ -807,7 +835,7 @@ impl GitHubProjectsSource {
     ) -> Result<(), SourceError> {
         let total = count(first, "totalCount")?;
         let rows = board_rows(first)?;
-        let mut seen: HashSet<String> = rows.iter().map(|(item, _)| item.clone()).collect();
+        let mut seen: HashSet<BoardItemId> = rows.iter().map(|(item, _)| item.clone()).collect();
         found.take(rows);
         let mut ahead = goes_on(first, "hasNextPage", "endCursor", None)?;
         let mut behind: Option<String> = None;
@@ -893,7 +921,7 @@ impl GitHubProjectsSource {
     /// Which of the issues `ids` — each filed nowhere and holding no sub-issue — carry the
     /// marker that makes them a project, which only their bodies say.
     async fn marked_projects(&self, ids: &[NativeId]) -> Result<HashSet<NativeId>, SourceError> {
-        let ids: Vec<String> = ids.iter().map(|id| id.0.clone()).collect();
+        let ids: Vec<&str> = ids.iter().map(|id| id.0.as_str()).collect();
         let mut marked = HashSet::new();
         for node in self
             .listed_nodes(graphql::LISTED_BODIES, LISTED_BODY_BATCH, &ids, &json!({}))
@@ -1006,17 +1034,16 @@ const UNSLOTTED: &str = "NOT \"onetaskgraph.metadata\" in:body";
 
 /// The documents a listing has found, each with when it was created, which is their order.
 struct Documents {
-    /// The board's own node id, by which an issue's memberships name it.
-    board: String,
-    rows: BTreeMap<NativeId, (String, Row)>,
+    board: BoardId,
+    rows: BTreeMap<NativeId, (DateTime<Utc>, Row)>,
     /// Those on more boards than a row names, this one not among the ones it does.
-    elsewhere: BTreeMap<NativeId, String>,
+    elsewhere: BTreeMap<NativeId, DateTime<Utc>>,
 }
 
 impl Documents {
-    fn new(board: &str) -> Self {
+    fn new(board: BoardId) -> Self {
         Self {
-            board: board.to_owned(),
+            board,
             rows: BTreeMap::new(),
             elsewhere: BTreeMap::new(),
         }
@@ -1040,7 +1067,8 @@ impl SearchOrder {
     }
 
     /// The search qualifier for what this order reaches from an issue created at `reached` on.
-    fn from(self, reached: &str) -> String {
+    fn from(self, reached: DateTime<Utc>) -> String {
+        let reached = reached.to_rfc3339_opts(SecondsFormat::Secs, true);
         match self {
             Self::NewestFirst => format!("created:<={reached}"),
             Self::OldestFirst => format!("created:>={reached}"),
@@ -1052,11 +1080,11 @@ impl SearchOrder {
 struct SearchEnd {
     order: SearchOrder,
     /// The creation time its current search begins at, past the limit of the one before.
-    from: Option<String>,
+    from: Option<DateTime<Utc>>,
     after: Option<String>,
     /// How many results its current search has answered, and when the last was created.
     read: usize,
-    reached: Option<String>,
+    reached: Option<DateTime<Utc>>,
 }
 
 impl SearchEnd {
@@ -1083,10 +1111,10 @@ fn missing_from_the_search(
         return Ok(false);
     }
     let mut known = HashSet::new();
-    let mut oldest: Option<&str> = None;
+    let mut oldest: Option<DateTime<Utc>> = None;
     for node in nodes(indexed)? {
         known.insert(required_str(node, "id")?);
-        let created = required_str(node, "createdAt")?;
+        let created = created_at(node)?;
         oldest = Some(oldest.map_or(created, |oldest| oldest.min(created)));
     }
     // Every issue the search holds created after the oldest it named is among those it named.
@@ -1095,10 +1123,11 @@ fn missing_from_the_search(
     for content in newest.iter().filter_map(|node| node.get("content")) {
         if optional_str(content, "__typename")? == Some("Issue")
             && !known.contains(required_str(content, "id")?)
-            && (named_all
-                || oldest.is_none_or(|oldest| content["createdAt"].as_str() > Some(oldest)))
         {
-            unheard += 1;
+            let created = created_at(content)?;
+            if named_all || oldest.is_none_or(|oldest| created > oldest) {
+                unheard += 1;
+            }
         }
     }
     Ok(held > total + unheard)

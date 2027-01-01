@@ -577,6 +577,23 @@ fn a_document_the_search_holds_nothing_of_is_found_by_reading_the_whole_board() 
 }
 
 #[test]
+fn a_document_the_search_is_only_yet_to_hear_of_is_listed_without_reading_the_whole_board() {
+    let mut held = plans(400, 20, 2, 60, 10);
+    held.push(titled(
+        issue("BX-1", "DESIGN: Written a moment ago", None),
+        DESIGN,
+    ));
+    let board = Board::holding(held);
+    board.github.omit_from_the_search("BX-1");
+    let (listed, sent) = board.list("document", "1000", None);
+    assert!(ids(&items(&listed)).contains("BX-1"));
+    assert!(
+        !sent.iter().any(|(document, _)| document == graphql::BOARD),
+        "the board counts an issue more than the search does, and its newest items say which"
+    );
+}
+
+#[test]
 fn more_documents_than_one_search_answers_are_all_listed() {
     // From either end a search answers a thousand, so these take one past that from each.
     let held = (0..2_150)
