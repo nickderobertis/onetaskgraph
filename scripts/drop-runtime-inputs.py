@@ -21,6 +21,13 @@ def kept(inputs: list) -> list:
 
 
 def strip(path: Path, targets: str) -> None:
+    try:
+        rewrite(path, targets)
+    except (ValueError, AttributeError, TypeError) as error:
+        raise ValueError(f"{path}: {error}") from error
+
+
+def rewrite(path: Path, targets: str) -> None:
     document = json.loads(path.read_text(encoding="utf-8"))
     named = document.get("namedInputs", {})
     for name, inputs in named.items():
@@ -45,7 +52,7 @@ def main(arguments: list[str]) -> int:
         strip(tree / "nx.json", "targetDefaults")
         for name in filter(None, tracked):
             strip(tree / name, "targets")
-    except (OSError, ValueError, AttributeError, TypeError, subprocess.SubprocessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"drop-runtime-inputs: could not rewrite the Nx configuration under {tree}: {error}", file=sys.stderr)
         print("drop-runtime-inputs: next: fix the file named above, or what git says above it, then rerun the guard that called this", file=sys.stderr)
         return 1

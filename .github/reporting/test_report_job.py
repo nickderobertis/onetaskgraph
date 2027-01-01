@@ -1197,6 +1197,12 @@ def budget_ids(tree, name):
     return {budget['id'] for budget in yaml.safe_load((tree / name).read_text())['budgets']}
 
 
+def timed_budget_ids(tree, name) -> frozenset[BudgetId]:
+    """The budgets of one file whose figure is a command's own seconds, taken as they are judged."""
+    return frozenset(BudgetId(budget['id']) for budget in yaml.safe_load((tree / name).read_text())['budgets']
+                     if 'timed' in budget.get('labels', []))
+
+
 def host_environment(tree):
     """What a job's own step holds beyond its tools. Nothing of an outer Nx run reaches a nested one."""
     return {'PATH': os.environ['PATH'], 'HOME': str(tree.parent), 'NX_DAEMON': 'false', 'NX_TUI': 'false',
@@ -1225,8 +1231,7 @@ def timing_stand_in(tree):
     """
     directory = tree.parent / 'timing'
     directory.mkdir(exist_ok=True)
-    budgets = yaml.safe_load((tree / 'crates/onetaskgraph-github-projects-e2e/budgets.yaml').read_text())['budgets']
-    timed = ' '.join(budget['id'] for budget in budgets if 'timed' in budget.get('labels', []))
+    timed = ' '.join(sorted(timed_budget_ids(tree, 'crates/onetaskgraph-github-projects-e2e/budgets.yaml')))
     cargo = directory / 'cargo'
     cargo.write_text('#!/bin/sh\n'
                      'case "$*" in\n'

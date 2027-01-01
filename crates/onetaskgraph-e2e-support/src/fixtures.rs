@@ -7426,6 +7426,7 @@ impl IssueSearch {
     }
 }
 
+// llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] How `IssueSearch` above, the loopback board's own search, reads one field: it replaces that type's inline word lists, and AGENTS.md puts every loopback server in this shared harness, once.
 /// One field of an issue as a search reads it.
 enum Searched {
     /// ASCII text, lower-cased whole: a phrase is found in it where it stands, so a board of
@@ -7473,6 +7474,8 @@ impl Searched {
         })
     }
 }
+
+// llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
 
 /// The words GitHub's index holds of `text`: every run of letters and digits, lower-cased.
 fn search_words(text: &str) -> Vec<String> {
