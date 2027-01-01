@@ -6429,9 +6429,6 @@ impl TaskSource for LinearSource {
         let Some((task, description)) = self.issue_held(id, Read::ForWrite).await? else {
             return Ok(None);
         };
-        if let Some(refused) = self.title_key_refused(key, &task) {
-            return Err(refused);
-        }
         let (_, mut slot) = metadata_description(description.clone())?;
         // A slot already holding the value is written nothing — unless it is held in a spelling
         // this source no longer writes, which this write rewrites as the block.

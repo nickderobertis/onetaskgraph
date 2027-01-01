@@ -1054,21 +1054,6 @@ impl LinearSource {
             ),
         })
     }
-
-    /// Refuse the title template set by hand on `held`, an issue this source holds as a task or
-    /// a plan: the entry makes an issue a document, which one key of its metadata does not decide.
-    pub(crate) fn title_key_refused(&self, key: &MetadataKey, held: &Task) -> Option<SourceError> {
-        (self.issue_plans() && key.as_str() == TitleTemplate::METADATA_KEY).then(|| {
-            SourceError::Refused {
-                message: format!(
-                    "{} makes an issue a document, and {} is not one; nothing was written; next: \
-                     record it with `sources migrate --document-title`",
-                    TitleTemplate::METADATA_KEY,
-                    held.id
-                ),
-            }
-        })
-    }
 }
 
 /// `write`, a task's, with no title template among its metadata.

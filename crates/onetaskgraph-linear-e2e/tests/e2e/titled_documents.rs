@@ -73,6 +73,40 @@ fn a_migration_repeats_and_reports_what_it_could_not_record() {
     journeys::a_migration_repeats_and_reports_what_it_could_not_record(&plan());
 }
 
+/// A migration of more issues than one page of Linear's holds reaches every page's.
+#[test]
+fn a_migration_reaches_every_page_of_the_workspace() {
+    let more_than_a_page = onetaskgraph_linear::MAX_PAGE_SIZE + 1;
+    let mut held = empty();
+    held["tasks"] = (0..more_than_a_page)
+        .map(|n| {
+            json!({
+                "id": format!("OLD-{n}"), "title": format!("DESIGN: Old {n}"),
+                "content": "What was decided.", "labels": [],
+                "status": {"category": "todo", "name": "Todo"},
+            })
+        })
+        .collect();
+    let plan = plan_over(held, "issue");
+    let mark = plan.tracker.served_count();
+    let named = plan.ok(&[
+        "sources",
+        "migrate",
+        "linear",
+        "--document-title",
+        "DESIGN: {{ title }}",
+        "--dry-run",
+    ]);
+    let named: std::collections::BTreeSet<&str> = named["rewritten"]
+        .as_array()
+        .expect("the items named")
+        .iter()
+        .map(|item| item["id"].as_str().expect("an id"))
+        .collect();
+    assert_eq!(named.len(), more_than_a_page as usize);
+    assert_eq!(plan.tracker.served_since(mark).len(), 2, "two pages");
+}
+
 #[test]
 fn a_migration_of_a_workspace_holding_linear_documents_sends_nothing() {
     let plan = plan_over(empty(), "project");

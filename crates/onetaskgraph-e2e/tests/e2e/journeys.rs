@@ -321,18 +321,18 @@ fn a_github_board_serves_its_recorded_issues_as_documents_over_both_source_bound
         assert_eq!(
             field(&shown, "project").as_deref(),
             Some(qualified(SOURCE, "P-1").as_str()),
-            "{boundary:?}: a design issue filed under a project issue is in that \
+            "{boundary:?}: a document's issue filed under a project issue is in that \
              project:\n{shown}"
         );
 
-        // An issue without the prefix is not a document, and a design issue is not work —
+        // An issue recording no title template is not a document, and a document is not work —
         // whatever sub-issues it has. `D-1` carries the project marker and sub-issues of
         // its own, and `D-3` has neither, so both arms of the rule that separates a
-        // project from a task are present and both lose to the prefix.
+        // project from a task are present and both lose to the template.
         assert_eq!(
             listed(&ok_as(&run_of, &sandbox, &["task", "list"])),
             ours(&["T-1", "T-2", "T-3", "T-4"]),
-            "{boundary:?}: no design issue is a task"
+            "{boundary:?}: no document is a task"
         );
         assert_eq!(
             listed(&ok_as(&run_of, &sandbox, &["project", "list"])),

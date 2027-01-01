@@ -9481,7 +9481,7 @@ async fn health_names_the_board_it_read_and_the_source_declares_what_it_applies(
     // carries, in process, over a board it has already walked in full, and GitHub's
     // project-items connection has no filter argument to push any of them into.
     // `documents` is not one of those predicates — it says this board has documents, which
-    // it does: an issue whose title begins with the design prefix is one.
+    // it does: an issue whose metadata records a title template is one.
     assert_eq!(
         source.capabilities(),
         Capabilities {
@@ -13522,7 +13522,7 @@ async fn spending_the_last_of_the_budget_still_answers_rather_than_refusing() {
 ///
 /// `I_design` has sub-issues *and* the project marker, `I_loose` has neither, and
 /// `I_filed` is a sub-issue of a project — so each of the three arms that decide between a
-/// project and a task is present on a design issue, and each must lose to the prefix.
+/// project and a task is present on a document's issue, and each must lose to its title template.
 fn board_with_documents() -> Fixture {
     board(vec![
         design("I_design", "Alpha design")
@@ -13540,22 +13540,22 @@ fn board_with_documents() -> Fixture {
 }
 
 #[tokio::test]
-async fn an_issue_titled_with_the_design_prefix_is_a_document_and_no_other_issue_is() {
+async fn an_issue_recording_a_title_template_is_a_document_and_no_other_issue_is() {
     let fixture = board_with_documents();
     let source = source(&fixture);
 
     assert_eq!(
         selected_documents(source.as_ref(), &DocumentQuery::default()).await,
         ["I_design", "I_loose", "I_filed"],
-        "every design-titled issue is a document, whatever else it looks like"
+        "every issue recording a title template is a document, whatever else it looks like"
     );
-    // Each of these would be something else if the prefix were read after the rule that
+    // Each of these would be something else if the template were read after the rule that
     // separates a project from a task: the first has sub-issues and the kind marker, the
     // second has neither and would be an empty project's twin, the third is a sub-issue.
     assert_eq!(
         selected_projects(source.as_ref(), &ProjectQuery::default()).await,
         ["I_plan"],
-        "a design issue is never a project, whatever sub-issues or marker it carries"
+        "a document is never a project, whatever sub-issues or marker it carries"
     );
     assert_eq!(
         selected_tasks(source.as_ref(), &TaskQuery::default()).await,
@@ -13573,17 +13573,17 @@ async fn an_issue_titled_with_the_design_prefix_is_a_document_and_no_other_issue
                 .await
                 .unwrap()
                 .is_none(),
-        "a design issue is not found by a task read or by a project read either"
+        "a document is not found by a task read or by a project read either"
     );
 
     let shown = source
         .get_document(&NativeId("I_design".to_owned()))
         .await
         .unwrap()
-        .expect("a design issue reads back as a document");
+        .expect("the issue reads back as a document");
     assert_eq!(
         shown.title, "Alpha design",
-        "the reported title is the one a person wrote, without the prefix"
+        "the reported title is the one a person wrote, without the template's text"
     );
     assert_eq!(shown.content.as_deref(), Some("the engine core, reviewed"));
     assert_eq!(shown.metadata["caller.flags"], json!([true, null]));
@@ -13619,7 +13619,7 @@ async fn an_issue_titled_with_the_design_prefix_is_a_document_and_no_other_issue
             .await
             .unwrap()
             .is_none(),
-        "an issue without the prefix is not a document"
+        "an issue recording no title template is not a document"
     );
 }
 
@@ -13664,7 +13664,7 @@ async fn every_predicate_a_document_query_carries_is_applied_before_it_is_paged(
         .await,
         ["I_design", "I_loose"]
     );
-    // The reported title is what a title search reads, so the prefix is not searchable
+    // The reported title is what a title search reads, so the template's text is not searchable
     // text: a person searching for what they wrote finds it, and one searching for the
     // encoding finds nothing.
     assert_eq!(

@@ -500,8 +500,8 @@ impl Workload {
     }
 
     /// Change the first `changed` items of `kind` a pass loads, as a person would: a task's
-    /// body, and a project's or a document's title — the document's keeping the prefix that
-    /// makes it one, and the project's body keeping the marker that makes it one.
+    /// body, and a project's or a document's title — the document's body keeping the title
+    /// template that makes it one, and the project's body keeping the marker that makes it one.
     fn edit(&self, kind: &str) {
         for id in self.loaded(kind).iter().take(self.scale.changed()) {
             let native = id.strip_prefix("board:").unwrap();

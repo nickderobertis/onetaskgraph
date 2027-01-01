@@ -10221,17 +10221,6 @@ impl GitHubProjectsSource {
         let Some(mut item) = self.bound_item(id).await?.filter(|item| item.kind == kind) else {
             return Ok(None);
         };
-        if key.as_str() == TitleTemplate::METADATA_KEY && kind != BoardKind::Document {
-            return Err(SourceError::Refused {
-                message: format!(
-                    "{} makes an issue a document, and {} is {}; nothing was written; next: \
-                     record it with `sources migrate --document-title`",
-                    TitleTemplate::METADATA_KEY,
-                    item.written_name(),
-                    kind.describes()
-                ),
-            });
-        }
         if item.slot.get(key.as_str()) == Some(value) {
             // A document a person retitled is put back behind its template by its next write.
             let mut slot = item.slot.clone();

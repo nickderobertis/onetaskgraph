@@ -178,7 +178,7 @@ reports, so the label returns with the next write that document is owed for anot
 **Writing** titles the issue through the template it states, else the one the issue already
 holds, else the title alone. A write that adds or changes the entry retitles that same issue in
 the same write; nothing is created. A task or a project may be titled anything, and no write of
-one stores the entry: `metadata set` refuses it there. An issue that is a document records no
+one stores the entry; `metadata set` refuses it everywhere, as it does every key of this product's. An issue that is a document records no
 `onetaskgraph.item_kind`, which names what a dependency points at, and nothing may point at a
 document: a dependency on one is refused, naming it as a document.
 

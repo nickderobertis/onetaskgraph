@@ -1875,8 +1875,8 @@ fn a_document_copies_into_a_github_board_as_an_issue_and_reads_back_unchanged() 
             "{boundary:?}: and says where it is, as a link a reader can open: {landed}"
         );
 
-        // It is a document of that board and nothing else, which is only true if the prefix
-        // really landed on the issue: a title without it reads back as a task.
+        // It is a document of that board and nothing else, which is only true if the title
+        // template really landed on the issue: one recording none reads back as a task.
         assert_eq!(
             ok(&sandbox, &["task", "list", "--source", "board"])
                 .lines()

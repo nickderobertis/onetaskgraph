@@ -3594,10 +3594,10 @@ async fn drive_every_declared_capability(
         "the written project did not read back by its own id: {read_alpha:?}"
     );
 
-    // `documents`: a board has no document type, so one is an issue this source titles with
-    // its own design prefix. Written here rather than beside the five above because that
+    // `documents`: a board has no document type, so one is an issue this source records
+    // a title template on. Written here rather than beside the five above because that
     // is the discrimination worth having — this run's title search has already reported
-    // exactly three tasks and two projects, so a design issue that turned up in either of
+    // exactly three tasks and two projects, so a document that turned up in either of
     // those listings afterwards would be the failure this leg exists to catch.
     let design = run.title(5);
     let design_id = writer
@@ -3658,7 +3658,7 @@ async fn drive_every_declared_capability(
     let tasks_after = task_titles(writer, &by_prefix(), "task read after the document").await?;
     ensure!(
         tasks_after == run_tasks,
-        "a design issue turned up among this run's tasks: {tasks_after:?}"
+        "a document turned up among this run's tasks: {tasks_after:?}"
     );
     let projects_after = project_titles(
         writer,
@@ -3674,7 +3674,7 @@ async fn drive_every_declared_capability(
     .await?;
     ensure!(
         projects_after == run_projects,
-        "a design issue turned up among this run's projects: {projects_after:?}"
+        "a document turned up among this run's projects: {projects_after:?}"
     );
 
     // `search_content`: the marker is in one body and in no title at all, so a content
