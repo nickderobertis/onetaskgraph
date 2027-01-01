@@ -3,7 +3,6 @@ config/release-tooling-paths.txt
 release-plz.toml
 npm/*
 pyproject.toml
-sdks/python/*
 sdks/typescript/*
 scripts/*release*.sh
 scripts/*release*.py

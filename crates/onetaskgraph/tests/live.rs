@@ -1,5 +1,5 @@
 // llmlint: ignore-file[live_tier_compiles_and_requires_credential] The registries this
-// test reads — crates.io, PyPI and npm — are public, so there is no credential to require
+// test reads — crates.io and npm — are public, so there is no credential to require
 // and none whose absence it could fail fast on. It keeps the half it can: it is an
 // ordinary test of `cargo test -p onetaskgraph`, and a registry that does not answer fails
 // it rather than leaving the pin unobserved.
@@ -36,7 +36,7 @@ fn repository_root() -> PathBuf {
 /// launcher rather than a shell. With no distribution installed it answers
 /// `Windows Subsystem for Linux has no installed distributions`, on stdout, and exits 1
 /// without ever opening the script it was handed — which is exactly what this lane
-/// reported for all five declared targets on `check (windows-latest)`, once the report
+/// reported for every declared target on `check (windows-latest)`, once the report
 /// below started carrying stdout and the refusal became readable at all. Naming a
 /// relative path for the script does not reach it: the script is not what was resolved
 /// wrong, the interpreter is.
@@ -255,10 +255,8 @@ fn every_declared_target_answers_from_its_real_registry() {
             continue;
         }
         // What a version may look like is not restated here. The probe holds its
-        // own answer closed — a body that is not a version is refused there, and
-        // the three registries' grammars differ — so a second copy of that shape
-        // in this lane would be one nothing reconciles, and it would refuse the
-        // PEP 440 epoch the probe deliberately answers.
+        // own answer closed — a body that is not a version is refused there — so a
+        // second copy of that shape in this lane would be one nothing reconciles.
     }
 
     assert!(

@@ -1,4 +1,4 @@
-# Files used to build the CLI archives, Cargo crates, wheels and npm packages.
+# Files used to build the CLI archives, Cargo crates and npm packages.
 Cargo.toml
 Cargo.lock
 rust-toolchain.toml
@@ -10,7 +10,6 @@ pyproject.toml
 uv.lock
 package.json
 bun.lock
-sdks/python/**
 sdks/typescript/**
 npm/**
 crates/onetaskgraph/**

@@ -1,6 +1,6 @@
 import "../test-setup.mjs";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { readdirSync, rmSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import { digest, graph, read, root, workflows } from "../workflow-graph.mjs";
@@ -23,7 +23,7 @@ const PLATFORM_OF = {
   windows: "windows",
   publish: "independent",
 };
-const CONTROL_OF = { pypi: "PYPI_PUBLISH", npm: "NPM_PUBLISH", crates: "CARGO_PUBLISH" };
+const CONTROL_OF = { npm: "NPM_PUBLISH", crates: "CARGO_PUBLISH" };
 const version = JSON.parse(read("npm/cli/package.json")).version;
 const plans = new Map();
 function plan(platform, tag = `v${version}`) {
@@ -44,7 +44,7 @@ function plan(platform, tag = `v${version}`) {
 // One step is one phase of one recipe, or it is setup; nothing else runs in a CD job.
 function phase(step) {
   const match =
-    /^just release-(linux-arm64|linux|macos|windows|publish) (plan|build|publish|verify|available)(?: --(?:to|from) (github|pypi|npm|crates))? --tag "\$TAG"$/.exec(
+    /^just release-(linux-arm64|linux|macos|windows|publish) (plan|build|publish|verify|available)(?: --(?:to|from) (github|npm|crates))? --tag "\$TAG"$/.exec(
       (step.run || "").trim(),
     );
   return match && { recipe: match[1], phase: match[2], registry: match[3] };
@@ -205,10 +205,62 @@ test("each build job test-installs before it publishes and installs back from ev
     }
     if (recipe === "publish") {
       const available = of("available");
-      assert.deepEqual(available.map((s) => s.registry).sort(), ["github", "npm", "pypi"]);
+      assert.deepEqual(available.map((s) => s.registry).sort(), ["github", "npm"]);
       assert.ok(Math.max(...available.map((s) => s.index)) < firstPublication);
     }
   }
+});
+
+test("no release job publishes to PyPI, reads from it or waits for it", () => {
+  const all = workflows();
+  const registriesOf = (job) =>
+    all["release.yml"].jobs[job].steps
+      .map(phase)
+      .filter((parsed) => parsed?.registry)
+      .map((parsed) => `${parsed.phase} ${parsed.registry}`);
+  for (const job of ["build-linux", "build-linux-arm64", "build-macos", "build-windows"])
+    assert.deepEqual(
+      registriesOf(job),
+      ["publish github", "publish npm", "verify github", "verify npm"],
+      job,
+    );
+  assert.deepEqual(registriesOf("publish"), [
+    "available github",
+    "available npm",
+    "publish crates",
+    "publish npm",
+    "verify crates",
+    "verify npm",
+  ]);
+  // No variable or secret can switch a PyPI step on, because no step names PyPI at all.
+  for (const name of ["release.yml", "release-plz.yml"])
+    assert.doesNotMatch(JSON.stringify(all[name]), /pypi|uv publish|UV_PUBLISH|\bpip3? /i, name);
+  for (const { platform } of Object.values(RELEASE_JOBS))
+    for (const artifact of plan(platform))
+      assert.ok(["github", "npm", "crates"].includes(artifact.registry), artifact.file);
+  for (const { recipe } of Object.values(RELEASE_JOBS))
+    for (const [command, flag] of [
+      ["publish", "--to"],
+      ["verify", "--from"],
+      ["available", "--from"],
+    ]) {
+      const refused = spawnSync(
+        "python3",
+        [
+          "scripts/release_cd.py",
+          "--platform",
+          PLATFORM_OF[recipe],
+          command,
+          flag,
+          "pypi",
+          "--tag",
+          `v${version}`,
+        ],
+        { cwd: root, encoding: "utf8" },
+      );
+      assert.equal(refused.status, 2, `${recipe} ${command}: ${refused.stderr}`);
+      assert.match(refused.stderr, /invalid choice: '?pypi/, `${recipe} ${command}`);
+    }
 });
 
 test("Intel macOS is neither built, published, verified nor declared, and Linux arm64 is", () => {
@@ -255,6 +307,8 @@ test("Intel macOS is neither built, published, verified nor declared, and Linux 
 });
 
 // Plan mode, not a build: The macOS and Windows build recipes need native macOS and Windows toolchains this Linux host cannot run, so inside the dispatch their proof is the recipes' plan mode checked against the last release's published artifacts; the Linux recipe is driven for real end to end, and the hosted build jobs build and run the foreign artifacts on every release.
+// PyPI is the one registry left out: its packages are retired, so the wheel each target's binary is
+// built in is held to the published one's name, and so to its platform floor, without being planned.
 test("each platform's plan is what v0.7.1 published for its targets, at any version", () => {
   const published = JSON.parse(read(".github/tests/fixtures/v0.7.1-published.json"));
   const retired = ["x86_64-apple-darwin"];
@@ -262,22 +316,25 @@ test("each platform's plan is what v0.7.1 published for its targets, at any vers
   for (const releaseVersion of [published.version, "9.8.7"]) {
     const golden = expected(published, published.version, releaseVersion);
     const tag = `v${releaseVersion}`;
+    const wheels = JSON.parse(
+      execFileSync(
+        "python3",
+        [
+          "-c",
+          `import json, sys
+sys.path.insert(0, 'scripts')
+from release_products import PLATFORM_TARGETS, cli_wheel_file
+print(json.dumps({row.target: cli_wheel_file(row, sys.argv[1]) for row in PLATFORM_TARGETS}))`,
+          releaseVersion,
+        ],
+        { cwd: root, encoding: "utf8" },
+      ),
+    );
     const planned = {};
     for (const platform of ["linux", "linux-arm64", "macos", "windows"])
       for (const artifact of plan(platform, tag)) {
-        planned[artifact.target] ??= { platform, assets: [], wheel: null, npm: null };
+        planned[artifact.target] ??= { platform, assets: [], npm: null };
         if (artifact.registry === "github") planned[artifact.target].assets.push(artifact.file);
-        if (artifact.kind === "wheel") {
-          planned[artifact.target].wheel = artifact.file;
-          assert.deepEqual(artifact.wheel_tags, [
-            artifact.file
-              .split("-")
-              .slice(2)
-              .join("-")
-              .replace(/\.whl$/, ""),
-          ]);
-          assert.equal(artifact.package, "onetaskgraph-cli");
-        }
         if (artifact.kind === "npm-platform") planned[artifact.target].npm = artifact;
       }
     assert.deepEqual(
@@ -289,7 +346,7 @@ test("each platform's plan is what v0.7.1 published for its targets, at any vers
     for (const [target, row] of Object.entries(planned)) {
       const before = golden.targets[target];
       assert.deepEqual(row.assets.sort(), [...before.assets].sort(), target);
-      assert.equal(row.wheel, before.wheel, target);
+      assert.equal(wheels[target], before.wheel, target);
       assert.equal(row.npm.package, before.npm.name, target);
       // npm pack names a scoped package's tarball <scope>-<name>-<version>.tgz.
       assert.equal(
@@ -313,13 +370,6 @@ test("each platform's plan is what v0.7.1 published for its targets, at any vers
     assert.deepEqual(
       independent.filter((a) => a.registry === "crates").map((a) => a.package),
       golden.independent.crates,
-    );
-    assert.deepEqual(
-      independent
-        .filter((a) => a.registry === "pypi")
-        .map((a) => a.file)
-        .sort(),
-      [...golden.independent.pypi["onetaskgraph-sdk"]].sort(),
     );
     assert.deepEqual(
       independent
@@ -545,7 +595,7 @@ test("the telemetry digest moves with a nested fixture's content", () => {
   assert.equal(digest(), without);
 });
 
-test("published pathspecs cover every published crate, wheel and registry package", () => {
+test("published pathspecs cover every published crate, archive and registry package", () => {
   const patterns = read(".github/release-published-paths")
     .split("\n")
     .filter((line) => line && !line.startsWith("#"));
@@ -569,7 +619,6 @@ test("published pathspecs cover every published crate, wheel and registry packag
     .filter((name) => tomlDocument(`crates/${name}/Cargo.toml`).package.publish !== false);
   const artifactFiles = tracked(
     ...crates.map((crate) => `crates/${crate}/**`),
-    "sdks/python/**",
     "sdks/typescript/**",
     "npm/**",
     "Cargo.toml",

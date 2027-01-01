@@ -1,8 +1,6 @@
 # llmlint: ignore-file[async_typed_clients_at_boundaries] This subprocess journey deliberately executes the production release phases sequentially and doubles only transport; an async service client would replace the actual CLI boundaries the task requires it to prove.
 """Drive the release's packaging and installation over a real host-native wheel."""
 import argparse
-import base64
-import csv
 import hashlib
 import platform
 import io
@@ -18,8 +16,7 @@ import tempfile
 import time
 import tomllib
 import zipfile
-from release_products import PLATFORM_TARGETS, PlatformTarget, RustTarget, VerificationReport, validate_tag, validate_target
-from release_cd import plan
+from release_products import PLATFORM_TARGETS, PlatformTarget, RustTarget, VerificationReport, cli_wheel_file, validate_tag, validate_target
 from product_versions import SEMANTIC_VERSION_RE, SemanticVersion
 
 PYTHON_EXECUTABLE = str(Path(sys.executable).resolve())
@@ -71,12 +68,10 @@ def stage_only(binary: Path, target: RustTarget) -> None:
         probe = os.environ.get('ONETASKGRAPH_RELATIVE_INTERPRETER_PROBE')
         if probe:
             shutil.copytree(root / probe, tree / probe, ignore=shutil.ignore_patterns('call-sites.*', 'stdin.*'))
-        wheel_name, = [artifact.file for artifact in plan(selected.platform, tag)
-                       if artifact.target == target and artifact.kind == 'wheel']
         wheels = tree / 'dist/wheels' / target
         wheels.mkdir(parents=True)
         name = 'onetaskgraph.exe' if selected.extension == 'zip' else 'onetaskgraph'
-        with zipfile.ZipFile(wheels / wheel_name, 'w', zipfile.ZIP_DEFLATED, compresslevel=FIXTURE_COMPRESSION) as wheel:
+        with zipfile.ZipFile(wheels / cli_wheel_file(selected, version), 'w', zipfile.ZIP_DEFLATED, compresslevel=FIXTURE_COMPRESSION) as wheel:
             wheel.write(binary, f'onetaskgraph_cli-{version}.data/scripts/{name}')
         subprocess.run(['just', f'release-{selected.platform}',
                         'package', '--tag', tag, '--dist', shlex.quote(str(tree / 'dist'))],
@@ -278,10 +273,6 @@ def run(wheel_dir: Path, target: RustTarget) -> None:
         alter_wheel('/METADATA', f'Name: onetaskgraph-cli\nName: foreign-cli\nVersion: {version}\n'.encode())
         refuses('wheel identity or version mismatch')
         wheel_path.write_bytes(original_wheel)
-        with zipfile.ZipFile(wheel_path, 'a') as packed:
-            packed.writestr(f'foreign-package/{binary}', original_binary)
-        refuses('wheel install must expose one CLI executable')
-        wheel_path.write_bytes(original_wheel)
         alter_wheel('/METADATA', b'Name: onetaskgraph-cli\nVersion: 999.0.0\n')
         refuses('wheel identity or version mismatch')
         wheel_path.write_bytes(original_wheel)
@@ -349,20 +340,7 @@ def run(wheel_dir: Path, target: RustTarget) -> None:
                 # deliberately corrupted test artifact lets the real process answer.
                 subprocess.run(['codesign', '--force', '--sign', '-', str(canonical)], check=True, stdout=subprocess.DEVNULL)
                 payload = canonical.read_bytes()
-            with zipfile.ZipFile(wheel_path) as wheel:
-                contents = {info.filename: (info, wheel.read(info.filename)) for info in wheel.infolist()}
-            for name, (info, data) in list(contents.items()):
-                if '.data/scripts/' in name and Path(name).name == binary:
-                    contents[name] = (info, payload)
-            record, = [name for name in contents if name.endswith('.dist-info/RECORD')]
-            rows = [[name, 'sha256=' + base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b'=').decode(), str(len(data))] for name, (_, data) in contents.items() if name != record]
-            rows.append([record, '', ''])
-            text = io.StringIO()
-            csv.writer(text, lineterminator='\n').writerows(rows)
-            contents[record] = (contents[record][0], text.getvalue().encode())
-            with zipfile.ZipFile(wheel_path, 'w', compresslevel=FIXTURE_COMPRESSION) as wheel:
-                for info, data in contents.values():
-                    wheel.writestr(info, data)
+            alter_wheel(entry, payload)
             started = time.monotonic()
             subprocess.run(package, cwd=tree, check=True, stdout=subprocess.DEVNULL)
             timed('packaging', started)

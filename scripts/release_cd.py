@@ -8,11 +8,11 @@ it through one justfile recipe — `release-linux`, `release-linux-arm64`, `rele
 phase per workflow step, so that a step is one decision the workflow test can read and a
 publication cannot run before the test-install that guards it:
 
-  plan       list, without building, every file, package, wheel tag and target a platform
-             releases (the contract scripts and .github/tests hold to v0.7.1's artifacts)
-  build      build each target once, package its archive, wheel and npm platform package
-             from that one binary, prove the three carry the same bytes, and install and
-             run each before anything is published
+  plan       list, without building, every file, package and target a platform releases
+             (the contract scripts and .github/tests hold to v0.7.1's artifacts)
+  build      build each target once with maturin, package its archive and npm platform
+             package from that one binary, prove both carry its bytes, and install and run
+             each before anything is published
   publish    send one registry exactly the files the build produced, skipping any already
              there — so a re-run after a failed upload publishes only what is missing
   verify     install the release version back out of one registry on this OS and run it
@@ -29,7 +29,6 @@ from __future__ import annotations
 from cli_wheel_lock import cli_wheel_lock, target_directory
 
 import argparse
-import email.parser
 import hashlib
 import http.client
 import io
@@ -55,10 +54,10 @@ from typing import Iterable, Literal, NewType, NoReturn
 from product_versions import read_reconciled_versions
 from release_products import (
     PLATFORM_TARGETS,
-    WHEEL_INTERPRETER_TAGS,
     PlatformTarget,
     ReleaseTag,
     bash_executable,
+    cli_wheel_file,
     platform_targets,
     validate_tag,
 )
@@ -66,8 +65,8 @@ from release_products import (
 ROOT = Path(__file__).resolve().parents[1]
 PYTHON_EXECUTABLE = str(Path(sys.executable).resolve())
 
-Registry = Literal["github", "pypi", "npm", "crates"]
-ArtifactKind = Literal["archive", "checksum", "wheel", "sdist", "npm-platform", "npm", "crate"]
+Registry = Literal["github", "npm", "crates"]
+ArtifactKind = Literal["archive", "checksum", "npm-platform", "npm", "crate"]
 PackageName = NewType("PackageName", str)
 # A release-targets.toml identifier, `<registry>:<name>`.
 ReleaseTargetId = NewType("ReleaseTargetId", str)
@@ -76,12 +75,10 @@ AssetId = NewType("AssetId", int)
 Token = NewType("Token", str)
 PlanPlatform = Literal["linux", "linux-arm64", "macos", "windows", "independent"]
 BUILD_PLATFORMS = ("linux", "linux-arm64", "macos", "windows")
-PLATFORM_REGISTRIES: tuple[Registry, ...] = ("github", "pypi", "npm")
-INDEPENDENT_REGISTRIES: tuple[Registry, ...] = ("crates", "pypi", "npm")
+PLATFORM_REGISTRIES: tuple[Registry, ...] = ("github", "npm")
+INDEPENDENT_REGISTRIES: tuple[Registry, ...] = ("crates", "npm")
 JOB_OF = {"linux": "build-linux", "linux-arm64": "build-linux-arm64", "macos": "build-macos", "windows": "build-windows", "independent": "publish"}
 
-CLI_DISTRIBUTION = "onetaskgraph-cli"
-SDK_DISTRIBUTION = "onetaskgraph-sdk"
 # The order each crate reaches crates.io in: a crate is published only after every sibling
 # it requires, which scripts/crate-sibling-resolution.sh proves against the registry first.
 CRATE_PUBLICATION_ORDER = (
@@ -110,8 +107,6 @@ ROOT_NPM_PACKAGES = (
 )
 
 DEFAULT_GITHUB_API = "https://api.github.com"
-DEFAULT_PYPI_UPLOAD = "https://upload.pypi.org/legacy/"
-DEFAULT_PYPI_SIMPLE = "https://pypi.org/simple/"
 DEFAULT_NPM_REGISTRY = "https://registry.npmjs.org/"
 RELEASE_DOWNLOADS = "https://github.com/nickderobertis/onetaskgraph/releases/download"
 USER_AGENT = "onetaskgraph-release (https://github.com/nickderobertis/onetaskgraph)"
@@ -180,15 +175,12 @@ class Artifact:
     # or one its `covers` names. GitHub Release archives belong to no registry, so none.
     release_target: ReleaseTargetId | None = None
     target: str | None = None
-    wheel_tags: tuple[str, ...] = ()
 
     def record(self) -> dict[str, object]:
         value: dict[str, object] = {"job": JOB_OF[self.platform], "platform": self.platform, "registry": self.registry, "kind": self.kind, "file": self.file}
         for key in ("package", "release_target", "target"):
             if getattr(self, key) is not None:
                 value[key] = getattr(self, key)
-        if self.wheel_tags:
-            value["wheel_tags"] = list(self.wheel_tags)
         return value
 
     @property
@@ -209,18 +201,13 @@ def plan(platform: PlanPlatform, tag: ReleaseTag) -> list[Artifact]:
     version = version_of(tag)
     if platform == "independent":
         artifacts = [Artifact("independent", "crates", "crate", f"{crate}-{version}.crate", PackageName(crate), ReleaseTargetId(f"crate:{crate}")) for crate in CRATE_PUBLICATION_ORDER]
-        sdk = PackageName(SDK_DISTRIBUTION)
-        artifacts.append(Artifact("independent", "pypi", "sdist", f"onetaskgraph_sdk-{version}.tar.gz", sdk, ReleaseTargetId(f"pypi:{sdk}")))
-        artifacts.append(Artifact("independent", "pypi", "wheel", f"onetaskgraph_sdk-{version}-py3-none-any.whl", sdk, ReleaseTargetId(f"pypi:{sdk}"), wheel_tags=("py3-none-any",)))
         artifacts.extend(Artifact("independent", "npm", "npm", f"{package.tarball_stem}-{version}.tgz", package.name, ReleaseTargetId(f"npm:{package.name}")) for package in ROOT_NPM_PACKAGES)
         return artifacts
     artifacts = []
     for row in platform_targets(platform):
         archive = archive_name(tag, row)
-        wheel_tag = f"{WHEEL_INTERPRETER_TAGS}-{row.wheel_platform_tag}"
         artifacts.append(Artifact(platform, "github", "archive", archive, target=row.target))
         artifacts.append(Artifact(platform, "github", "checksum", f"{archive}.sha256", target=row.target))
-        artifacts.append(Artifact(platform, "pypi", "wheel", f"onetaskgraph_cli-{version}-{wheel_tag}.whl", PackageName(CLI_DISTRIBUTION), ReleaseTargetId(f"pypi:{CLI_DISTRIBUTION}"), row.target, (wheel_tag,)))
         package = PackageName(f"@onetaskgraph/cli-{row.npm_platform}")
         artifacts.append(Artifact(platform, "npm", "npm-platform", f"onetaskgraph-cli-{row.npm_platform}-{version}.tgz", package, ReleaseTargetId(f"npm:{package}"), row.target))
     return artifacts
@@ -231,13 +218,9 @@ def staged_path(dist: Path, artifact: Artifact) -> Path:
     match artifact.kind:
         case "archive" | "checksum":
             return dist / "assets" / artifact.file
-        case "wheel" if artifact.platform != "independent":
-            return dist / "wheels" / str(artifact.target) / artifact.file
         case "npm-platform":
             npm_platform = next(row.npm_platform for row in PLATFORM_TARGETS if row.target == artifact.target)
             return dist / "carriers" / npm_platform / artifact.file
-        case "wheel" | "sdist":
-            return dist / "python-sdk" / artifact.file
         case _:
             return dist / "independent" / artifact.file
 
@@ -357,7 +340,7 @@ def build_target(row: PlatformTarget, tag: ReleaseTag, dist: Path, prebuilt: boo
                 run(
                     [tool("uv"), "tool", "run", "--from", maturin_requirement(), "maturin", "build", "--release", "--locked", "--target", row.target, "--out", str(wheels)],
                     f"maturin could not build the {row.target} wheel",
-                    "fix the build error above; the wheel's binary is the one every other artifact carries",
+                    "fix the build error above; the wheel's binary is the one every artifact carries",
                     env={**os.environ, "RUSTFLAGS": "-D warnings"},
                 )
             except ReleaseStepFailed:
@@ -380,9 +363,10 @@ def package_target(row: PlatformTarget, tag: ReleaseTag, dist: Path) -> None:
     version = version_of(tag)
     expected = {artifact.kind: artifact for artifact in plan(row.platform, tag) if artifact.target == row.target}
     wheels = dist / "wheels" / row.target
+    wheel = cli_wheel_file(row, version)
     built = sorted(path.name for path in wheels.glob("*.whl"))
-    if built != [expected["wheel"].file]:
-        fail(f"maturin built {built or 'no wheel'} for {row.target}, where the release publishes {expected['wheel'].file}", "a wheel tag or glibc floor moved: restore the runner the platform table in scripts/release_products.py names, or change that table deliberately")
+    if built != [wheel]:
+        fail(f"maturin built {built or 'no wheel'} for {row.target}, where the release packages the binary of {wheel}", "a wheel tag or glibc floor moved: restore the runner the platform table in scripts/release_products.py names, or change that table deliberately")
     carriers = dist / "carriers" / row.npm_platform
     shutil.rmtree(carriers, ignore_errors=True)
     carriers.mkdir(parents=True)
@@ -463,7 +447,7 @@ def build(platform: PlanPlatform, tag: ReleaseTag, dist: Path, announce: bool = 
     dist.mkdir(parents=True, exist_ok=True)
     manifest_path(dist, platform).unlink(missing_ok=True)
     if platform == "independent":
-        build_independent(tag, dist)
+        build_independent()
     else:
         for row in platform_targets(platform):
             build_target(row, tag, dist, prebuilt)
@@ -472,10 +456,7 @@ def build(platform: PlanPlatform, tag: ReleaseTag, dist: Path, announce: bool = 
         say(f"built {platform} for {tag}: {', '.join(artifact.file for artifact in plan(platform, tag))}")
 
 
-def build_independent(tag: ReleaseTag, dist: Path) -> None:
-    sdk = dist / "python-sdk"
-    shutil.rmtree(sdk, ignore_errors=True)
-    run([tool("uv"), "build", "sdks/python", "--out-dir", str(sdk)], "uv could not build the Python SDK", "fix the build error above and rerun")
+def build_independent() -> None:
     # The TypeScript SDK publishes what it built — its manifest names dist/ — so it is built
     # here, in the job that publishes it, through its own Nx target. One Nx command is all a
     # release runs, so no daemon is started for it: one left by another checkout on the same
@@ -531,8 +512,6 @@ def publish(platform: PlanPlatform, tag: ReleaseTag, dist: Path, registry: Regis
     match registry:
         case "github":
             publish_github(tag, [staged_path(dist, artifact) for artifact in artifacts])
-        case "pypi":
-            publish_pypi([staged_path(dist, artifact) for artifact in artifacts])
         case "npm":
             publish_npm(platform, artifacts, dist)
         case "crates":
@@ -665,9 +644,9 @@ def publish_github(tag: ReleaseTag, files: list[Path]) -> None:
     """Make the release hold one archive per target and a checksum asset that is true of it.
 
     An archive the release already holds whole is the release's, whatever this build's bytes
-    are: a re-run rebuilds, a build need not reproduce byte for byte, and the release's wheel
-    and npm package may already carry the binary that archive does, so it is left as it is
-    and verified as served. Its checksum asset is then written from the digest GitHub reports
+    are: a re-run rebuilds, a build need not reproduce byte for byte, and the release's npm
+    package may already carry the binary that archive does, so it is left as it is and
+    verified as served. Its checksum asset is then written from the digest GitHub reports
     of the archive it holds rather than from this build's, so the pair never disagrees. An
     asset GitHub reports no digest for is held to its size, as before digests existed, and an
     archive this run sends always takes its checksum asset with it.
@@ -715,95 +694,6 @@ def publish_github(tag: ReleaseTag, files: list[Path]) -> None:
             replaced.add(path.name)
     other = f"; kept with other bytes than this build's, checksums written from what the release holds: {', '.join(adopted)}" if adopted else ""
     say(f"the {tag} release holds {len(files)} file(s) of this build: uploaded {', '.join(sent) or 'none'}; already there {', '.join(kept) or 'none'}{other}")
-
-
-def pypi_simple_base() -> str:
-    return endpoint("ONETASKGRAPH_PYPI_SIMPLE_URL", DEFAULT_PYPI_SIMPLE).rstrip("/") + "/"
-
-
-def publish_pypi(files: list[Path]) -> None:
-    if not os.environ.get("UV_PUBLISH_TOKEN"):
-        fail("PYPI_TOKEN is required: UV_PUBLISH_TOKEN is empty", "set UV_PUBLISH_TOKEN from the PYPI_TOKEN repository secret — gh-secrets.json declares it")
-    upload = endpoint("ONETASKGRAPH_PYPI_UPLOAD_URL", DEFAULT_PYPI_UPLOAD)
-    # PyPI never replaces a file, so one the index already holds is the release's, whatever
-    # this build's bytes are: a re-run rebuilds, and a wheel need not rebuild byte for byte.
-    # uv refuses such a file outright ("Local file and index file do not match"), which left
-    # a release cut off part-way unable ever to finish; so it is never handed one, and the
-    # verification that follows installs what the index serves.
-    held = pypi_held_files(files)
-    same = [path.name for path in files if held.get(path.name) == sha256(path)]
-    adopted = [path.name for path in files if path.name in held and path.name not in same]
-    absent = [path for path in files if path.name not in held]
-    if held.keys() & {path.name for path in files}:
-        other = f"; with other bytes than this build's, kept as the release's: {', '.join(adopted)}" if adopted else ""
-        say(f"PyPI already holds, with this build's bytes: {', '.join(same) or 'none'}{other}")
-    if not absent:
-        return
-    # --check-url still skips a file that landed between the read above and this upload. It
-    # names the index root: uv appends the project, so a project page here is a page nobody
-    # serves and nothing is ever skipped.
-    run(
-        [tool("uv"), "publish", "--publish-url", upload, "--check-url", pypi_simple_base(), *map(str, absent)],
-        f"uv could not publish {', '.join(path.name for path in absent)}",
-        "fix what PyPI reported above and rerun; files already there are skipped",
-    )
-
-
-def pypi_project(path: Path) -> str:
-    """The normalised project a wheel or sdist file belongs to (PEP 503), from its file name."""
-    name = path.name.removesuffix(".tar.gz").split("-", 1)[0]
-    return re.sub(r"[-_.]+", "-", name).lower()
-
-
-# PyPI's JSON simple index (PEP 691), the answer pip and uv read: this reads `files[].filename`
-# and `files[].hashes.sha256` alone, and config/pypi-simple-index.toml pins a real capture of it
-# that .github/tests/release-cd.test.mjs holds this parser and the loopback double to.
-PYPI_SIMPLE_JSON = "application/vnd.pypi.simple.v1+json"
-
-
-def parse_pypi_index(listing: object) -> dict[str, str]:
-    """Each file PyPI's JSON simple index lists, with the SHA-256 it lists for it."""
-    entries = listing.get("files") if isinstance(listing, dict) else None
-    if not isinstance(entries, list):
-        raise ValueError("it lists no files array")
-    held: dict[str, str] = {}
-    for entry in entries:
-        name = entry.get("filename") if isinstance(entry, dict) else None
-        hashes = entry.get("hashes") if isinstance(entry, dict) else None
-        digest = hashes.get("sha256") if isinstance(hashes, dict) else None
-        if not isinstance(name, str) or not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{64}", digest):
-            raise ValueError(f"it lists {entry!r:.200} without a file name and SHA-256")
-        held[name] = digest
-    return held
-
-
-def pypi_held_files(files: list[Path]) -> dict[str, str]:
-    """The SHA-256 the index lists for each file it holds of these files' projects.
-
-    A project the index does not know holds nothing. Any answer that cannot be read fails the
-    step before anything is sent, rather than reading as nothing held and sending a file PyPI
-    then refuses.
-    """
-    held: dict[str, str] = {}
-    for project in sorted({pypi_project(path) for path in files}):
-        url = f"{pypi_simple_base()}{project}/"
-        request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, "Accept": PYPI_SIMPLE_JSON})
-        try:
-            with urllib.request.urlopen(request, timeout=300) as response:
-                listing = json.loads(response.read())
-        except urllib.error.HTTPError as error:
-            if error.code == 404:
-                continue
-            fail(f"PyPI answered {url} with HTTP {error.code}, so what it already holds of {project} is unknown", "rerun once PyPI answers; nothing was sent")
-        except (urllib.error.URLError, http.client.InvalidURL, TimeoutError, OSError) as error:
-            fail(f"could not read what PyPI holds of {project} from {url}: {error}", "rerun once PyPI is reachable; nothing was sent")
-        except json.JSONDecodeError as error:
-            fail(f"PyPI answered {url} with something that is not JSON: {error}", "rerun once PyPI answers its JSON simple index; nothing was sent")
-        try:
-            held.update(parse_pypi_index(listing))
-        except ValueError as error:
-            fail(f"PyPI's index of {project} at {url} is unreadable: {error}", "rerun once PyPI answers its JSON simple index; nothing was sent")
-    return held
 
 
 def npm_registry() -> str:
@@ -861,8 +751,8 @@ def publish_crates(tag: ReleaseTag) -> None:
 def retrying(what: str, wait: float, attempt) -> None:
     """Retry one registry read until it succeeds or `wait` seconds pass.
 
-    A registry serves a version a little after accepting it — PyPI's index and npm's
-    packuments sit behind caches — so a read straight after publication is retried rather
+    A registry serves a version a little after accepting it — npm's packuments sit
+    behind caches — so a read straight after publication is retried rather
     than read as the package being absent. With `wait` 0 it is asked exactly once. The
     retries are silent: a read that lands says so once, and one still failing at the
     deadline says what it was refused and for how long it was asked.
@@ -914,12 +804,10 @@ def verify(platform: PlanPlatform, tag: ReleaseTag, registry: Registry, wait: fl
         match registry:
             case "github":
                 retrying("the GitHub Release", wait, lambda: install_from_github(row, tag, directory))
-            case "pypi":
-                retrying("PyPI", wait, lambda: install_from_pypi(version, directory))
             case "npm":
                 retrying("npm", wait, lambda: install_from_npm(row, version, directory))
             case _:
-                fail(f"{platform} publishes nothing to {registry}", "choose github, pypi or npm")
+                fail(f"{platform} publishes nothing to {registry}", "choose github or npm")
     say(f"installed {tag} for {row.target} from {registry} and ran it")
 
 
@@ -930,19 +818,6 @@ def install_from_github(row: PlatformTarget, tag: ReleaseTag, directory: Path) -
     if completed.returncode != 0:
         fail(f"scripts/install.sh could not install {tag} from the GitHub Release: {completed.stderr.strip()}", "check the release's assets for this platform; the build job uploads them")
     run_installed(target / binary, version_of(tag), "the GitHub Release")
-
-
-def install_from_pypi(version: str, directory: Path) -> None:
-    environment = directory / f"venv-{time.monotonic_ns()}"
-    run([PYTHON_EXECUTABLE, "-m", "venv", str(environment)], "could not create a virtual environment to install the wheel into", "check this runner's Python")
-    python = environment / ("Scripts/python.exe" if host_platform.system() == "Windows" else "bin/python")
-    completed = subprocess.run(
-        [str(python), "-m", "pip", "install", "--no-deps", "--no-cache-dir", "--disable-pip-version-check", "--index-url", pypi_simple_base(), f"{CLI_DISTRIBUTION}=={version}"],
-        capture_output=True, text=True, check=False,
-    )
-    if completed.returncode != 0:
-        fail(f"pip could not install {CLI_DISTRIBUTION}=={version} for this platform: {completed.stderr.strip()[-800:]}", "check what the index serves for this version and platform; the build job publishes the wheel")
-    run_installed(environment / ("Scripts/onetaskgraph.exe" if host_platform.system() == "Windows" else "bin/onetaskgraph"), version, "PyPI")
 
 
 def npm_command(*arguments: str) -> list[str]:
@@ -998,21 +873,10 @@ def resolve_every_platform(tag: ReleaseTag, registry: Registry) -> None:
                     if not recorded or recorded[0] != hashlib.sha256(archive).hexdigest():
                         fail(f"the {row.target} archive on the release does not match its checksum", "re-run that platform's build job, which re-uploads both")
                     _archive_holds_binary(archive, row)
-                case "pypi":
-                    wheel = artifacts["wheel"]
-                    target = directory / row.target
-                    completed = subprocess.run(
-                        [PYTHON_EXECUTABLE, "-m", "pip", "download", "--no-deps", "--no-cache-dir", "--disable-pip-version-check", "--only-binary=:all:", "--platform", row.wheel_platform_tag, "--python-version", "3.12", "--index-url", pypi_simple_base(), "--dest", str(target), f"{CLI_DISTRIBUTION}=={version}"],
-                        capture_output=True, text=True, check=False,
-                    )
-                    got = sorted(path.name for path in target.glob("*.whl")) if target.is_dir() else []
-                    if completed.returncode != 0 or got != [wheel.file]:
-                        fail(f"PyPI does not resolve {CLI_DISTRIBUTION}=={version} to {wheel.file} for {row.target}: {completed.stderr.strip()[-400:] or got}", f"re-run build-{row.platform}, which publishes that wheel")
-                    _wheel_identity(target / wheel.file, version, row)
                 case "npm":
                     resolve_npm_package(artifacts["npm-platform"].package or "", version, directory, row)
                 case _:
-                    fail(f"platforms publish nothing to {registry}", "choose github, pypi or npm")
+                    fail(f"platforms publish nothing to {registry}", "choose github or npm")
 
 
 def binary_name(row: PlatformTarget) -> str:
@@ -1032,29 +896,6 @@ def _archive_holds_binary(archive: bytes, row: PlatformTarget) -> None:
         fail(f"the {row.target} archive on the release is not a readable archive: {error}", f"re-run build-{row.platform}, which re-uploads it")
     if members != [(binary_name(row), True)]:
         fail(f"the {row.target} archive on the release holds {members}, not the one regular file {binary_name(row)}", f"re-run build-{row.platform}, which re-uploads it")
-
-
-def _wheel_identity(path: Path, version: str, row: PlatformTarget) -> None:
-    """The wheel as served: one identity, this release's, tagged for this platform, carrying its binary."""
-    planned = next(artifact for artifact in plan(row.platform, ReleaseTag(f"v{version}")) if artifact.kind == "wheel" and artifact.target == row.target)
-    try:
-        with zipfile.ZipFile(path) as packed:
-            entries = packed.infolist()
-            read = lambda suffix: [packed.read(entry).decode("utf-8", "replace") for entry in entries if entry.filename.endswith(suffix)]
-            metadata, wheel = read(".dist-info/METADATA"), read(".dist-info/WHEEL")
-    except (zipfile.BadZipFile, OSError) as error:
-        fail(f"{path.name} as served is not a readable wheel: {error}", "re-run the build job that owns it")
-    if len(metadata) != 1 or len(wheel) != 1:
-        fail(f"{path.name} as served has {len(metadata)} METADATA and {len(wheel)} WHEEL files, not one each", f"re-run build-{row.platform}, which publishes it")
-    fields = email.parser.Parser().parsestr(metadata[0], headersonly=True)
-    tags = [line.removeprefix("Tag: ") for line in wheel[0].splitlines() if line.startswith("Tag: ")]
-    if fields.get_all("Name") != [CLI_DISTRIBUTION] or fields.get_all("Version") != [version]:
-        fail(f"{path.name} as served is {fields.get_all('Name')} {fields.get_all('Version')}, not {CLI_DISTRIBUTION} {version}", "re-run the build job that owns it")
-    if tags != list(planned.wheel_tags):
-        fail(f"{path.name} as served is tagged {tags}, not {list(planned.wheel_tags)}", f"re-run build-{row.platform}, which publishes it")
-    binaries = [entry for entry in entries if entry.filename.endswith(f".data/scripts/{binary_name(row)}")]
-    if len(binaries) != 1 or binaries[0].is_dir() or ((binaries[0].external_attr >> 16) & 0o170000) not in (0, 0o100000):
-        fail(f"{path.name} as served carries no {binary_name(row)} it could install", f"re-run build-{row.platform}, which publishes it")
 
 
 def resolve_npm_package(package: str, version: str, directory: Path, row: PlatformTarget | None = None) -> None:
@@ -1077,17 +918,6 @@ def resolve_npm_package(package: str, version: str, directory: Path, row: Platfo
         fail(f"{package}@{version} as served carries no binary", f"re-run build-{row.platform}, which publishes it")
 
 
-def sdk_minimum_python() -> str:
-    manifest = Path("sdks/python/pyproject.toml")
-    try:
-        declared = re.search(r'^requires-python = ">=([0-9]+\.[0-9]+)"$', manifest.read_text(encoding="utf-8"), re.MULTILINE)
-    except OSError as error:
-        fail(f"could not read {manifest.as_posix()}: {error}", "run the release from a checkout of this repository")
-    if declared is None:
-        fail(f"{manifest.as_posix()} declares no requires-python of the form '>=X.Y'", "restore that floor, which the SDK's PyPI check resolves for")
-    return declared.group(1)
-
-
 def resolve_independent(tag: ReleaseTag, registry: Registry) -> None:
     version = version_of(tag)
     bash = bash_executable(host_platform.system())
@@ -1097,19 +927,12 @@ def resolve_independent(tag: ReleaseTag, registry: Registry) -> None:
                 status = run([bash, "scripts/crate-publication-status.sh", crate, version], f"could not ask the registry for {crate} {version}", "rerun once the registry answers", capture=True).strip()
                 if status != "published":
                     fail(f"{crate} {version} is not on the registry ({status})", "rerun the publish job's crate step")
-        case "pypi":
-            with tempfile.TemporaryDirectory(prefix="release-sdk-") as scratch:
-                # Resolved for the oldest python the SDK declares rather than for this runner's
-                # own, which the SDK may not support: ubuntu-latest's python3 is older than it.
-                completed = subprocess.run([PYTHON_EXECUTABLE, "-m", "pip", "download", "--no-deps", "--no-cache-dir", "--disable-pip-version-check", "--only-binary=:all:", "--python-version", sdk_minimum_python(), "--index-url", pypi_simple_base(), "--dest", scratch, f"{SDK_DISTRIBUTION}=={version}"], capture_output=True, text=True, check=False)
-                if completed.returncode != 0:
-                    fail(f"PyPI does not resolve {SDK_DISTRIBUTION}=={version}: {completed.stderr.strip()[-400:]}", "rerun the publish job's PyPI step")
         case "npm":
             with tempfile.TemporaryDirectory(prefix="release-root-npm-") as scratch:
                 for package in ROOT_NPM_PACKAGES:
                     resolve_npm_package(package.name, version, Path(scratch))
         case _:
-            fail(f"the publish job publishes nothing to {registry}", "choose crates, pypi or npm")
+            fail(f"the publish job publishes nothing to {registry}", "choose crates or npm")
 
 
 
@@ -1138,11 +961,11 @@ def main(argv: Iterable[str] | None = None) -> int:
     command("build", "build, package and test-install this platform's artifacts")
     command("package", "package the wheels already in <dist>/wheels, without building or installing: the guards' entry to the packaging every build runs")
     publish_parser = command("publish", "publish the built artifacts to one registry")
-    publish_parser.add_argument("--to", required=True, choices=["github", "pypi", "npm", "crates"])
+    publish_parser.add_argument("--to", required=True, choices=["github", "npm", "crates"])
     publish_parser.add_argument("--dry-run", action="store_true", help="name what would be published and send nothing")
     for name, help_text in (("verify", "install the release from one registry on this OS and run it"), ("available", "confirm one registry serves the release for every platform")):
         sub = command(name, help_text)
-        sub.add_argument("--from", dest="registry", required=True, choices=["github", "pypi", "npm", "crates"])
+        sub.add_argument("--from", dest="registry", required=True, choices=["github", "npm", "crates"])
         sub.add_argument("--wait", type=seconds, default=600.0, help="seconds to keep asking a registry that has not caught up (default 600)")
     run_parser = command("run", "build, test-install, then publish to every registry in dry-run mode")
     run_parser.add_argument("--dry-run", action="store_true", required=True)
@@ -1174,7 +997,7 @@ def main(argv: Iterable[str] | None = None) -> int:
                 verify(args.platform, tag, args.registry, args.wait)
             case "available":
                 if args.platform != "independent" or args.registry == "crates":
-                    parser.error("`available` is the publish job's check: --platform independent --from github|pypi|npm")
+                    parser.error("`available` is the publish job's check: --platform independent --from github|npm")
                 available(tag, args.registry, args.wait)
             case "run":
                 if args.prebuilt and args.platform == "independent":

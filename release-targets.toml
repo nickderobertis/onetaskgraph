@@ -5,15 +5,14 @@
 # the real release workflow both ways.
 #
 # **Every `id` is `<registry>:<name>`, and the qualification is load-bearing.**
-# This repository publishes `onetaskgraph` to crates.io and `onetaskgraph-cli` to
-# PyPI from one version, so a bare name says which registry serves it only by
-# accident. The name is exactly what that registry serves — `@onetaskgraph/cli`
+# This repository publishes `onetaskgraph` to crates.io and `@onetaskgraph/cli` to
+# npm from one version, so a bare name says which registry serves it only by accident. The name is exactly what that registry serves — `@onetaskgraph/cli`
 # scoped, because that is npm's own spelling of it.
 #
-# **The five short names are frozen**, because they are what another repository's
-# plan waits on and it cannot read this file to learn that one moved or a sixth
-# appeared. A name is one of the five when a dependent writes it down, which is why
-# both SDKs are targets: `sdk-npm` is to `npm` what `sdk-pypi` is to `pypi`.
+# **The three short names are frozen**, because they are what another repository's
+# plan waits on and it cannot read this file to learn that one moved or a fourth
+# appeared. A name is one of the three when a dependent writes it down, which is why
+# the TypeScript SDK is a target beside the binary's `npm`.
 #
 # Everything else this repository publishes is a `covers` entry under the target
 # whose release carries it — the four `@onetaskgraph/cli-<platform>` carriers, which
@@ -25,15 +24,15 @@
 # **The GitHub Release archives are deliberately not a target, and cannot be one.**
 # A target identifier is registry-qualified, and the per-platform `.tar.gz`/`.zip`
 # archives attached to the GitHub Release belong to no registry — there is no
-# `<registry>:<name>` that names one, so a sixth target for them could not be
+# `<registry>:<name>` that names one, so a fourth target for them could not be
 # spelled. They are not `[[retired]]` either: that records something no longer
 # published, and these ship on every release. A consumer that installs them
-# (scripts/install.sh does) waits on `pypi`, which is sound because each build job
-# uploads its platform's archive before it publishes the wheel built from the same binary.
+# (scripts/install.sh does) waits on `npm`, which is sound because the launcher is
+# published only once every platform's archive is on the GitHub Release.
 #
 # **`published_by` names the jobs of .github/workflows/release.yml that publish a
 # target and everything it covers**, and .github/tests/release.test.mjs holds each to the
-# steps that really upload it: a target spread across platforms — the CLI wheels, the
+# steps that really upload it: a target spread across platforms — npm's
 # carriers — is published by each build job together, one platform apiece.
 #
 # `schema_version` states what shape this document is written in; it is not a second
@@ -62,24 +61,6 @@ covers = [
     "crate:onetaskgraph-core",
 ]
 
-# The standalone command-line binary as a wheel: the per-platform wheels maturin
-# builds, published under the one project name pyproject.toml declares.
-[[target]]
-id = "pypi:onetaskgraph-cli"
-name = "pypi"
-what = "The standalone `onetaskgraph` binary as a wheel, so `pip install onetaskgraph-cli` puts it on PATH without compiling anything."
-published_by = ".github/workflows/release.yml — the build-linux, build-linux-arm64, build-macos and build-windows jobs, each publishing its own platform's wheel through `just release-<platform> publish --to pypi`, under pyproject.toml's [project] name."
-manifest = "pyproject.toml"
-
-# The Python SDK, which drives the `pypi:onetaskgraph-cli` release it pins by
-# exact version rather than reimplementing the engine.
-[[target]]
-id = "pypi:onetaskgraph-sdk"
-name = "sdk-pypi"
-what = "The typed Python SDK, imported as `onetaskgraph_sdk`, which drives the pinned `onetaskgraph-cli` release as a subprocess."
-published_by = ".github/workflows/release.yml — the publish job, from the distribution its own build step produces, through `just release-publish publish --to pypi`, under sdks/python/pyproject.toml's [project] name."
-manifest = "sdks/python/pyproject.toml"
-
 # The launcher an `npm install @onetaskgraph/cli` resolves, published after the
 # four per-platform carriers it pins at its own exact version.
 [[target]]
@@ -95,12 +76,22 @@ covers = [
     "npm:@onetaskgraph/cli-win32-x64",
 ]
 
-# The TypeScript SDK. It is a target of its own for the same reason `sdk-pypi` is:
-# a TypeScript application names it in its own dependencies, so it is something a
-# consumer waits on rather than something the launcher's release merely carries.
+# The TypeScript SDK. It is a target of its own because a TypeScript application names
+# it in its own dependencies, so it is something a consumer waits on rather than
+# something the launcher's release merely carries.
 [[target]]
 id = "npm:@onetaskgraph/sdk"
 name = "sdk-npm"
 what = "The typed TypeScript SDK, imported as `@onetaskgraph/sdk`, which drives the `onetaskgraph` binary it ships beside as a subprocess."
 published_by = ".github/workflows/release.yml — the publish job, through scripts/publish-npm.sh, under sdks/typescript/package.json's name."
 manifest = "sdks/typescript/package.json"
+
+# PyPI refuses further uploads of the command, whose project there reached its size limit,
+# and the SDK pins that command at its own exact version, so neither is released any more.
+[[retired]]
+id = "pypi:onetaskgraph-cli"
+why = "No longer released to PyPI. Its last complete release there is 0.23.0; 0.23.1 has the x86_64 Linux wheel alone. Use `npm:@onetaskgraph/cli`, or `crate:onetaskgraph` with a Rust toolchain: either installs the same `onetaskgraph` command."
+
+[[retired]]
+id = "pypi:onetaskgraph-sdk"
+why = "No longer released; its last release on PyPI is 0.23.0. From Python, install `npm:@onetaskgraph/cli` and run its `onetaskgraph` command with `--json`. A TypeScript program uses `npm:@onetaskgraph/sdk`."

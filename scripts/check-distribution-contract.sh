@@ -51,8 +51,8 @@ while read -r platform runner target ext npm; do
 done <<< "$mappings"
 ! grep -RqiE 'x86_64-apple-darwin|darwin-x64|rosetta' .github/workflows release-targets.toml npm/platforms npm/cli/package.json scripts/product_versions.py scripts/verify-release-products.py scripts/release_products.py scripts/release_cd.py || fail "an Intel macOS target, carrier or Rosetta step is still declared; Intel macOS is no longer released"
 grep -Fq 'Darwin:x86_64) die 69 "Intel macOS is no longer supported' scripts/install.sh || fail "the installer must refuse Intel macOS by name"
-# Maturin owns the canonical bytes, and every other form is staged from them: the wheel is
-# built, its binary taken out, the archive and carrier packed from that, and all of it
+# Maturin owns the canonical bytes, and every published form is staged from them: the wheel
+# is built, its binary taken out, the archive and carrier packed from that, and both
 # installed and run — in that order, inside the build phase, before any publication.
 python3 - <<'PY' || fail "scripts/release_cd.py must build the wheel, take its binary out, pack the archive and carrier from it, and install and run them, in that order, before publishing"
 import re

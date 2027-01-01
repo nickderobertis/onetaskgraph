@@ -336,8 +336,8 @@ for target in targets:
     (directory / "decoyed.json").write_text(json.dumps(decoyed), encoding="utf-8")
 
     # A registry that answers null in the field the probe reads. Whether that
-    # means "serves nothing" is per registry — crates.io means it, the other two
-    # never answer it — so both sides are driven, and the pin is what says which
+    # means "serves nothing" is per registry — crates.io means it, npm never
+    # answers it — so both sides are driven, and the pin is what says which
     # this one is.
     document = pinned_document(registry_name)
     holder, leaf = descend(document, registry["version_path"])
@@ -359,6 +359,17 @@ for target in targets:
     )
 
 (work / "plan.tsv").write_text("\n".join(plan) + "\n", encoding="utf-8")
+
+# Every artifact the declaration retires, with the reason a caller asking for it is owed.
+retired = []
+for position, entry in enumerate(declaration.get("retired", []), start=1):
+    if not isinstance(entry, dict) or not all(isinstance(entry.get(key), str) for key in ("id", "why")):
+        refuse([
+            f"{declaration_path} [[retired]] #{position} has no id and why; "
+            "scripts/check-release-targets.sh is what says why in full"
+        ])
+    retired.append(f"{entry['id']}\t{entry['why']}\n")
+(work / "retired.tsv").write_text("".join(retired), encoding="utf-8")
 PY
 
 # The stub is an extensionless executable earlier on PATH than curl, which is a
@@ -486,7 +497,7 @@ while IFS=$'\t' read -r identifier expected_method expected_url served_status se
   fi
 
   # What a null in that field means is per registry: crates.io says by it that
-  # it serves no stable version, and the other two never answer it at all, so
+  # it serves no stable version, and npm never answers it at all, so
   # reading one there as "nothing published" would end a wait on a document nobody
   # understood. Both sides are driven, from the pin's own `null_means_no_release`.
   run_probe "$identifier" "$served_status" "$directory/nulled.json" 0
@@ -553,6 +564,15 @@ assert_refused "an invocation with two identifiers" "takes exactly one" 2 \
   "$stub_path" "$PROBE" "$served_http" "$served_body" 0 "$first_target" "$first_target"
 assert_refused "an identifier this repository does not declare" "is not one this repository declares" 1 \
   "$stub_path" "$PROBE" "$served_http" "$served_body" 0 "crate:not-a-thing-here"
+
+# An artifact this repository has stopped releasing: refused with its own entry's reason,
+# though its registry still serves the last release, because an answer of either kind would
+# leave a consumer waiting for a release that never comes.
+while IFS=$'\t' read -r identifier why; do
+  [ -n "$identifier" ] || continue
+  assert_refused "the retired $identifier" "'$identifier' is retired: $why" 1 \
+    "$stub_path" "$PROBE" "$served_http" "$served_body" 0 "$identifier"
+done < "$work/retired.tsv"
 
 # A declaration this probe cannot use. It resolves one from its own location, so
 # each case is a copy of the script beside the declaration it is about.
@@ -631,18 +651,6 @@ published_by = "nothing; this is a fixture."')" \
 TMPDIR="$work/no-such-directory" assert_refused "a host with no writable temporary directory" \
   "could not create a temporary file" "" \
   "$stub_path" "$PROBE" "$served_http" "$served_body" 0 "$first_target"
-
-# A version its own registry's grammar allows and another's does not: PyPI serves
-# PEP 440, whose epoch has no semver spelling. It is answered rather than refused,
-# because a refusal is what a consumer waits on forever.
-printf '{"info":{"version":"1!2.0"}}\n' > "$work/epoch-version"
-epoch_status=0
-STUB_REQUEST="$work/request" STUB_AGENT="$work/agent" STUB_METHOD="$work/method" \
-  STUB_BODY="$work/epoch-version" STUB_STATUS=200 STUB_TRANSPORT_FAILS=0 PATH="$stub_path" \
-  "$PROBE" "pypi:onetaskgraph-cli" > "$work/out" 2> "$work/err" || epoch_status=$?
-if [ "$epoch_status" -ne 0 ] || [ "$(cat "$work/out")" != "1!2.0" ]; then
-  fail "a PEP 440 epoch version was not answered as PyPI served it; the outgoing guard in scripts/release-probe.sh is a shape check rather than one registry's grammar, because refusing a version a registry really serves is a wait that never ends"
-fi
 
 # An answer that is not one. Every case here is a registry that replied and could
 # not be understood, which is the state most easily mistaken for "nothing

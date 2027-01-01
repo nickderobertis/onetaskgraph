@@ -1,7 +1,7 @@
 import "../test-setup.mjs";
 // The CD jobs' recipes, driven the way the release workflow drives them: the real
-// `just release-<job>` recipes, the real maturin, npm, uv, pip and cargo, and
-// scripts/loopback-release-registries.py standing in for the GitHub Release, PyPI, npm and
+// `just release-<job>` recipes, the real maturin, npm, uv and cargo, and
+// scripts/loopback-release-registries.py standing in for the GitHub Release, npm and
 // crates.io. Only the Linux recipe builds here — it is the one this host can build and run —
 // and the macOS and Windows publications are driven over stand-in files bearing their planned
 // names, which is all a registry reads. Elsewhere these journeys skip, naming the job that
@@ -199,7 +199,9 @@ function requests(state = join(scratch, "registries")) {
         .map((line) => JSON.parse(line))
     : [];
 }
-// Every registry address, pointed at the double; unset, each is the real registry.
+// Every registry address, pointed at the double; unset, each is the real registry. No release
+// publishes to PyPI, so its clients are pointed at a path the double only logs, which the last
+// journey here reads.
 function registries(at = ports) {
   const main = `http://127.0.0.1:${at.main}`;
   return {
@@ -207,8 +209,9 @@ function registries(at = ports) {
     GITHUB_REPOSITORY: "nickderobertis/onetaskgraph",
     GH_TOKEN: "fixture-token",
     UV_PUBLISH_TOKEN: "fixture-token",
-    ONETASKGRAPH_PYPI_UPLOAD_URL: `${main}/pypi/legacy/`,
-    ONETASKGRAPH_PYPI_SIMPLE_URL: `${main}/pypi/simple/`,
+    UV_PUBLISH_URL: `${main}/pypi/legacy/`,
+    UV_DEFAULT_INDEX: `${main}/pypi/simple/`,
+    PIP_INDEX_URL: `${main}/pypi/simple/`,
     NPM_REGISTRY: `${main}/npm/`,
     NODE_AUTH_TOKEN: "fixture-token",
     npm_config_cache: join(scratch, "npm-cache"),
@@ -455,43 +458,25 @@ test("the Linux job publishes exactly what it built, re-runs only what is missin
       ["upload", file("checksum")],
     ],
   );
-  for (const registry of ["pypi", "npm"]) {
-    mark = requests().length;
-    expectStatus(
-      recipe("linux", ["publish", "--to", registry, "--tag", tag, "--dist", dist], env),
-      0,
-      registry,
-    );
-    const sent = requests()
+  mark = requests().length;
+  expectStatus(
+    recipe("linux", ["publish", "--to", "npm", "--tag", tag, "--dist", dist], env),
+    0,
+    "npm",
+  );
+  const published = () =>
+    requests()
       .slice(mark)
-      .filter((r) => ["upload", "publish"].includes(r.action));
-    if (registry === "pypi")
-      assert.deepEqual(
-        sent.map((r) => [r.file, r.version]),
-        [[file("wheel"), version]],
-      );
-    else
-      assert.deepEqual(
-        sent.map((r) => [r.package, r.versions]),
-        [["@onetaskgraph/cli-linux-x64", [version]]],
-      );
-    mark = requests().length;
-    const again = recipe("linux", ["publish", "--to", registry, "--tag", tag, "--dist", dist], env);
-    expectStatus(again, 0, `${registry} again`);
-    if (registry === "pypi")
-      assert.match(
-        again.output,
-        new RegExp(
-          `release-cd: PyPI already holds, with this build's bytes: ${file("wheel").replaceAll(".", "\\.")}\n`,
-        ),
-      );
-    assert.deepEqual(
-      requests()
-        .slice(mark)
-        .filter((r) => ["upload", "publish"].includes(r.action)),
-      [],
-    );
-  }
+      .filter((r) => r.action === "publish")
+      .map((r) => [r.package, r.versions]);
+  assert.deepEqual(published(), [["@onetaskgraph/cli-linux-x64", [version]]]);
+  mark = requests().length;
+  expectStatus(
+    recipe("linux", ["publish", "--to", "npm", "--tag", tag, "--dist", dist], env),
+    0,
+    "npm again",
+  );
+  assert.deepEqual(published(), []);
   // The bytes each registry holds are the bytes the build staged.
   const main = `http://127.0.0.1:${ports.main}`;
   const fetched = (url) => execFileSync("curl", ["-fsS", url], { maxBuffer: 1 << 28 });
@@ -501,14 +486,10 @@ test("the Linux job publishes exactly what it built, re-runs only what is missin
     sha256(join(dist, "assets", file("archive"))),
   );
   assert.equal(
-    hash(fetched(`${main}/pypi/files/${file("wheel")}`)),
-    sha256(join(dist, "wheels/x86_64-unknown-linux-gnu", file("wheel"))),
-  );
-  assert.equal(
     hash(fetched(`${main}/npm/@onetaskgraph/cli-linux-x64/-/cli-linux-x64-${version}.tgz`)),
     sha256(join(dist, "carriers/linux-x64", file("npm-platform"))),
   );
-  for (const registry of ["github", "pypi", "npm"])
+  for (const registry of ["github", "npm"])
     expectStatus(
       recipe("linux", ["verify", "--from", registry, "--tag", tag, "--wait", "0"], env),
       0,
@@ -565,10 +546,10 @@ test("the Linux job publishes exactly what it built, re-runs only what is missin
 });
 
 // A release cut off part-way — here an earlier attempt of the job uploaded the archive, was
-// interrupted on its checksum, and had already published the wheel and the npm package — is
+// interrupted on its checksum, and had already published the npm package — is
 // re-run, and the re-run rebuilds: the files it stages carry the same content under other
-// bytes, as a build that does not reproduce byte for byte leaves them. PyPI and npm never
-// replace a published file, so the re-run must take what they hold as the release's and go
+// bytes, as a build that does not reproduce byte for byte leaves them. npm never
+// replaces a published file, so the re-run must take what it holds as the release's and go
 // on to verify it, rather than refuse the release for ever; and the GitHub Release keeps its
 // archive with a checksum that is true of it.
 test("a re-run keeps a file a registry holds with other bytes than its rebuild, completes the release and verifies what is served", {
@@ -589,7 +570,7 @@ test("a re-run keeps a file a registry holds with other bytes than its rebuild, 
       "python3",
       [
         "-c",
-        `import gzip, hashlib, json, sys, zipfile
+        `import gzip, hashlib, json, sys
 from pathlib import Path
 dist = Path(sys.argv[1])
 manifest_path = dist / 'release-linux.json'
@@ -599,20 +580,11 @@ def located(name):
     return path
 def regzip(path):
     path.write_bytes(gzip.compress(gzip.decompress(path.read_bytes()), compresslevel=1, mtime=1))
-def rezip(path):
-    with zipfile.ZipFile(path) as source:
-        entries = [(entry, source.read(entry)) for entry in source.infolist()]
-    with zipfile.ZipFile(path, 'w') as packed:
-        for entry, data in reversed(entries):
-            entry.compress_type = zipfile.ZIP_DEFLATED
-            packed.writestr(entry, data, compresslevel=1)
-order = {'archive': 0, 'wheel': 0, 'npm-platform': 0, 'checksum': 1}
+order = {'archive': 0, 'npm-platform': 0, 'checksum': 1}
 for entry in sorted(manifest['artifacts'], key=lambda entry: order[entry['kind']]):
     path = located(entry['file'])
     if entry['kind'] in ('archive', 'npm-platform'):
         regzip(path)
-    elif entry['kind'] == 'wheel':
-        rezip(path)
     else:
         archive = located(entry['file'].removesuffix('.sha256'))
         path.write_text(hashlib.sha256(archive.read_bytes()).hexdigest() + '  ' + archive.name + '\\n')
@@ -625,10 +597,9 @@ manifest_path.write_text(json.dumps(manifest, indent=2) + '\\n')`,
     const staged = {
       archive: (root) => join(root, "assets", file("archive")),
       checksum: (root) => join(root, "assets", file("checksum")),
-      wheel: (root) => join(root, "wheels/x86_64-unknown-linux-gnu", file("wheel")),
       "npm-platform": (root) => join(root, "carriers/linux-x64", file("npm-platform")),
     };
-    for (const kind of ["archive", "wheel", "npm-platform"])
+    for (const kind of ["archive", "npm-platform"])
       assert.notEqual(
         sha256(staged[kind](earlier)),
         sha256(staged[kind](dist)),
@@ -636,7 +607,7 @@ manifest_path.write_text(json.dumps(manifest, indent=2) + '\\n')`,
       );
 
     // The earlier attempt: the archive lands and its checksum is cut off part of the way;
-    // the wheel and the npm package land, PyPI answering 404 for a project it holds nothing of.
+    // the npm package lands.
     control(
       { releases: [tag], refuse: [{ registry: "github", file: file("checksum"), partial: true }] },
       state,
@@ -647,18 +618,17 @@ manifest_path.write_text(json.dumps(manifest, indent=2) + '\\n')`,
       "the earlier attempt's interrupted upload",
     );
     control({ releases: [tag] }, state);
-    for (const to of ["pypi", "npm"])
-      expectStatus(
-        recipe("linux", ["publish", "--to", to, "--tag", tag, "--dist", earlier], env),
-        0,
-        `the earlier attempt's ${to} publication`,
-      );
+    expectStatus(
+      recipe("linux", ["publish", "--to", "npm", "--tag", tag, "--dist", earlier], env),
+      0,
+      "the earlier attempt's npm publication",
+    );
 
     // The re-run publishes its rebuild: each step finishes, sending only the checksum the
     // release is missing, and none of the files a registry already holds.
     const mark = requests(state).length;
     const outputs = {};
-    for (const to of ["github", "pypi", "npm"]) {
+    for (const to of ["github", "npm"]) {
       const result = recipe("linux", ["publish", "--to", to, "--tag", tag, "--dist", dist], env);
       expectStatus(result, 0, `the re-run's ${to} publication`);
       outputs[to] = result.output;
@@ -679,12 +649,6 @@ manifest_path.write_text(json.dumps(manifest, indent=2) + '\\n')`,
         `kept with other bytes than this build's, checksums written from what the release holds: ${file("archive").replaceAll(".", "\\.")}`,
       ),
     );
-    assert.match(
-      outputs.pypi,
-      new RegExp(
-        `PyPI already holds, with this build's bytes: none; with other bytes than this build's, kept as the release's: ${file("wheel").replaceAll(".", "\\.")}`,
-      ),
-    );
 
     // What every registry serves is the earlier attempt's, and the checksum is true of the
     // archive the release holds rather than of the rebuild's.
@@ -700,93 +664,11 @@ manifest_path.write_text(json.dumps(manifest, indent=2) + '\\n')`,
       `${sha256(staged.archive(earlier))}  ${file("archive")}\n`,
     );
     assert.equal(
-      hash(fetched(`${main}/pypi/files/${file("wheel")}`)),
-      sha256(staged.wheel(earlier)),
-    );
-    assert.equal(
       hash(fetched(`${main}/npm/@onetaskgraph/cli-linux-x64/-/cli-linux-x64-${version}.tgz`)),
       sha256(staged["npm-platform"](earlier)),
     );
 
-    // The index the PyPI step read is held to PyPI's own, pinned in
-    // config/pypi-simple-index.toml: the step asks what the pin describes, the parser accepts
-    // the pinned capture, every field the pin says it reads changes its answer when gone and
-    // no other field does, and the double answers no field PyPI does not. The Accept header is
-    // proven by the run itself too: the double answers JSON only to that header.
-    const listing = execFileSync("curl", [
-      "-fsS",
-      "-H",
-      "Accept: application/vnd.pypi.simple.v1+json",
-      `${main}/pypi/simple/onetaskgraph-cli/`,
-    ]).toString("utf8");
-    const drift = spawnSync(
-      "python3",
-      [
-        "-c",
-        `import copy, json, sys, tomllib
-sys.path.insert(0, 'scripts')
-import release_cd
-with open('config/pypi-simple-index.toml', 'rb') as pinned:
-    pin = tomllib.load(pinned)
-answer, served, reads = json.loads(pin['answer']), json.loads(sys.argv[1]), set(pin['reads'])
-def shape(value, prefix=''):
-    if isinstance(value, dict):
-        return {path for key, child in value.items() for path in {f'{prefix}.{key}' if prefix else key} | shape(child, f'{prefix}.{key}' if prefix else key)}
-    if isinstance(value, list):
-        return {path for child in value for path in shape(child, prefix + '[]')}
-    return set()
-def without(value, field):
-    value = copy.deepcopy(value)
-    def drop(node, parts):
-        key = parts[0].removesuffix('[]')
-        if not isinstance(node, dict) or key not in node:
-            return
-        if len(parts) == 1:
-            del node[key]
-        else:
-            for child in (node[key] if parts[0].endswith('[]') else [node[key]]):
-                drop(child, parts[1:])
-    drop(value, field.split('.'))
-    return value
-problems = []
-# The request: the one pypi_held_files makes of PyPI by default for this release's wheel.
-wheel = release_cd.Path(sys.argv[2])
-asked = release_cd.DEFAULT_PYPI_SIMPLE.rstrip('/') + '/' + release_cd.pypi_project(wheel) + '/'
-if (pin['method'], pin['url'].format(project=release_cd.pypi_project(wheel)), pin['accept']) != ('GET', asked, release_cd.PYPI_SIMPLE_JSON):
-    problems.append(f"the pin asks {pin['method']} {pin['url']} with Accept {pin['accept']}, but the step asks GET {asked} with Accept {release_cd.PYPI_SIMPLE_JSON}")
-whole = release_cd.parse_pypi_index(answer)
-if whole != {entry['filename']: entry['hashes']['sha256'] for entry in answer['files']}:
-    problems.append(f'the parser reads the pinned answer as {whole}')
-for field in sorted(reads - shape(answer)):
-    problems.append(f'the pin reads {field}, which the pinned answer does not carry')
-for field in sorted(shape(answer)):
-    try:
-        same = release_cd.parse_pypi_index(without(answer, field)) == whole
-    except ValueError:
-        same = False
-    ancestor = any(read.startswith((field + '.', field + '[]')) for read in reads)
-    if field in reads and same:
-        problems.append(f'removing {field} leaves the parser unchanged, so it does not read what the pin says')
-    elif field not in reads and not ancestor and not same:
-        problems.append(f'the parser reads {field}, which the pin does not name')
-for field in sorted(shape(served) - shape(answer)):
-    problems.append(f'the double answers {field}, which PyPI does not')
-if not release_cd.parse_pypi_index(served):
-    problems.append('the double listed nothing, so its answer was not compared')
-print('\\n'.join(problems))
-sys.exit(1 if problems else 0)`,
-        listing,
-        file("wheel"),
-      ],
-      { cwd: checkout, encoding: "utf8" },
-    );
-    assert.equal(
-      drift.status,
-      0,
-      `PyPI's index drifted from its pin:\n${drift.stdout}${drift.stderr}`,
-    );
-
-    for (const from of ["github", "pypi", "npm"])
+    for (const from of ["github", "npm"])
       expectStatus(
         recipe("linux", ["verify", "--from", from, "--tag", tag, "--wait", "0"], env),
         0,
@@ -796,7 +678,6 @@ sys.exit(1 if problems else 0)`,
     // fails the job, so the publish job that needs it never starts.
     for (const [from, unusable] of [
       ["github", file("archive")],
-      ["pypi", file("wheel")],
       ["npm", `cli-linux-x64-${version}.tgz`],
     ]) {
       control({ releases: [tag], corrupt: [unusable] }, state);
@@ -847,30 +728,6 @@ sys.exit(1 if problems else 0)`,
     assert.match(malformed.output, /its digest is 'md5:0123', not sha256:<64 hex digits>/);
     assert.deepEqual(sentSince(since), []);
 
-    // PyPI's index unreadable in any way fails the step naming why, and sends nothing: read
-    // as nothing held, it would send the wheel PyPI then refuses.
-    const unreachable = { ...env, ONETASKGRAPH_PYPI_SIMPLE_URL: "http://127.0.0.1:1/pypi/simple/" };
-    for (const [why, index, at, reason] of [
-      ["answers 503", { status: 503 }, env, /PyPI answered \S+ with HTTP 503/],
-      ["is unreachable", null, unreachable, /could not read what PyPI holds of onetaskgraph-cli/],
-      ["answers no JSON", { raw: "<html>" }, env, /with something that is not JSON/],
-      ["lists no files", { raw: '{"meta": {}}' }, env, /is unreadable: it lists no files array/],
-      [
-        "lists a file without its hash",
-        { raw: `{"files": [{"filename": "${file("wheel")}"}]}` },
-        env,
-        /is unreadable: it lists .* without a file name and SHA-256/,
-      ],
-    ]) {
-      control(index ? { releases: [tag], pypi_index: index } : { releases: [tag] }, state);
-      since = requests(state).length;
-      const result = recipe("linux", ["publish", "--to", "pypi", "--tag", tag, "--dist", dist], at);
-      expectStatus(result, 1, `PyPI's index ${why}`);
-      assert.match(result.output, reason, why);
-      assert.match(result.output, /nothing was sent/, why);
-      assert.deepEqual(sentSince(since), [], why);
-    }
-
     // An asset GitHub reports no digest for is held to its size, as before digests existed:
     // an archive of another size is replaced, and its checksum follows it, whatever the size
     // of the checksum asset already there; one of the same size is left alone.
@@ -920,7 +777,6 @@ test("the Linux job's registry verification fails on another version, an unusabl
   const env = registries();
   const served = {
     github: { missing: file("archive"), unusable: file("archive") },
-    pypi: { missing: file("wheel"), unusable: file("wheel") },
     npm: {
       missing: `@onetaskgraph/cli-linux-x64@${version}`,
       unusable: `cli-linux-x64-${version}.tgz`,
@@ -1026,12 +882,6 @@ for artifact in artifacts:
             with tarfile.open(path, 'w:gz') as packed:
                 info = tarfile.TarInfo(binary); info.size = len(payload); info.mode = 0o755
                 packed.addfile(info, io.BytesIO(payload))
-    elif artifact.kind == 'wheel':
-        with zipfile.ZipFile(path, 'w') as packed:
-            packed.writestr(f'onetaskgraph_cli-{version}.data/scripts/{binary}', payload)
-            packed.writestr(f'onetaskgraph_cli-{version}.dist-info/METADATA', f'Metadata-Version: 2.1\\nName: onetaskgraph-cli\\nVersion: {version}\\n')
-            packed.writestr(f'onetaskgraph_cli-{version}.dist-info/WHEEL', f'Wheel-Version: 1.0\\nRoot-Is-Purelib: false\\nTag: {artifact.wheel_tags[0]}\\n')
-            packed.writestr(f'onetaskgraph_cli-{version}.dist-info/RECORD', '')
     elif artifact.kind == 'npm-platform':
         npm = path.parent.name
         manifest = json.loads(Path(f'npm/platforms/{npm}/package.json').read_text())
@@ -1061,7 +911,7 @@ test("the publish job waits for every platform, then publishes the crates, SDKs 
   const env = registries();
   control({ releases: [tag] });
   // Only Linux has published: every registry is missing a platform, and the check says which.
-  for (const registry of ["github", "pypi", "npm"]) {
+  for (const registry of ["github", "npm"]) {
     const result = recipe(
       "publish",
       ["available", "--from", registry, "--tag", tag, "--wait", "0"],
@@ -1076,28 +926,27 @@ test("the publish job waits for every platform, then publishes the crates, SDKs 
   }
   for (const platform of ["linux-arm64", "macos", "windows"]) {
     const directory = standIns(platform);
-    for (const registry of ["github", "pypi", "npm"])
+    for (const registry of ["github", "npm"])
       expectStatus(
         recipe(platform, ["publish", "--to", registry, "--tag", tag, "--dist", directory], env),
         0,
         `${platform} to ${registry}`,
       );
   }
-  for (const registry of ["github", "pypi", "npm"])
+  for (const registry of ["github", "npm"])
     expectStatus(
       recipe("publish", ["available", "--from", registry, "--tag", tag, "--wait", "0"], env),
       0,
       `${registry} with every platform`,
     );
   // A platform there but unusable is refused like a missing one: an archive that is not its
-  // checksum's, a wheel or an npm package that is not what was published.
+  // checksum's, an npm package that is not what was published.
   const macos = Object.fromEntries(plan("macos").map((artifact) => [artifact.kind, artifact.file]));
   const windows = Object.fromEntries(
     plan("windows").map((artifact) => [artifact.kind, artifact.file]),
   );
   for (const [registry, corrupt] of [
     ["github", macos.archive],
-    ["pypi", macos.wheel],
     ["npm", `cli-darwin-arm64-${version}.tgz`],
   ]) {
     control({ releases: [tag], corrupt: [corrupt] });
@@ -1113,8 +962,8 @@ test("the publish job waits for every platform, then publishes the crates, SDKs 
     );
     assert.match(result.output, /release-cd: next: re-run/);
   }
-  // Readable but wrong: a wheel naming another version, and npm packages naming another
-  // version or carrying no binary, each served under the macOS name.
+  // Readable but wrong: npm packages naming another version or carrying no binary, each served
+  // under the macOS name.
   const wrong = join(scratch, "wrong");
   mkdirSync(wrong, { recursive: true });
   execFileSync("python3", [
@@ -1122,8 +971,6 @@ test("the publish job waits for every platform, then publishes the crates, SDKs 
     `import io, json, sys, tarfile, zipfile
 from pathlib import Path
 out, version = Path(sys.argv[1]), sys.argv[2]
-with zipfile.ZipFile(out / 'wheel.whl', 'w') as packed:
-    packed.writestr('onetaskgraph_cli-0.0.1.dist-info/METADATA', 'Metadata-Version: 2.1\\nName: onetaskgraph-cli\\nVersion: 0.0.1\\n')
 for name, manifest, binary in [('version.tgz', {'name': '@onetaskgraph/cli-darwin-arm64', 'version': '0.0.1'}, True), ('binary.tgz', {'name': '@onetaskgraph/cli-darwin-arm64', 'version': version}, False)]:
     with tarfile.open(out / name, 'w:gz') as packed:
         for path, data in [('package/package.json', json.dumps(manifest).encode())] + ([('package/bin/onetaskgraph', b'stand-in')] if binary else []):
@@ -1135,17 +982,13 @@ with tarfile.open(out / 'directory.tgz', 'w:gz') as packed:
     packed.addfile(info, io.BytesIO(data))
     folder = tarfile.TarInfo('package/bin/onetaskgraph'); folder.type = tarfile.DIRTYPE
     packed.addfile(folder)
-with zipfile.ZipFile(out / 'empty.whl', 'w') as packed:
-    packed.writestr(f'onetaskgraph_cli-{version}.dist-info/METADATA', f'Metadata-Version: 2.1\\nName: onetaskgraph-cli\\nVersion: {version}\\n')
-    packed.writestr(f'onetaskgraph_cli-{version}.dist-info/WHEEL', 'Wheel-Version: 1.0\\nRoot-Is-Purelib: false\\nTag: py3-none-macosx_11_0_arm64\\n')
-    packed.writestr(f'onetaskgraph_cli-{version}.dist-info/RECORD', '')
 import hashlib
 (out / 'not-an-archive').write_bytes(b'not a gzip archive')
 with tarfile.open(out / 'two-members.tar.gz', 'w:gz') as packed:
     for path in ('onetaskgraph', 'extra'):
         info = tarfile.TarInfo(path); info.size = 1
         packed.addfile(info, io.BytesIO(b'x'))
-def zipped(name, members, wheel=False):
+def zipped(name, members):
     with zipfile.ZipFile(out / name, 'w') as packed:
         for member in members:
             if isinstance(member, zipfile.ZipInfo):
@@ -1160,21 +1003,6 @@ zipped('folder.zip', [folder])
 zipped('link.zip', [link])
 (out / 'not-a-zip').write_bytes(b'not a zip archive')
 (out / 'not-a-zip.sha256').write_text(hashlib.sha256(b'not a zip archive').hexdigest() + '  archive\\n')
-info = f'onetaskgraph_cli-{version}.dist-info'
-good_metadata = f'Metadata-Version: 2.1\\nName: onetaskgraph-cli\\nVersion: {version}\\n'
-good_wheel = 'Wheel-Version: 1.0\\nRoot-Is-Purelib: false\\nTag: py3-none-macosx_11_0_arm64\\n'
-binary = (f'onetaskgraph_cli-{version}.data/scripts/onetaskgraph', b'stand-in')
-for name, members in [
-    ('wrong-tag.whl', [(f'{info}/METADATA', good_metadata), (f'{info}/WHEEL', good_wheel.replace('macosx_11_0_arm64', 'macosx_10_12_x86_64')), binary]),
-    ('two-metadata.whl', [(f'{info}/METADATA', good_metadata), (f'other.dist-info/METADATA', good_metadata), (f'{info}/WHEEL', good_wheel), binary]),
-    ('wrong-name.whl', [(f'{info}/METADATA', good_metadata.replace('Name: onetaskgraph-cli', 'Name: someone-else')), (f'{info}/WHEEL', good_wheel), binary]),
-    ('two-binaries.whl', [(f'{info}/METADATA', good_metadata), (f'{info}/WHEEL', good_wheel), binary, (f'other.data/scripts/onetaskgraph', b'stand-in')]),
-]:
-    with zipfile.ZipFile(out / name, 'w') as packed:
-        for path, data in members:
-            packed.writestr(path, data)
-    with zipfile.ZipFile(out / name, 'a') as packed:
-        packed.writestr(f'{info}/RECORD', '')
 (out / 'two-members.sha256').write_text(hashlib.sha256((out / 'two-members.tar.gz').read_bytes()).hexdigest() + '  archive\\n')
 (out / 'not-an-archive.sha256').write_text(hashlib.sha256(b'not a gzip archive').hexdigest() + '  archive\\n')`,
     wrong,
@@ -1182,15 +1010,9 @@ for name, members in [
   ]);
   const carrierFile = `cli-darwin-arm64-${version}.tgz`;
   for (const [registry, replace, reason] of [
-    [
-      "pypi",
-      { [macos.wheel]: join(wrong, "wheel.whl") },
-      /as served is onetaskgraph-cli 0\.0\.1|has an invalid wheel|inconsistent version/,
-    ],
     ["npm", { [carrierFile]: join(wrong, "version.tgz") }, /npm serves .*0\.0\.1/],
     ["npm", { [carrierFile]: join(wrong, "binary.tgz") }, /as served carries no binary/],
     ["npm", { [carrierFile]: join(wrong, "directory.tgz") }, /as served carries no binary/],
-    ["pypi", { [macos.wheel]: join(wrong, "empty.whl") }, /as served carries no onetaskgraph/],
     [
       "github",
       {
@@ -1209,15 +1031,6 @@ for name, members in [
       { [windows.archive]: join(wrong, file), [windows.checksum]: join(wrong, `${file}.sha256`) },
       reason,
     ]),
-    ...[
-      ["wrong-tag.whl", /as served is tagged \['py3-none-macosx_10_12_x86_64'\]|invalid wheel/],
-      ["two-metadata.whl", /has 2 METADATA and 1 WHEEL files|invalid wheel|multiple \.dist-info/],
-      [
-        "wrong-name.whl",
-        /as served is \['someone-else'\]|invalid wheel|inconsistent name|No matching distribution/,
-      ],
-      ["two-binaries.whl", /carries no onetaskgraph it could install|invalid wheel/],
-    ].map(([file, reason]) => ["pypi", { [macos.wheel]: join(wrong, file) }, reason]),
     [
       "github",
       {
@@ -1340,37 +1153,6 @@ for name, members in [
     sent().map((r) => r.package),
     order.slice(6),
   );
-  // The SDK's sdist refused after its wheel landed (uv sends wheels first); the re-run sends
-  // the sdist alone.
-  const [sdist, sdkWheel] = plan("independent")
-    .filter((a) => a.registry === "pypi")
-    .map((a) => a.file);
-  control({ releases: [tag], refuse: [{ registry: "pypi", file: sdist, status: 403 }] });
-  mark = requests().length;
-  expectStatus(
-    recipe("publish", ["publish", "--to", "pypi", "--tag", tag, "--dist", independent], env),
-    1,
-    "a refused SDK sdist",
-  );
-  const uploads = () =>
-    requests()
-      .slice(mark)
-      .filter((r) => r.action === "upload")
-      .map((r) => [r.file, r.refused]);
-  assert.deepEqual(uploads(), [
-    [sdkWheel, false],
-    [sdist, true],
-  ]);
-  control({ releases: [tag] });
-  mark = requests().length;
-  expectStatus(
-    recipe("publish", ["publish", "--to", "pypi", "--tag", tag, "--dist", independent], env),
-    0,
-    "the Python SDK re-run",
-  );
-  assert.deepEqual(uploads(), [[sdist, false]]);
-  for (const artifact of plan("independent").filter((a) => a.registry === "pypi"))
-    assert.ok(existsSync(join(independent, "python-sdk", artifact.file)), artifact.file);
   // The TypeScript SDK refused after the launcher landed; the re-run sends the SDK alone.
   control({
     releases: [tag],
@@ -1399,19 +1181,24 @@ for name, members in [
     "the launcher and TypeScript SDK re-run",
   );
   assert.deepEqual(published(), [["@onetaskgraph/sdk", [version], false]]);
-  for (const registry of ["crates", "pypi", "npm"])
+  // Run again with everything there, both publications send nothing.
+  mark = requests().length;
+  for (const registry of ["crates", "npm"])
+    expectStatus(
+      recipe("publish", ["publish", "--to", registry, "--tag", tag, "--dist", independent], env),
+      0,
+      `the complete ${registry} publication run again`,
+    );
+  assert.deepEqual([...sent(), ...published()], []);
+  for (const registry of ["crates", "npm"])
     expectStatus(
       recipe("publish", ["verify", "--from", registry, "--tag", tag, "--wait", "0"], env),
       0,
       `the publish job's ${registry} check`,
     );
   // And it fails when a registry does not serve one of them, until it does again.
-  const sdk = plan("independent")
-    .filter((a) => a.registry === "pypi")
-    .map((a) => a.file);
   for (const [registry, hide] of [
     ["crates", [`onetaskgraph@${version}`]],
-    ["pypi", sdk],
     ["npm", [`@onetaskgraph/sdk@${version}`]],
   ]) {
     control({ releases: [tag], hide });
@@ -1587,7 +1374,7 @@ test("the GitHub upload refuses a missing token, a malformed release and an untr
 });
 
 test("a publication refuses a build it cannot vouch for before it sends anything", { skip }, () => {
-  const wheel = plan("linux").find((artifact) => artifact.kind === "wheel");
+  const carrier = plan("linux").find((artifact) => artifact.kind === "npm-platform");
   const manifest = JSON.parse(readFileSync(join(dist, "release-linux.json"), "utf8"));
   const copy = (name, change) => {
     const directory = join(scratch, `refused-${name.replaceAll(" ", "-")}`);
@@ -1606,7 +1393,7 @@ test("a publication refuses a build it cannot vouch for before it sends anything
     ],
     [
       "a file the build did not produce",
-      (d) => writeFileSync(join(d, "wheels/x86_64-unknown-linux-gnu", wheel.file), "tampered"),
+      (d) => writeFileSync(join(d, "carriers/linux-x64", carrier.file), "tampered"),
       /is not what the build produced/,
     ],
     [
@@ -1647,13 +1434,13 @@ test("a publication refuses a build it cannot vouch for before it sends anything
     writeFileSync(log, "");
     const result = recipe(
       "linux",
-      ["publish", "--to", "pypi", "--tag", tag, "--dist", copy(name, change)],
+      ["publish", "--to", "npm", "--tag", tag, "--dist", copy(name, change)],
       registries(),
     );
     assert.equal(result.status, 1, `${name}:\n${result.output}`);
     assert.match(result.output, reason, name);
     assert.match(result.output, /next: run `just release-linux build/, name);
-    assert.ok(!invocations().some((line) => line.startsWith("uv publish")), `${name} reached uv`);
+    assert.ok(!invocations().some((line) => line.startsWith("npm ")), `${name} reached npm`);
   }
 });
 
@@ -1663,7 +1450,7 @@ test("a publication's dry run names exactly what it would send to each registry 
   const planned = plan("linux");
   const env = registries();
   control({ releases: [tag] });
-  for (const registry of ["github", "pypi", "npm"]) {
+  for (const registry of ["github", "npm"]) {
     writeFileSync(log, "");
     const mark = requests().length;
     const result = recipe(
@@ -1691,21 +1478,20 @@ test("a publication's dry run names exactly what it would send to each registry 
 test("registry verification waits out a registry that has not caught up, and fails at its deadline", {
   skip,
 }, async () => {
-  const wheel = plan("linux").find((artifact) => artifact.kind === "wheel").file;
-  control({ releases: [tag], hide: [wheel] });
+  control({ releases: [tag], hide: [`@onetaskgraph/cli-linux-x64@${version}`] });
   const deadline = recipe(
     "linux",
-    ["verify", "--from", "pypi", "--tag", tag, "--wait", "1"],
+    ["verify", "--from", "npm", "--tag", tag, "--wait", "1"],
     registries(),
   );
-  // Past its deadline the step fails, naming what the index lacks, rather than waiting on.
+  // Past its deadline the step fails, naming what the registry lacks, rather than waiting on.
   assert.equal(deadline.status, 1, deadline.output);
-  assert.match(deadline.output, /No matching distribution found for onetaskgraph-cli==/);
-  assert.match(deadline.output, /next: check what the index serves/);
+  assert.match(deadline.output, /npm could not install @onetaskgraph\/cli-linux-x64@/);
+  assert.match(deadline.output, /next: check what the registry serves/);
   assert.match(deadline.output, /\(still, after asking for \d+ s\)/);
   const waiting = spawn(
     "just",
-    ["release-linux", "verify", "--from", "pypi", "--tag", tag, "--wait", "120"],
+    ["release-linux", "verify", "--from", "npm", "--tag", tag, "--wait", "120"],
     { cwd: checkout, env: { ...process.env, ...registries() } },
   );
   let output = "";
@@ -1714,19 +1500,18 @@ test("registry verification waits out a registry that has not caught up, and fai
       output += chunk;
     });
   const exited = new Promise((resolve) => waiting.on("exit", resolve));
-  const reads = () =>
-    requests().filter((r) => r.registry === "pypi" && r.action === "read-index").length;
+  const reads = () => requests().filter((r) => r.registry === "npm" && r.action === "read").length;
   const before = reads();
-  // The first read is refused; the wheel is served only once it has been, so a pass needs a retry.
+  // The first read is refused; the package is served only once it has been, so a pass needs a retry.
   while (reads() === before) await new Promise((resolve) => setTimeout(resolve, 200));
   await new Promise((resolve) => setTimeout(resolve, 3000));
   control({ releases: [tag] });
   assert.equal(await exited, 0, output);
-  assert.ok(reads() - before >= 2, `verification read the index ${reads() - before} time(s)`);
+  assert.ok(reads() - before >= 2, `verification read the registry ${reads() - before} time(s)`);
   // It waited quietly: one line, the install it made.
   assert.deepEqual(output.match(/^release-cd: .*$/gm), [
     output.match(
-      /^release-cd: installed v[\d.]+ for x86_64-unknown-linux-gnu from pypi and ran it$/m,
+      /^release-cd: installed v[\d.]+ for x86_64-unknown-linux-gnu from npm and ran it$/m,
     )?.[0],
   ]);
 });
@@ -1778,12 +1563,6 @@ test("the driver refuses a registry address it would send a token to, and a publ
       /NPM_REGISTRY is .*, not an http\(s\) URL naming a host/,
     ],
     [
-      "a PyPI index with a query",
-      ["linux", "verify", "--from", "pypi", "--wait", "0"],
-      { ONETASKGRAPH_PYPI_SIMPLE_URL: "http://127.0.0.1:9/simple/?mirror=1" },
-      /ONETASKGRAPH_PYPI_SIMPLE_URL is .*, not an http\(s\) URL naming a host/,
-    ],
-    [
       "a GitHub API on no valid port",
       ["linux", "publish", "--to", "github", "--dist", dist],
       { GITHUB_API_URL: "http://127.0.0.1:99999" },
@@ -1808,10 +1587,10 @@ test("the driver refuses a registry address it would send a token to, and a publ
       /ONETASKGRAPH_RELEASE_BASE_URL is .*, not an http\(s\) URL naming a host/,
     ],
     [
-      "PyPI with no token",
-      ["linux", "publish", "--to", "pypi", "--dist", dist],
-      { UV_PUBLISH_TOKEN: "" },
-      /PYPI_TOKEN is required/,
+      "npm with no token",
+      ["linux", "publish", "--to", "npm", "--dist", dist],
+      { NODE_AUTH_TOKEN: "" },
+      /NPM_TOKEN is required/,
     ],
     [
       "crates.io with no token",
@@ -1863,18 +1642,19 @@ test("a build refuses another tag's release, and a wheel or npm package named ot
     ]);
     return join(tree, `dist-${planTag}`);
   };
-  const planned = plan("linux").find((artifact) => artifact.kind === "wheel").file;
+  const built = (planVersion) =>
+    `onetaskgraph_cli-${planVersion}-py3-none-manylinux_2_39_x86_64.whl`;
   for (const [name, planTag, wheel, reason] of [
     [
       "a wheel maturin tagged otherwise",
       tag,
-      planned.replace("manylinux_2_39", "manylinux_2_40"),
-      /maturin built .*manylinux_2_40.*, where the release publishes .*manylinux_2_39/,
+      built(version).replace("manylinux_2_39", "manylinux_2_40"),
+      /maturin built .*manylinux_2_40.*, where the release packages the binary of .*manylinux_2_39/,
     ],
     [
       "an npm package at another version than the release",
       "v9.8.7",
-      plan("linux", "v9.8.7").find((artifact) => artifact.kind === "wheel").file,
+      built("9.8.7"),
       /npm packed .*onetaskgraph-cli-linux-x64-[\d.]+\.tgz.*, where the release publishes onetaskgraph-cli-linux-x64-9\.8\.7\.tgz/,
     ],
   ]) {
@@ -1896,4 +1676,18 @@ test("a build refuses another tag's release, and a wheel or npm package named ot
     assert.match(result.stderr, reason, name);
     assert.match(result.stderr, /release-cd: next: /, name);
   }
+});
+
+// Every publication, check and verification above, and the publish job's build, had PyPI's clients
+// pointed at the double. A platform's build did not: it takes maturin, its build tool, from PyPI.
+test("no phase of a release sent PyPI a request", { skip }, () => {
+  const asked = (state) => requests(state).filter((r) => r.path.startsWith("/pypi"));
+  for (const state of ["registries", "registries-rerun"]) {
+    const directory = join(scratch, state);
+    assert.ok(requests(directory).length > 0, `${state} recorded no release to read`);
+    assert.deepEqual(asked(directory), [], state);
+  }
+  // The log that says so does record one that is made.
+  spawnSync("curl", ["-sS", `http://127.0.0.1:${ports.main}/pypi/simple/onetaskgraph-cli/`]);
+  assert.equal(asked().length, 1);
 });

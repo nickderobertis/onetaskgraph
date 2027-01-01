@@ -12,7 +12,6 @@ it is killed. Each registry sits under its own prefix of `main`:
   /github/uploads    the asset upload a release's `upload_url` names
   /github/download   <tag>/<asset>, as github.com/<repo>/releases/download serves them
   /api/v3            the read release-plz makes of a forge it finds at a repository URL
-  /pypi              the legacy upload API, the simple index (HTML and JSON) and its files
   /npm               packuments, publication and tarballs, as registry.npmjs.org
   /crates            crates.io's publish and version API, and a sparse index whose `dl`
                      serves what was published; any other index file is fetched from
@@ -28,25 +27,22 @@ short asset behind, as an interrupted one does), `hide` (names read as absent), 
 (files served as garbage), and `relabel` (`{"from": v1, "to": v2}`: every read lists v1 as
 v2), `replace` (a file name served as the bytes of another file, its index hashes with it),
 `pulls_raw` (the pull-request list answered as this text), `digest` (an asset name listed with
-this `digest` instead of its bytes' — `null` or a malformed value included), `pypi_index`
-(`{"status", "raw"}`: PyPI's JSON simple index answered so; the HTML index and pip are untouched), `redirect_api` (every GitHub API
+this `digest` instead of its bytes' — `null` or a malformed value included), `redirect_api` (every GitHub API
 call redirected to the other port, another origin), `redirect_api_same_origin` (every
 GitHub API read redirected once to itself on the same origin), and `release_answer`, `upload_host`, `upload_answer` (an upload stored nowhere and answered so) and `automerge_answer`, which replace what GitHub
-answers. What it answers GitHub's calls with is held to config/github-interfaces.toml by
+answers. A path under no registry above is answered 404 and logged all the same, as `unserved`, so a
+journey that points a client at one can assert it was never asked. What it answers GitHub's calls with is held to config/github-interfaces.toml by
 .github/tests/github_interfaces.py. Every request is one JSON line in `<state>/requests.jsonl`, with the file or package a
 publication carried, so a journey can assert exactly what was sent.
 """
 
 # llmlint: ignore-file[code_lands_in_the_domain_that_owns_it] This repository's release machinery lives in the `scripts` project: release_products.py, release-probe.sh, publish-npm.sh, prepare-release-pr.sh and their checks were there before this change, AGENTS.md names scripts/release_cd.py as the one implementation every CD job's recipe runs, and github-workflows' default input lists each of these files so a change here selects the release journeys and nothing else.
-# llmlint: ignore-file[boundary_inputs_validated] The one argument is a directory the release journeys create and pass. The wire input is each registry's own protocol, read only as far as the double needs to answer it, and a request it cannot read is answered 400 — the journeys exercise it with the real uv, npm, cargo and pip clients rather than hand-built bodies.
+# llmlint: ignore-file[boundary_inputs_validated] The one argument is a directory the release journeys create and pass. The wire input is each registry's own protocol, read only as far as the double needs to answer it, and a request it cannot read is answered 400 — the journeys exercise it with the real npm and cargo clients rather than hand-built bodies.
 # llmlint: ignore-file[async_typed_clients_at_boundaries] The one outbound call, the index.crates.io proxy, answers one cargo request at a time inside a ThreadingHTTPServer handler; the double is a test fixture whose fidelity is to the registry protocols, so it uses the standard library rather than a service client.
-# llmlint: ignore-file[modern_domain_modeling] What the shapes below model is four registries' own JSON and form protocols, which this file stands in for; a typed model here would restate those protocols inside the double whose fidelity to them is the whole point.
+# llmlint: ignore-file[modern_domain_modeling] What the shapes below model is three registries' own JSON protocols, which this file stands in for; a typed model here would restate those protocols inside the double whose fidelity to them is the whole point.
 
 import base64
-import email
-import email.policy
 import hashlib
-import html
 import itertools
 import json
 import re
@@ -67,7 +63,6 @@ state = Path(sys.argv[1])
 lock = threading.Lock()
 github_assets = {}  # (tag, name) -> {"id", "bytes"}
 github_ids = {}  # asset id -> (tag, name)
-pypi_files = {}  # filename -> {"project", "bytes", "sha256"}
 npm_packages = {}  # name -> {version -> {"manifest", "file", "bytes"}}
 crates = {}  # name -> {version -> {"entry", "bytes"}}
 proxied_index = {}
@@ -116,10 +111,6 @@ def asset_digest(name, asset):
     if name in control().get("digest", {}):
         return control()["digest"][name]
     return None if asset.get("state") else f"sha256:{hashlib.sha256(served_bytes(name, asset['bytes'])).hexdigest()}"
-
-
-def normalise(project):
-    return re.sub(r"[-_.]+", "-", project).lower()
 
 
 def index_path(name):
@@ -186,7 +177,6 @@ class Handler(BaseHTTPRequestHandler):
             ("/github/uploads", self.github_upload),
             ("/github/download/", self.github_download),
             ("/api/v3", self.github_enterprise),
-            ("/pypi", self.pypi),
             ("/npm", self.npm),
             ("/crates", self.crates),
         ):
@@ -196,6 +186,8 @@ class Handler(BaseHTTPRequestHandler):
                 except (ValueError, KeyError, json.JSONDecodeError) as error:
                     self.send(400, {"message": f"unreadable request: {error}"})
                 return
+        self.record(registry=None, action="unserved")
+        self.body()
         self.send(404, {"message": "no registry here"})
 
     do_GET = do_PUT = do_POST = do_DELETE = do_HEAD = route
@@ -317,73 +309,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send(200, served_bytes(stored, asset["bytes"]), "application/octet-stream")
 
 
-    # llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] Only the real clients speak to these handlers — uv publish and pip for PyPI, npm publish and npm install for npm, cargo publish and cargo's sparse-index resolution for crates.io — and each is the authority on its registry's protocol: an answer it could not use fails the journeys in .github/tests/release-cd.test.mjs, which is the drift gate for this restatement. GitHub's calls above are pinned in config/github-interfaces.toml instead, because no real client of theirs runs here.
-    def pypi(self, path):
-        if path in ("/legacy/", "/legacy") and self.command == "POST":
-            message = email.message_from_bytes(b"Content-Type: " + self.headers["Content-Type"].encode() + b"\r\n\r\n" + self.body(), policy=email.policy.HTTP)
-            fields, content, filename = {}, None, None
-            for part in message.iter_parts():
-                match part.get_param("name", header="content-disposition"):
-                    case "content":
-                        content, filename = part.get_payload(decode=True), part.get_filename()
-                    case str() as name if name:
-                        fields[name] = part.get_content().strip() if part.get_content_maintype() == "text" else part.get_payload(decode=True).decode()
-            if content is None or not filename:
-                self.send(400, "no file was uploaded", "text/plain")
-                return
-            status = refused("pypi", file=filename)
-            self.record(registry="pypi", action="upload", file=filename, package=fields.get("name"), version=fields.get("version"), refused=bool(status))
-            if status:
-                self.send(status, "upload refused", "text/plain")
-                return
-            digest = hashlib.sha256(content).hexdigest()
-            if fields.get("sha256_digest") not in (None, digest):
-                self.send(400, "sha256_digest does not match the file", "text/plain")
-                return
-            with lock:
-                if filename in pypi_files:
-                    self.send(400, "File already exists", "text/plain")
-                    return
-                pypi_files[filename] = {"project": normalise(fields.get("name", "")), "bytes": content, "sha256": digest}
-            self.send(200, "OK", "text/plain")
-            return
-        match = re.fullmatch(r"/simple/([^/]+)/?", path)
-        if match:
-            project = normalise(match.group(1))
-            self.record(registry="pypi", action="read-index", package=project)
-            with lock:
-                files = sorted((name, hashlib.sha256(served_bytes(name, entry["bytes"])).hexdigest()) for name, entry in pypi_files.items() if entry["project"] == project and not hidden(name))
-            if not any(entry["project"] == project for entry in pypi_files.values()):
-                # PyPI answers a project it holds nothing of 404, in either form.
-                self.send(404, "Not Found", "text/plain")
-                return
-            index = control().get("pypi_index")
-            if index and "application/vnd.pypi.simple.v1+json" in self.headers.get("Accept", ""):
-                self.send(index.get("status", 200), index.get("raw", ""), "application/vnd.pypi.simple.v1+json")
-                return
-            if "application/vnd.pypi.simple.v1+json" in self.headers.get("Accept", ""):
-                listing = {"meta": {"api-version": "1.0"}, "name": project, "files": [{"filename": relabel(name), "url": f"{self.base()}/pypi/files/{relabel(name)}", "hashes": {"sha256": digest}} for name, digest in files]}
-                self.send(200, listing, "application/vnd.pypi.simple.v1+json")
-                return
-            links = "".join(f'<a href="{self.base()}/pypi/files/{html.escape(relabel(name))}#sha256={digest}">{html.escape(relabel(name))}</a>\n' for name, digest in files)
-            self.send(200, f"<!DOCTYPE html><html><body>\n{links}</body></html>\n", "text/html")
-            return
-        match = re.fullmatch(r"/files/([^/]+)", path)
-        if match:
-            name = urllib.parse.unquote(match.group(1))
-            rule = control().get("relabel")
-            stored = name.replace(rule["to"], rule["from"]) if rule else name
-            with lock:
-                entry = pypi_files.get(stored)
-            self.record(registry="pypi", action="download", file=name)
-            if entry is None or hidden(stored):
-                self.send(404, "Not Found", "text/plain")
-                return
-            self.send(200, served_bytes(stored, entry["bytes"]), "application/octet-stream")
-            return
-        self.send(404, "Not Found", "text/plain")
-
-
+    # llmlint: ignore-block[contracts_have_one_source_or_a_drift_gate] Only the real clients speak to these handlers — npm publish and npm install for npm, cargo publish and cargo's sparse-index resolution for crates.io — and each is the authority on its registry's protocol: an answer it could not use fails the journeys in .github/tests/release-cd.test.mjs, which is the drift gate for this restatement. GitHub's calls above are pinned in config/github-interfaces.toml instead, because no real client of theirs runs here.
     def npm(self, path):
         decoded = urllib.parse.unquote(path.lstrip("/"))
         tarball = re.fullmatch(r"(.+)/-/([^/]+\.tgz)", decoded)

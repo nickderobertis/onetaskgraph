@@ -17,7 +17,7 @@ import {
 } from "../../workflow-graph.mjs";
 import { base, files, heads, history, revision, scratchRoot, semantic } from "./policy-fixture.mjs";
 
-const publishControls = ["CARGO_PUBLISH", "PYPI_PUBLISH", "NPM_PUBLISH"];
+const publishControls = ["CARGO_PUBLISH", "NPM_PUBLISH"];
 function validatePublishControls(definitions = workflows()) {
   const found = new Set();
   function visit(value) {
