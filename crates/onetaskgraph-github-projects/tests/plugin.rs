@@ -4317,20 +4317,20 @@ async fn the_committed_board_fixture_maps_to_two_projects_their_tasks_an_orphan_
             .iter()
             .map(|project| project.id.0.as_str())
             .collect::<Vec<_>>(),
-        ["I_plan", "I_next"],
+        ["I_next", "I_plan"],
         "an issue with sub-issues and an issue carrying the kind marker are both projects"
     );
     assert_eq!(
-        projects.items[0].content.as_deref(),
+        projects.items[1].content.as_deref(),
         Some("the delivery plan")
     );
-    assert_eq!(projects.items[0].metadata["caller.enabled"], json!(true));
+    assert_eq!(projects.items[1].metadata["caller.enabled"], json!(true));
     assert_eq!(
-        projects.items[0].repositories,
+        projects.items[1].repositories,
         vec![Repository::try_from("github.com/acme/work".to_owned()).unwrap()]
     );
     assert_eq!(
-        projects.items[0].status,
+        projects.items[1].status,
         status(StatusCategory::InProgress, "In Progress")
     );
 
@@ -5409,7 +5409,7 @@ async fn the_projects_a_board_holds_come_from_a_narrowed_listing_and_not_from_it
 
     assert_eq!(
         selected_projects(source.as_ref(), &ProjectQuery::default()).await,
-        ["I_p1", "I_p2"],
+        ["I_p2", "I_p1"],
         "the issues with no parent and sub-issues of their own, and not the loose one"
     );
     assert_eq!(
@@ -5921,7 +5921,7 @@ async fn every_predicate_a_project_query_carries_is_applied() {
 
     for (expected, query) in [
         (
-            vec!["P_engine", "P_docs"],
+            vec!["P_docs", "P_engine"],
             query(none.clone(), vec![], None),
         ),
         (
@@ -5941,7 +5941,7 @@ async fn every_predicate_a_project_query_carries_is_applied() {
             query(none.clone(), vec![StatusCategory::InProgress], None),
         ),
         (
-            vec!["P_engine", "P_docs"],
+            vec!["P_docs", "P_engine"],
             query(
                 none.clone(),
                 vec![StatusCategory::Todo, StatusCategory::InProgress],
@@ -6160,7 +6160,7 @@ async fn every_arm_of_the_project_or_task_rule_decides_the_same_way() {
             .iter()
             .map(|project| project.id.0.clone())
             .collect::<Vec<_>>(),
-        ["I_subs", "I_marked"]
+        ["I_marked", "I_subs"]
     );
     assert_eq!(
         source

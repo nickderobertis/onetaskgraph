@@ -401,12 +401,12 @@ fn each_kind_is_written_read_and_narrowed_through_its_own_half_of_the_mapping() 
         statuses(&["--json", "project", "list", "--source", "board"]),
         [
             (
-                "board:P-1".to_owned(),
-                json!({"category": "in-progress", "name": "Doing"})
-            ),
-            (
                 "board:P-2".to_owned(),
                 json!({"category": "queued", "name": "Todo"})
+            ),
+            (
+                "board:P-1".to_owned(),
+                json!({"category": "in-progress", "name": "Doing"})
             ),
         ]
     );

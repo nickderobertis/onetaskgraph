@@ -49,6 +49,7 @@
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::Poll;
 
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -83,43 +84,54 @@ pub(super) enum Listing {
     Documents,
 }
 
-/// What a listing found before reading any item of it whole: its rows, and the items it had to
-/// read whole to find them, or has read whole for a page of them since.
+/// What a listing found: a row for each of its items, read whole or not yet.
 #[derive(Clone, Default)]
 pub(super) struct Listed {
     rows: Vec<Row>,
-    whole: BTreeMap<NativeId, Resolved>,
 }
 
 impl Listed {
     /// Put `item`, as this process just wrote it, in place of what was read of it.
     pub(super) fn written(&mut self, item: &Resolved) {
-        if self.rows.iter().any(|row| row.id == item.id) {
-            self.whole.insert(item.id.clone(), item.clone());
+        for row in self.rows.iter_mut().filter(|row| row.id == item.id) {
+            row.held = Held::Whole(Arc::new(item.clone()));
         }
     }
 
     /// Forget the item `id`, which this process just deleted.
     pub(super) fn forget(&mut self, id: &NativeId) {
         self.rows.retain(|row| row.id != *id);
-        self.whole.remove(id);
     }
 }
 
-/// One item as a listing first reads it: what tells its kind, and how to read it whole.
+/// One item of a listing.
 #[derive(Clone)]
-pub(super) struct Row {
+struct Row {
     id: NativeId,
-    /// Its board item's id, unless it was read whole when it was found.
-    item: Option<BoardItemId>,
+    held: Held,
     filed: bool,
+}
+
+/// What a listing has of one of its items: which item of the board to read it by, or all of it.
+#[derive(Clone)]
+enum Held {
+    Item(BoardItemId),
+    Whole(Arc<Resolved>),
+}
+
+impl Row {
+    fn whole(item: Resolved) -> Self {
+        Self {
+            id: item.id.clone(),
+            filed: item.parent.is_some(),
+            held: Held::Whole(Arc::new(item)),
+        }
+    }
 }
 
 /// One item's light fields, before they say whether the listing wants it.
 struct Candidate {
     id: NativeId,
-    /// Its board item's id, when the board itself named it rather than the issue search.
-    item: Option<BoardItemId>,
     created: DateTime<Utc>,
     content: Content,
 }
@@ -193,11 +205,8 @@ async fn side_by_side<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
     answers.into_iter().flatten().collect()
 }
 
-/// The issue or draft `content` shows, on the board item `item` when the board named it.
-fn candidate(
-    content: &Value,
-    item: Option<&BoardItemId>,
-) -> Result<Option<Candidate>, SourceError> {
+/// The issue or draft `content` shows.
+fn candidate(content: &Value) -> Result<Option<Candidate>, SourceError> {
     let content_held = match optional_str(content, "__typename")? {
         Some("DraftIssue") => Content::Draft,
         Some("Issue") => Content::Issue {
@@ -210,7 +219,6 @@ fn candidate(
     };
     Ok(Some(Candidate {
         id: NativeId(required_str(content, "id")?.to_owned()),
-        item: item.cloned(),
         created: created_at(content)?,
         content: content_held,
     }))
@@ -244,7 +252,7 @@ fn board_rows(connection: &Value) -> Result<Rows, SourceError> {
         .iter()
         .map(|node| {
             let item = board_item_id(node)?;
-            let content = candidate(node.get("content").unwrap_or(&Value::Null), Some(&item))?;
+            let content = candidate(node.get("content").unwrap_or(&Value::Null))?;
             Ok((item, content))
         })
         .collect()
@@ -289,20 +297,20 @@ struct Found {
     items: HashSet<BoardItemId>,
     /// Every issue and draft read, so one the search names again is not taken for a new one.
     contents: HashSet<NativeId>,
-    candidates: Vec<Candidate>,
+    candidates: Vec<(BoardItemId, Candidate)>,
 }
 
 impl Found {
     /// Take every one of `rows` not read before.
     fn take(&mut self, rows: Rows) {
         for (item, candidate) in rows {
-            if !self.items.insert(item) {
+            if !self.items.insert(item.clone()) {
                 continue;
             }
             if let Some(candidate) = candidate
                 && self.contents.insert(candidate.id.clone())
             {
-                self.candidates.push(candidate);
+                self.candidates.push((item, candidate));
             }
         }
     }
@@ -330,26 +338,22 @@ impl GitHubProjectsSource {
         for written in self.created()?.iter().chain(self.updated()?.iter()) {
             own.insert(written.id.clone(), written.clone());
         }
-        for written in own.values() {
+        for written in own.into_values() {
             let of_kind = written.kind == listing.kind()
                 && (listing == Listing::Documents || written.content_kind == ContentKind::Issue);
             match rows.iter().position(|row| row.id == written.id) {
-                Some(at) if of_kind => rows[at].filed = written.parent.is_some(),
+                Some(at) if of_kind => rows[at] = Row::whole(written),
                 Some(at) => {
                     rows.remove(at);
                 }
-                None if of_kind => rows.push(Row {
-                    id: written.id.clone(),
-                    item: Some(BoardItemId(written.item_id.clone())),
-                    filed: written.parent.is_some(),
-                }),
+                None if of_kind => rows.push(Row::whole(written)),
                 None => {}
             }
         }
         rows.retain(|row| belongs(row.filed));
         if let Some(wanted) = wanted {
             let items = self
-                .listed_whole(listing, &rows, &own)
+                .listed_whole(listing, &rows)
                 .await?
                 .into_iter()
                 .filter(|item| wanted(item))
@@ -358,51 +362,40 @@ impl GitHubProjectsSource {
             return Ok((page.items, page.next));
         }
         let page = offset_page(rows, offset, limit);
-        Ok((
-            self.listed_whole(listing, &page.items, &own).await?,
-            page.next,
-        ))
+        Ok((self.listed_whole(listing, &page.items).await?, page.next))
     }
 
-    /// Every item of `rows` whole, in order: as this process wrote it, as it was read already in
-    /// this command, or read now. One GitHub no longer holds, or that is no longer of the
-    /// listing's kind, is left out.
+    /// Every item of `rows` whole, in order, those not read yet read now and kept for the command.
+    /// One GitHub no longer holds, or that is no longer of the listing's kind, is left out.
     async fn listed_whole(
         &self,
         listing: Listing,
         rows: &[Row],
-        own: &BTreeMap<NativeId, Resolved>,
     ) -> Result<Vec<Resolved>, SourceError> {
-        let held = self
-            .listings()?
-            .get(&listing)
-            .map(|listed| listed.whole.clone())
-            .unwrap_or_default();
-        let mut whole: BTreeMap<&NativeId, Resolved> = BTreeMap::new();
-        let mut items = Vec::new();
-        for row in rows {
-            match (own.get(&row.id).or_else(|| held.get(&row.id)), &row.item) {
-                (Some(item), _) => {
-                    whole.insert(&row.id, item.clone());
-                }
-                (None, Some(item)) => items.push(item.clone()),
-                // A row only the search named was read whole when it was found.
-                (None, None) => {}
-            }
-        }
-        let read = self.items_whole(&items).await?;
-        if let Some(listed) = self.listings()?.get_mut(&listing) {
-            for item in &read {
-                listed.whole.insert(item.id.clone(), item.clone());
-            }
-        }
-        let read: BTreeMap<NativeId, Resolved> = read
+        let unread: Vec<BoardItemId> = rows
+            .iter()
+            .filter_map(|row| match &row.held {
+                Held::Item(item) => Some(item.clone()),
+                Held::Whole(_) => None,
+            })
+            .collect();
+        let read: BTreeMap<NativeId, Resolved> = self
+            .items_whole(&unread)
+            .await?
             .into_iter()
             .map(|item| (item.id.clone(), item))
             .collect();
+        if let Some(listed) = self.listings()?.get_mut(&listing) {
+            for item in read.values() {
+                listed.written(item);
+            }
+        }
         Ok(rows
             .iter()
-            .filter_map(|row| whole.remove(&row.id).or_else(|| read.get(&row.id).cloned()))
+            .filter_map(|row| match &row.held {
+                Held::Item(_) => read.get(&row.id).cloned(),
+                Held::Whole(item) => Some(item.as_ref().clone()),
+            })
             .filter(|item| item.kind == listing.kind())
             .collect())
     }
@@ -509,9 +502,8 @@ impl GitHubProjectsSource {
         found.take(board_rows(member(board, "newest")?)?);
 
         let mut rows = Vec::new();
-        let mut whole = BTreeMap::new();
         let mut unmarked = Vec::new();
-        for candidate in &found.candidates {
+        for (item, candidate) in &found.candidates {
             let verdict = verdict(candidate);
             if verdict == Verdict::Another {
                 continue;
@@ -523,7 +515,7 @@ impl GitHubProjectsSource {
                 Some(candidate.created),
                 Row {
                     id: candidate.id.clone(),
-                    item: candidate.item.clone(),
+                    held: Held::Item(item.clone()),
                     filed: false,
                 },
             ));
@@ -537,20 +529,11 @@ impl GitHubProjectsSource {
             .left_out_of_the_board(&search, searched, &mut found)
             .await?
         {
-            rows.push((
-                item.created_at,
-                Row {
-                    id: item.id.clone(),
-                    item: None,
-                    filed: false,
-                },
-            ));
-            whole.insert(item.id.clone(), item);
+            rows.push((item.created_at, Row::whole(item)));
         }
         rows.sort_by(|(at, one), (then, other)| (then, &other.id).cmp(&(at, &one.id)));
         Ok(Listed {
             rows: rows.into_iter().map(|(_, row)| row).collect(),
-            whole,
         })
     }
 
@@ -616,15 +599,14 @@ impl GitHubProjectsSource {
         let items: Vec<BoardItemId> = drafts
             .candidates
             .iter()
-            .filter_map(|draft| draft.item.clone())
+            .map(|(item, _)| item.clone())
             .collect();
         created.extend(
             drafts
                 .candidates
                 .into_iter()
-                .map(|draft| (draft.id, draft.created)),
+                .map(|(_, draft)| (draft.id, draft.created)),
         );
-        let mut whole = BTreeMap::new();
         for item in self
             .items_by_ids(&elsewhere)
             .await?
@@ -638,42 +620,28 @@ impl GitHubProjectsSource {
                 .ok_or_else(|| SourceError::Malformed {
                     message: "GitHub answered a listing with an item it was not asked for".into(),
                 })?;
-            found.rows.insert(
-                item.id.clone(),
-                (
-                    created,
-                    Row {
-                        id: item.id.clone(),
-                        item: None,
-                        filed: item.parent.is_some(),
-                    },
-                ),
-            );
-            whole.insert(item.id.clone(), item);
+            found
+                .rows
+                .insert(item.id.clone(), (created, Row::whole(item)));
         }
 
         let mut rows: Vec<(DateTime<Utc>, Row)> = found.rows.into_values().collect();
         rows.sort_by(|(at, one), (then, other)| (at, &one.id).cmp(&(then, &other.id)));
         Ok(Listed {
             rows: rows.into_iter().map(|(_, row)| row).collect(),
-            whole,
         })
     }
 
     /// The documents a read of the whole board answers, which no search bounds.
     async fn documents_of_the_whole_board(&self) -> Result<Listed, SourceError> {
-        let mut listed = Listed::default();
-        for item in self.board().await?.items {
-            if item.kind == BoardKind::Document {
-                listed.rows.push(Row {
-                    id: item.id.clone(),
-                    item: None,
-                    filed: item.parent.is_some(),
-                });
-                listed.whole.insert(item.id.clone(), item);
-            }
-        }
-        Ok(listed)
+        let items = self.board().await?.items;
+        Ok(Listed {
+            rows: items
+                .into_iter()
+                .filter(|item| item.kind == BoardKind::Document)
+                .map(Row::whole)
+                .collect(),
+        })
     }
 
     /// Put `content` among `found` if its slot records a title template: on the board item
@@ -725,7 +693,7 @@ impl GitHubProjectsSource {
                 created,
                 Row {
                     id,
-                    item: Some(item),
+                    held: Held::Item(item),
                     filed,
                 },
             ),
@@ -972,7 +940,7 @@ impl GitHubProjectsSource {
             rows += results.len();
             let mut unknown = Vec::new();
             for node in results {
-                if let Some(candidate) = candidate(node, None)?
+                if let Some(candidate) = candidate(node)?
                     && verdict(&candidate) != Verdict::Another
                     && found.contents.insert(candidate.id.clone())
                 {
