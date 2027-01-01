@@ -522,7 +522,8 @@ impl GitHubProjectsSource {
     /// Every document of the board: see the module documentation for what each part answers.
     async fn find_documents(&self) -> Result<Listed, SourceError> {
         let newest_first = |qualifiers: &str| {
-            self.board_search(Some(format!("{qualifiers} {NEWEST_FIRST}").trim_start()))
+            let sort = SearchOrder::NewestFirst.sort();
+            self.board_search(Some(format!("{qualifiers} {sort}").trim_start()))
         };
         // What a document's body names, whatever its title.
         let titled = format!("\"{}\" in:body", TitleTemplate::METADATA_KEY);
@@ -704,8 +705,8 @@ impl GitHubProjectsSource {
     ) -> Result<(), SourceError> {
         let total = count(first, "issueCount")?;
         let mut seen = HashSet::new();
-        let mut newest = SearchEnd::new(NEWEST_FIRST);
-        let mut oldest = SearchEnd::new(OLDEST_FIRST);
+        let mut newest = SearchEnd::new(SearchOrder::NewestFirst);
+        let mut oldest = SearchEnd::new(SearchOrder::OldestFirst);
         let mut over = self.take_page(&mut newest, first, &mut seen, found)?;
         while !over && seen.len() < total {
             // One page is enough for what is left, so the other end is left alone.
@@ -730,15 +731,11 @@ impl GitHubProjectsSource {
         qualifiers: &str,
         end: &SearchEnd,
     ) -> Result<Value, SourceError> {
-        let bound = end.from.as_ref().map_or_else(String::new, |from| {
-            let past = if end.order == NEWEST_FIRST {
-                "<="
-            } else {
-                ">="
-            };
-            format!(" created:{past}{from}")
-        });
-        let search = self.board_search(Some(&format!("{qualifiers}{bound} {}", end.order)));
+        let bound = end
+            .from
+            .as_ref()
+            .map_or_else(String::new, |from| format!(" {}", end.order.from(from)));
+        let search = self.board_search(Some(&format!("{qualifiers}{bound} {}", end.order.sort())));
         let data = self
             .graphql(
                 graphql::LISTED_DOCUMENTS_PAGE,
@@ -1002,8 +999,6 @@ impl GitHubProjectsSource {
 const UNFILED: &str = "no:parent-issue";
 /// The board filter for its drafts.
 const DRAFTS: &str = "is:draft";
-const NEWEST_FIRST: &str = "sort:created-desc";
-const OLDEST_FIRST: &str = "sort:created-asc";
 /// The issue search's qualifiers for [`UNFILED`], newest first.
 const PROJECT_SEARCH: &str = "no:parent-issue sort:created-desc";
 /// The issue search's qualifiers for the issues its index holds no metadata slot of.
@@ -1028,9 +1023,34 @@ impl Documents {
     }
 }
 
+/// Which end of a search is read first.
+#[derive(Clone, Copy)]
+enum SearchOrder {
+    NewestFirst,
+    OldestFirst,
+}
+
+impl SearchOrder {
+    /// The search qualifier asking for this order.
+    const fn sort(self) -> &'static str {
+        match self {
+            Self::NewestFirst => "sort:created-desc",
+            Self::OldestFirst => "sort:created-asc",
+        }
+    }
+
+    /// The search qualifier for what this order reaches from an issue created at `reached` on.
+    fn from(self, reached: &str) -> String {
+        match self {
+            Self::NewestFirst => format!("created:<={reached}"),
+            Self::OldestFirst => format!("created:>={reached}"),
+        }
+    }
+}
+
 /// One end of a search being read from both, and how far it has got.
 struct SearchEnd {
-    order: &'static str,
+    order: SearchOrder,
     /// The creation time its current search begins at, past the limit of the one before.
     from: Option<String>,
     after: Option<String>,
@@ -1040,7 +1060,7 @@ struct SearchEnd {
 }
 
 impl SearchEnd {
-    const fn new(order: &'static str) -> Self {
+    const fn new(order: SearchOrder) -> Self {
         Self {
             order,
             from: None,

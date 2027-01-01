@@ -996,15 +996,20 @@ fn the_two_unscoped_lists_cost_what_their_requests_were_recorded_at() {
         let waited: u64 = phases.iter().map(|phase| phase.millis).sum();
         let seconds = own + waited as f64 / 1_000.0;
         slowest = slowest.max(seconds);
-        // The rows GitHub answered: what each page or batch of ids asked for and was given.
+        // The rows GitHub was asked for: each page of each connection, and each item by its id.
         let rows: u64 = sent
             .iter()
-            .map(|(_, variables)| {
-                variables["first"].as_u64().unwrap_or_else(|| {
-                    (0..100)
-                        .filter(|slot| variables[format!("send{slot}")] == json!(true))
-                        .count() as u64
-                })
+            .map(|(document, variables)| {
+                let pages = document.matches("first:$first").count()
+                    + document.matches("last:$first").count();
+                variables["first"].as_u64().map_or_else(
+                    || {
+                        (0..100)
+                            .filter(|slot| variables[format!("send{slot}")] == json!(true))
+                            .count() as u64
+                    },
+                    |first| first * pages as u64,
+                )
             })
             .sum();
         details.push(format!(
