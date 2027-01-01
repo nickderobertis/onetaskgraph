@@ -491,6 +491,8 @@ impl GitHubProjectsSource {
         Ok(rows)
     }
 
+    /// Every project of the board, the newest first, as the issue search they used to be read from
+    /// answers them: see the module documentation for what each part answers.
     async fn find_projects(&self) -> Result<Listed, SourceError> {
         let search = self.board_search(Some(PROJECT_SEARCH));
         let data = self
@@ -506,7 +508,8 @@ impl GitHubProjectsSource {
             .await?;
         found.take(board_rows(member(board, "newest")?)?);
 
-        let mut listed = Listed::default();
+        let mut rows = Vec::new();
+        let mut whole = BTreeMap::new();
         let mut unmarked = Vec::new();
         for candidate in &found.candidates {
             let verdict = verdict(candidate);
@@ -516,31 +519,39 @@ impl GitHubProjectsSource {
             if verdict == Verdict::OnlyIfMarked {
                 unmarked.push(candidate.id.clone());
             }
-            listed.rows.push(Row {
-                id: candidate.id.clone(),
-                item: candidate.item.clone(),
-                filed: false,
-            });
+            rows.push((
+                Some(candidate.created),
+                Row {
+                    id: candidate.id.clone(),
+                    item: candidate.item.clone(),
+                    filed: false,
+                },
+            ));
         }
         let marked = self.marked_projects(&unmarked).await?;
         let unmarked: HashSet<NativeId> = unmarked.into_iter().collect();
-        listed
-            .rows
-            .retain(|row| !unmarked.contains(&row.id) || marked.contains(&row.id));
+        rows.retain(|(_, row)| !unmarked.contains(&row.id) || marked.contains(&row.id));
 
         let searched = member(&data, "search")?.clone();
         for item in self
             .left_out_of_the_board(&search, searched, &mut found)
             .await?
         {
-            listed.rows.push(Row {
-                id: item.id.clone(),
-                item: None,
-                filed: false,
-            });
-            listed.whole.insert(item.id.clone(), item);
+            rows.push((
+                item.created_at,
+                Row {
+                    id: item.id.clone(),
+                    item: None,
+                    filed: false,
+                },
+            ));
+            whole.insert(item.id.clone(), item);
         }
-        Ok(listed)
+        rows.sort_by(|(at, one), (then, other)| (then, &other.id).cmp(&(at, &one.id)));
+        Ok(Listed {
+            rows: rows.into_iter().map(|(_, row)| row).collect(),
+            whole,
+        })
     }
 
     /// Every document of the board: see the module documentation for what each part answers.

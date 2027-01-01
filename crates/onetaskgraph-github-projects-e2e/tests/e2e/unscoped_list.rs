@@ -496,6 +496,24 @@ fn an_unscoped_list_answers_what_a_read_of_the_whole_board_does_however_far_an_i
             "neither the board nor its issue search is read whole"
         );
 
+        if kind == "project" {
+            // Newest first, where the board holds its items in the order they were added.
+            let plan = |id: &str| id.starts_with("BP-").then(|| id.to_owned());
+            let listed: Vec<String> = listed
+                .iter()
+                .filter_map(|item| plan(item["id"].as_str()?.strip_prefix("board:")?))
+                .collect();
+            let mut added: Vec<String> = board
+                .github
+                .issues()
+                .iter()
+                .filter_map(|item| plan(item["id"].as_str()?))
+                .filter(|id| listed.contains(id))
+                .collect();
+            added.reverse();
+            assert_eq!(listed, added, "newest first");
+        }
+
         // The same items, each with the same fields, as a read of the whole board answers.
         // Its search let run past a thousand, or that read would itself leave out what the board's
         // own items are behind on.
