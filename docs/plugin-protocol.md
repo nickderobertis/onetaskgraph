@@ -572,8 +572,8 @@ content and its provenance without the answers a regenerate needs. A plain-body 
 Document comments are not carried. There is no method for any of these, and none is sent:
 
 - `keeps_document_comments` and `batches_document_comments`, which the engine answers itself: a hosted source keeps none;
-- `document_comments`, `document_comments_many`, `add_document_comment`, `edit_document_comment` and
-  `delete_document_comment`, the reads and writes of a document's comments that a document
+- `document_comments`, `document_comments_many`, `add_document_comment`, `add_document_comment_seen`,
+  `edit_document_comment` and `delete_document_comment`, the reads and writes of a document's comments that a document
   approval on a GitHub board or Linear is kept in.
 
 So a document approval on a source hosted over this protocol — which can make no write
@@ -841,6 +841,11 @@ the engine answers it by its default, none, so the members cross as the project'
 `TaskSource::read_ahead_records_for_copy` — the copy's read ahead with what each counterpart is
 — is not a message either: the engine reads nothing ahead for a hosted source, so each
 counterpart crosses as its own `get_task`, `get_project` or `get_document`.
+
+Nor is `TaskSource::read_whole_project`, a project and everything filed under it in as few
+requests as the source can. For a hosted source the engine answers it by its default, none, and
+then reads the project by the methods it always had: `get_project`, `query_tasks` and
+`query_documents` narrowed to it, `project_dependencies`, and `task_dependencies` for each task.
 
 ### 4.4a `get_task_detail`
 
