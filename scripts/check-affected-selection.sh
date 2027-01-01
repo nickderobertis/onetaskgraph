@@ -260,6 +260,19 @@ report_on_failure() {
   fi
 }
 
+# Say what to inspect when an expectation broke, and exit with the verdict.
+conclude() {
+  if [ "$failures" -ne 0 ]; then
+    echo "check-affected-selection: $failures expectation(s) failed." >&2
+    echo "check-affected-selection: the gate now silently under- or over-runs. Compare each" >&2
+    echo "check-affected-selection: crate's implicitDependencies in project.json against its" >&2
+    echo "check-affected-selection: Cargo dependencies, and check nx.json's namedInputs for a" >&2
+    echo "check-affected-selection: glob reaching past its own crate." >&2
+    exit 1
+  fi
+  exit 0
+}
+
 # 1. The contract moved, so every implementation of it re-runs.
 selection="$(select_after_editing crates/onetaskgraph-plugin-api/src/lib.rs)"
 before=$failures
@@ -271,8 +284,7 @@ expect_selected "editing the contract crate" onetaskgraph "$selection"
 report_on_failure "editing onetaskgraph-plugin-api" "$selection" "$before"
 reset_scratch
 if "$contract_case_only"; then
-  [ "$failures" -eq 0 ] || exit 1
-  exit 0
+  conclude
 fi
 
 # 2. The engine changed, and no plugin can see it.
@@ -556,11 +568,4 @@ done
 report_on_failure "editing crates/onetaskgraph/src/main.rs" "$selection" "$before"
 reset_scratch
 
-if [ "$failures" -ne 0 ]; then
-  echo "check-affected-selection: $failures expectation(s) failed." >&2
-  echo "check-affected-selection: the gate now silently under- or over-runs. Compare each" >&2
-  echo "check-affected-selection: crate's implicitDependencies in project.json against its" >&2
-  echo "check-affected-selection: Cargo dependencies, and check nx.json's namedInputs for a" >&2
-  echo "check-affected-selection: glob reaching past its own crate." >&2
-  exit 1
-fi
+conclude
