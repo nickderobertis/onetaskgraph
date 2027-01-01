@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.23.1](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.23.0...onetaskgraph-github-projects-v0.23.1) - 2027-01-01
+
+### Performance
+
+- *(sources)* list documents and projects without reading the whole board, and batch cached Linear searches ([#4274](https://github.com/nickderobertis/onetaskgraph/pull/4274))
+
 ## [0.23.0](https://github.com/nickderobertis/onetaskgraph/compare/onetaskgraph-github-projects-v0.22.0...onetaskgraph-github-projects-v0.23.0) - 2027-01-01
 
 ### Added
