@@ -384,6 +384,20 @@ impl<T: DocumentTracker> TitledPlan<T> {
         });
     }
 
+    /// Hold `text` as a title template in the metadata of the folder's own file of a task or a
+    /// project, `kind` naming which.
+    fn state_in_work(&self, kind: &str, id: &str, text: &str) {
+        let path = self.notes.join(kind).join(format!("{id}.md"));
+        let held = std::fs::read_to_string(&path).expect("the item's file");
+        assert!(!held.contains("\nmetadata:"), "{held}");
+        let stated = held.replacen(
+            "---\n",
+            &format!("---\nmetadata:\n  \"{TITLE_TEMPLATE}\": {}\n", json!(text)),
+            1,
+        );
+        std::fs::write(&path, stated).expect("an edit");
+    }
+
     /// Take the link to where the document was copied out of its file, so that only its origin
     /// finds its copy.
     fn lose_link(&self, id: &str) {
@@ -762,9 +776,12 @@ pub fn four_documents_are_titled_and_read_back<T: DocumentTracker>(
 }
 
 /// A task may be titled as any document is: created, retitled and copied under that title, it
-/// stays a task, and no write records it as a document.
+/// stays a task, and no write records it as a document — not even one whose own record holds a
+/// title template, nor a plan whose does.
 pub fn a_task_titled_as_a_document_stays_a_task<T: DocumentTracker>(plan: &TitledPlan<T>) {
     let copied = [plan.task("DESIGN: X"), plan.task("SPIKE: X")];
+    plan.state_in_work("tasks", native(&copied[1]), "SPIKE: {{ title }}");
+    plan.state_in_work("projects", "launch", "DESIGN: {{ title }}");
     let landed = plan.copy();
     let project = landed.at("notes:launch");
     let mut expected = BTreeMap::new();
@@ -781,6 +798,8 @@ pub fn a_task_titled_as_a_document_stays_a_task<T: DocumentTracker>(plan: &Title
     }
     assert_eq!(plan.listed("task", &project), expected);
     assert_eq!(plan.listed("document", &project), BTreeMap::new());
+    assert_eq!(plan.shown(&project), "Launch");
+    assert_eq!(plan.slot(&project).get(TITLE_TEMPLATE), None);
     for (id, title) in &expected {
         assert_eq!(plan.shown(id), *title);
         assert!(
@@ -879,16 +898,27 @@ pub fn a_label_moved_out_of_the_title_retitles_the_same_issue<T: DocumentTracker
 /// they typed, and the next write of the document puts its title back.
 pub fn an_edited_title_leaves_a_document_one<T: DocumentTracker>(plan: &TitledPlan<T>) {
     let document = plan.document("X", Some("SPIKE: {{ title }}"));
+    let task = plan.task("Build it");
     let landed = plan.copy();
     let at = landed.at(&document);
     let project = landed.at("notes:launch");
+    let work = BTreeMap::from([(landed.at(&task), "Build it".to_owned())]);
     for edited in ["DESIGN: X", "Y", "spike: X"] {
         plan.tracker.retitle(native(&at), edited);
         assert_eq!(
             plan.listed("document", &project),
             BTreeMap::from([(at.clone(), edited.to_owned())])
         );
-        assert_eq!(plan.listed("task", &project), BTreeMap::new());
+        assert_eq!(plan.listed("task", &project), work);
+        // By id as in a listing: alone, and read beside a task.
+        plan.refused(&["task", "show", &at]);
+        let both = plan.run(&["task", "show-many", &at, &landed.at(&task)]);
+        assert!(!both.status.success(), "{}", stdout(&both));
+        assert!(
+            !stdout(&both).contains(edited) && stdout(&both).contains("Build it"),
+            "{}",
+            stdout(&both)
+        );
         assert_eq!(plan.copy().at(&document), at);
         assert_eq!(plan.shown(&at), "SPIKE: X");
     }

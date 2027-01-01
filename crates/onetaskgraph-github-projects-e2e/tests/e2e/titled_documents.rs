@@ -155,6 +155,66 @@ fn a_board_behind_the_stdio_protocol_titles_a_copied_document() {
     assert_eq!(journeys::writes(sent), Vec::new());
 }
 
+/// Take the title template out of the issue `id` on the board, which leaves it as release 0.22.0
+/// wrote one.
+fn unrecorded(cached: &Cached, id: &str) {
+    let board = &cached.board;
+    let body = board.body(id).as_str().expect("a body").to_owned();
+    let (text, slot) = body
+        .rsplit_once("<!-- onetaskgraph.metadata\n")
+        .expect("a slot");
+    let mut slot: Value = serde_json::from_str(slot.strip_suffix("\n-->").expect("a closed slot"))
+        .expect("the slot is JSON");
+    slot.as_object_mut()
+        .expect("an object")
+        .remove(TITLE_TEMPLATE);
+    board.edit_body(
+        id,
+        &format!("{text}<!-- onetaskgraph.metadata\n{slot}\n-->"),
+    );
+}
+
+/// A migration takes what the cache holds out of service before it writes, so a read pinned to
+/// the version the issue was cached at as a task is not answered from that entry; a dry run,
+/// which writes nothing, leaves the entry serving.
+#[test]
+fn a_migration_retires_what_the_cache_held_and_a_dry_run_leaves_it() {
+    let cached = Cached::new();
+    unrecorded(&cached, "D-1");
+    cached.board.edit_title("D-1", "DESIGN: Rollout");
+    let (shown, _) = show(&cached, "task", "board:D-1", None);
+    let pin = shown["items"][0]["item"]["version"]
+        .as_str()
+        .expect("a version")
+        .to_owned();
+    let served_from_the_cache = || {
+        let (shown, sent) = show(&cached, "task", "board:D-1", Some(&pin));
+        assert_eq!(served_by(&shown)["served"], "cache");
+        assert!(sent.is_empty(), "{sent:?}");
+    };
+    served_from_the_cache();
+    let migrate = [
+        "sources",
+        "migrate",
+        "board",
+        "--document-title",
+        "DESIGN: {{ title }}",
+        "--json",
+    ];
+    let (dry, _) = cached.ok(&[&migrate[..], &["--dry-run"]].concat());
+    assert_eq!(dry["rewritten"][0]["id"], "board:D-1", "{dry:#}");
+    served_from_the_cache();
+
+    cached.ok(&migrate);
+    let as_a_task = cached.run_with(
+        &["task", "show", "board:D-1", "--pin", &pin, "--json"],
+        None,
+    );
+    assert!(!as_a_task.status.success(), "{}", stdout(&as_a_task));
+    let (shown, _) = show(&cached, "document", "board:D-1", Some(&pin));
+    assert_eq!(shown["items"][0]["item"]["title"], "Rollout");
+}
+
 /// A cache holding what release 0.22.0 read by title — a document known by nothing else kept as
 /// one, a document recorded as one kept as a task — is read at the very versions the board still
 /// gives, and answers nothing: each item is what its metadata says.
@@ -165,22 +225,7 @@ fn an_earlier_releases_cache_answers_no_kind_and_no_title() {
     // What that release cached of each: D-1 a document titled `Rollout`, D-2 a task titled
     // `SPIKE: Queue depth`, T-1 a task. Read while the board holds each as this build tells that
     // kind, so the entries are the store's own.
-    let unrecorded = |id: &str| {
-        let body = board.body(id).as_str().expect("a body").to_owned();
-        let (text, slot) = body
-            .rsplit_once("<!-- onetaskgraph.metadata\n")
-            .expect("a slot");
-        let mut slot: Value =
-            serde_json::from_str(slot.strip_suffix("\n-->").expect("a closed slot"))
-                .expect("the slot is JSON");
-        slot.as_object_mut()
-            .expect("an object")
-            .remove(TITLE_TEMPLATE);
-        board.edit_body(
-            id,
-            &format!("{text}<!-- onetaskgraph.metadata\n{slot}\n-->"),
-        );
-    };
+    let unrecorded = |id: &str| unrecorded(&cached, id);
     board.edit_title("D-1", "DESIGN: Rollout");
     board.edit_title("D-2", "SPIKE: Queue depth");
     unrecorded("D-2");

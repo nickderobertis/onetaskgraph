@@ -5330,11 +5330,7 @@ impl TaskSource for LinearSource {
         let Some((task, _)) = self.issue_held(id, Read::Load).await? else {
             return Ok(None);
         };
-        // An issue holding a document is never a task, by id as in a listing.
-        if self.issue_plans() && plans::kind_of(&task)? == plans::IssueKind::Document {
-            return Ok(None);
-        }
-        Ok(Some(task))
+        Ok((!self.holds_document(&task)?).then_some(task))
     }
     /// Each issue with the page of its comments `comments` names in one request,
     /// [`graphql::ISSUE_DETAIL`]; an issue alone, as [`get_task`](Self::get_task) reads it,
@@ -5344,24 +5340,34 @@ impl TaskSource for LinearSource {
         ids: &[NativeId],
         comments: Option<&PageRequest>,
     ) -> Vec<Result<Option<TaskDetailRead>, SourceError>> {
-        if let Some(page) = comments
-            && let Some(read) = self.details_batched(ids, page).await
-        {
-            return read;
-        }
-        let mut read = Vec::with_capacity(ids.len());
-        for id in ids {
-            read.push(match comments {
-                Some(page) => self.issue_detail(id, page).await,
-                None => self.issue_held(id, Read::Load).await.map(|held| {
-                    held.map(|(task, _)| TaskDetailRead {
-                        task,
-                        comments: None,
-                    })
-                }),
-            });
-        }
-        read
+        let batched = match comments {
+            Some(page) => self.details_batched(ids, page).await,
+            None => None,
+        };
+        let read = match batched {
+            Some(read) => read,
+            None => {
+                let mut read = Vec::with_capacity(ids.len());
+                for id in ids {
+                    read.push(match comments {
+                        Some(page) => self.issue_detail(id, page).await,
+                        None => self.issue_held(id, Read::Load).await.map(|held| {
+                            held.map(|(task, _)| TaskDetailRead {
+                                task,
+                                comments: None,
+                            })
+                        }),
+                    });
+                }
+                read
+            }
+        };
+        read.into_iter()
+            .map(|held| match held? {
+                Some(held) if self.holds_document(&held.task)? => Ok(None),
+                held => Ok(held),
+            })
+            .collect()
     }
     async fn get_project(&self, id: &NativeId) -> Result<Option<Project>, SourceError> {
         if self.issue_plans() {
@@ -7011,6 +7017,12 @@ impl LinearSource {
                 self.name
             ),
         }
+    }
+
+    /// Whether `task`, an issue read by id, holds a document under `plans: issue`: by id as in a
+    /// listing, such an issue is never a task.
+    fn holds_document(&self, task: &Task) -> Result<bool, SourceError> {
+        Ok(self.issue_plans() && plans::kind_of(task)? == plans::IssueKind::Document)
     }
 
     /// The backend id of the issue `task` names, or `None` when this source holds no such
