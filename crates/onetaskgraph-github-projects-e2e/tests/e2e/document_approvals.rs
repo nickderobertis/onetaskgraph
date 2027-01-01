@@ -117,7 +117,9 @@ fn a_document_that_changed_since_it_was_read_is_refused_and_left_unapproved() {
                 .edit_title(DESIGN, &labelled("How a plan is read, again"));
         }),
     ] {
-        // Before the approval is asked for, and while its comment is on its way.
+        // `record` reads nothing before its comment lands, so whenever before that the change was
+        // made, it is the comment's own answer that shows it: told by the document's time where
+        // that had settled when the key was made, and by the document itself where it had not.
         for settled in [true, false] {
             let board = PlanBoard::new(&SMALL);
             if settled {
@@ -188,6 +190,22 @@ fn with_nothing_held_under_the_key_an_approval_reads_the_document_first() {
     let refused = answered(&board.decided("record", &key));
     assert_ne!(refused["key"], key["key"]);
     assert_eq!(approvals(&board).len(), 1, "nothing was written");
+}
+
+#[test]
+fn a_plan_that_cannot_be_read_whole_still_has_its_document_approved() {
+    let board = plan();
+    // Nothing may depend on a document, so the plan is refused, and the design still reads.
+    board.github.block("STEP-1", &[DESIGN.to_owned()]);
+    assert!(
+        super::plan_board::block_on(board.engine().read_project(&super::plan_board::id(PROJECT)))
+            .is_err()
+    );
+    let key = board.snapshot(&[]);
+    board.approved(&key);
+    assert_eq!(approvals(&board).len(), 1);
+    board.github.unblock("STEP-1", DESIGN);
+    assert_eq!(judged(&board), "valid");
 }
 
 #[test]

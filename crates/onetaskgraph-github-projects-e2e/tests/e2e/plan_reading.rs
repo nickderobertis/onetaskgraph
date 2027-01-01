@@ -7,8 +7,8 @@
 //! for. The unchanged case, which `plan-read-seconds` is taken from, is `read_seconds.rs`'s.
 
 use super::plan_board::{
-    DESIGN, MEASURED, PROJECT, PlanBoard, SETTLED, Shape, answered, block_on, checked, design, id,
-    issue, separately,
+    DESIGN, PROJECT, PlanBoard, SETTLED, Shape, answered, block_on, checked, design, id, issue,
+    separately,
 };
 use onetaskgraph_e2e_support::fixtures::labelled;
 use onetaskgraph_e2e_support::{reading_told, readings};
@@ -371,20 +371,122 @@ fn a_held_plan_is_the_last_one_read_and_asks_the_board_nothing() {
 
 #[test]
 fn a_plan_of_more_items_than_a_page_is_read_whole_and_then_light() {
+    // Held past one page whole, and then past one page light.
+    for (tasks, whole, light) in [(60, 2, 1), (120, 3, 2)] {
+        let board = PlanBoard::new(&Shape {
+            others: 0,
+            tasks,
+            body: 200,
+        });
+        board.github.pass_time(SETTLED);
+        let (reading, sent) = board.sending(|| board.read());
+        assert_eq!(reading.tasks.len(), tasks);
+        assert_eq!(sent, vec![WHOLE; whole], "{tasks} tasks, nothing held");
+        let (again, sent) = board.sending(|| board.read());
+        assert_eq!(reading_told!(again), reading_told!(reading));
+        assert_eq!(sent, vec![LIGHT; light], "{tasks} tasks, held");
+        // The last of them, which only the last page names, is read as it now is.
+        board
+            .github
+            .edit_text(&format!("STEP-{tasks}"), "Changed on the last page.");
+        let changed = board.read();
+        assert_eq!(
+            changed.tasks[tasks - 1].item.content.as_deref(),
+            Some("Changed on the last page.")
+        );
+        assert_eq!(changed.tasks[..tasks - 1], reading.tasks[..tasks - 1]);
+    }
+}
+
+#[test]
+fn a_task_blocked_by_more_than_a_page_carries_every_edge() {
     let board = PlanBoard::new(&Shape {
         others: 0,
         tasks: 60,
         body: 200,
     });
+    let blockers: Vec<String> = (1..=55).map(|n| format!("STEP-{n}")).collect();
+    board.github.block("STEP-60", &blockers);
     board.github.pass_time(SETTLED);
-    let (reading, sent) = board.sending(|| board.read());
-    assert_eq!(reading.tasks.len(), 60);
-    assert_eq!(sent, [WHOLE, WHOLE], "two pages of it");
-    let (again, sent) = board.sending(|| board.read());
-    assert_eq!(reading_told!(again), reading_told!(reading));
+    for what in ["with nothing held", "and held"] {
+        let reading = board.read();
+        let edges = reading.edges_of(&id("STEP-60"));
+        for blocker in &blockers {
+            assert!(
+                edges.iter().any(|edge| edge.to.id == id(blocker)),
+                "{what}: {blocker} is among {} edges",
+                edges.len()
+            );
+        }
+        agrees(&board, what);
+    }
+}
+
+#[test]
+fn a_reading_checked_after_a_newer_one_leaves_nothing_of_itself_behind() {
+    let board = held();
+    let old = board.read();
+    board
+        .github
+        .edit_text("STEP-2", "Changed after that reading.");
+    board.github.pass_time(SETTLED);
+    board.read();
+    // The old reading's reviews still hold of the old reading, and its digests are not taken for
+    // the newer plan's.
+    let stood = checked(&board, &old);
+    let review = |entries: &[Value]| -> Value {
+        entries
+            .iter()
+            .find(|entry| entry[0] == "board:STEP-2" && entry[1] == "plan-review")
+            .expect("the task's review")[2]
+            .clone()
+    };
+    assert_eq!(review(&stood), "valid");
+    agrees(&board, "after an older reading was checked");
+    assert_eq!(review(&checked(&board, &board.read())), "void");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_plan_that_cannot_be_held_is_read_right_and_held_again_once_it_can_be() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let board = held();
+    let directory = board.cache.join("plans-v1");
+    let allow = |mode| {
+        std::fs::set_permissions(&directory, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    allow(0o555);
+    board
+        .github
+        .edit_text("STEP-1", "Changed while nothing could be held.");
+    agrees(&board, "a directory nothing can be written to");
+    assert!(
+        board.held().is_none(),
+        "what could not be replaced is no longer the plan, and is not answered as it"
+    );
+    allow(0o755);
+    agrees(&board, "and one that can");
+    assert!(board.held().is_some());
+}
+
+#[test]
+fn clearing_a_cache_leaves_another_boards_plans() {
+    let board = held();
+    let plan = plan_file(&board);
+    let text = std::fs::read(&plan).unwrap();
+    let line = text.iter().position(|byte| *byte == b'\n').unwrap();
+    let mut header: Value = serde_json::from_slice(&text[..line]).unwrap();
+    header["remote"] = json!("f".repeat(64));
+    let mut another = header.to_string().into_bytes();
+    another.extend_from_slice(&text[line..]);
+    let other = plan.with_file_name(format!("plan-{}", "e".repeat(64)));
+    std::fs::write(&other, &another).unwrap();
+    answered(&board.timed(&["cache", "clear", "--json"], ""));
+    assert!(!plan.exists(), "this board's is cleared");
     assert_eq!(
-        sent, ONE,
-        "a plan known to be that long is asked for at once"
+        std::fs::read(&other).unwrap(),
+        another,
+        "the other's stands"
     );
 }
 
@@ -411,29 +513,15 @@ fn a_plan_that_is_not_there_is_refused_by_name() {
 }
 
 #[test]
-fn a_light_read_stays_within_one_round_trip_of_an_answer() {
-    // GitHub does not compress these answers, and one past about 14 kB waits for another round
-    // trip: what is asked of each item is held to what the spike measured it at.
-    let board = PlanBoard::new(&Shape {
-        others: 0,
-        ..MEASURED
-    });
-    board.github.pass_time(SETTLED);
-    board.read();
+fn a_light_read_of_an_unchanged_plan_asks_for_no_body() {
+    let board = held();
     let mark = board.github.served_count();
     board.read();
-    let sent = board.sent_since(mark);
-    assert_eq!(sent.len(), 1, "{sent:?}");
     let asked = board.github.served_since(mark);
-    assert!(
-        !asked[0].0.contains("body}"),
-        "no body is asked for: {}",
-        asked[0].0
-    );
-    assert_eq!(
-        graphql::inventoried(
-            &graphql::without_reported_cost(&asked[0].0).unwrap_or(asked[0].0.clone())
-        ),
-        graphql::PLAN_LIGHT
-    );
+    assert_eq!(asked.len(), 1, "{asked:?}");
+    let sent = graphql::without_reported_cost(&asked[0].0).unwrap_or(asked[0].0.clone());
+    assert_eq!(graphql::inventoried(&sent), graphql::PLAN_LIGHT);
+    // The one body it selects is each comment's, of the document alone.
+    assert_eq!(sent.matches(" body").count(), 1, "{sent}");
+    assert!(!sent.contains("PlanItem"), "{sent}");
 }

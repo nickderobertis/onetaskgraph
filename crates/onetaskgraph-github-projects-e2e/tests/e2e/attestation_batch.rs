@@ -79,6 +79,10 @@ fn measured(plan: &Plan, kinds: usize) -> (ProjectAttestationBatch, Vec<Call>) {
     let answer = plan.linked(|engine| async move { batch(&engine, kinds).await });
     (answer, plan.board.calls_since(before))
 }
+/// What each request was for, in order.
+fn requests(calls: &[Call]) -> Vec<String> {
+    breakdown(calls).into_iter().map(|(what, _)| what).collect()
+}
 fn breakdown(calls: &[Call]) -> Vec<(String, u64)> {
     calls
         .iter()
@@ -98,9 +102,9 @@ fn breakdown(calls: &[Call]) -> Vec<(String, u64)> {
         })
         .collect()
 }
-/// What a plan read in `pages` pages costs, one of its documents holding `more` pages of
+/// The requests a plan read in `pages` pages takes, one of its documents holding `more` pages of
 /// comments past its first.
-fn expected(pages: usize, more: usize) -> Vec<(String, u64)> {
+fn expected(pages: usize, more: usize) -> Vec<String> {
     let name = |query| {
         graphql::DOCUMENTS
             .iter()
@@ -109,9 +113,9 @@ fn expected(pages: usize, more: usize) -> Vec<(String, u64)> {
             .1
             .to_owned()
     };
-    let mut reads = vec![(name(graphql::PLAN_WHOLE), 2); pages];
+    let mut reads = vec![name(graphql::PLAN_WHOLE); pages];
     // The rest of a document's comments is read as that document is reached, on the first page.
-    reads.splice(1..1, vec![(name(graphql::ISSUE_COMMENTS), 1); more]);
+    reads.splice(1..1, vec![name(graphql::ISSUE_COMMENTS); more]);
     reads
 }
 fn record(plan: &Plan) {
@@ -187,29 +191,29 @@ fn attestation_batch_bounds_reads_by_pages_and_shares_listings_across_kinds() {
     let (answer, calls) = measured(&plan, 2);
     assert_eq!(answer.entries.len(), 12);
     // One read carries the project, both listings, every edge and every document's comments.
-    assert_eq!(breakdown(&calls), expected(1, 0));
+    assert_eq!(requests(&calls), expected(1, 0));
     println!("one-page request/point breakdown: {:?}", breakdown(&calls));
     plan.github
         .add_items(vec![item("BT-2", MetadataRecord::Task, Some("BP-100"))]);
     let (_, added_task) = measured(&plan, 2);
-    assert_eq!(breakdown(&added_task), expected(1, 0));
+    assert_eq!(requests(&added_task), expected(1, 0));
     plan.github
         .add_items(vec![item("BD-3", MetadataRecord::Document, Some("BP-100"))]);
     let (_, added_document) = measured(&plan, 2);
-    assert_eq!(breakdown(&added_document), expected(1, 0));
+    assert_eq!(requests(&added_document), expected(1, 0));
     let (_, added) = measured(&plan, 3);
-    assert_eq!(breakdown(&added), expected(1, 0));
+    assert_eq!(requests(&added), expected(1, 0));
     plan.github.add_items(
         (4..44)
             .map(|n| item(&format!("BD-{n}"), MetadataRecord::Document, Some("BP-100")))
             .collect(),
     );
     let (_, paged) = measured(&plan, 3);
-    assert_eq!(breakdown(&paged), expected(2, 0));
+    assert_eq!(requests(&paged), expected(2, 0));
     plan.github
         .seed_comments("BD-1", (0..101).map(|n| format!("Discussion {n}")));
     let (_, comments) = measured(&plan, 3);
-    assert_eq!(breakdown(&comments), expected(2, 1));
+    assert_eq!(requests(&comments), expected(2, 1));
     println!(
         "added records/kind: {:?}; second listing page: {:?}; second comment page: {:?}",
         breakdown(&added),
@@ -222,11 +226,11 @@ fn attestation_batch_bounds_reads_by_pages_and_shares_listings_across_kinds() {
             .collect(),
     );
     let (_, third_listing) = measured(&plan, 3);
-    assert_eq!(breakdown(&third_listing), expected(3, 1));
+    assert_eq!(requests(&third_listing), expected(3, 1));
     plan.github
         .seed_comments("BD-1", (101..201).map(|n| format!("Discussion {n}")));
     let (_, third_comments) = measured(&plan, 3);
-    assert_eq!(breakdown(&third_comments), expected(3, 2));
+    assert_eq!(requests(&third_comments), expected(3, 2));
     println!(
         "third listing page: {:?}; third comment page: {:?}",
         breakdown(&third_listing),

@@ -2,11 +2,12 @@
 //! engine's half of [`crate::attestation::approval_comment`], reached through
 //! [`super::approval_hold`] for a source that keeps document comments.
 //!
-//! **An approval is one update.** Whatever made the key the person was given kept what it was
-//! made of on this host — the document's digest and its mark — so a record adds the comment at
-//! once, and the update's own answer says whether the document is still the one the person read.
-//! One that is not has the comment taken back, and its current key answered, as a record that
-//! had read it first would have. Where this host holds nothing under the key, the document is
+//! **On a source whose update can say what it landed on — a GitHub board — an approval is one
+//! update.** Whatever made the key the person was given kept what it was made of on this host —
+//! the document's digest and its mark — so a record adds the comment at once, and the update's own
+//! answer says whether the document is still the one the person read. One that is not has the
+//! comment taken back, and its current key answered, as a record that had read it first would
+//! have. Any other source — Linear — and a key this host holds nothing under has the document
 //! read and decided on first, exactly as the in-body record is.
 //!
 //! **The newest counts.** Approving again adds a comment and leaves the earlier ones, and every
@@ -68,8 +69,8 @@ enum Admission {
 impl Engine {
     /// Record the approval `request` names as one more comment of `kind` on its document.
     ///
-    /// Where this host holds what the request's key was made of, the document is not read: the
-    /// one update that adds the comment answers whether it is still the one the person read.
+    /// Where this host holds what the request's key was made of, and the source's update can
+    /// answer whether the document is still the one the person read, the document is not read.
     pub(super) async fn record_in_comment(
         &self,
         source: &ResolvedSource,

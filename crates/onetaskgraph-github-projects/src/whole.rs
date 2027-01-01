@@ -49,39 +49,76 @@ struct Context {
     /// The node id of this board.
     board: String,
     /// Every item GitHub listed, the project among them, by its id.
-    items: BTreeMap<String, Mark>,
+    items: BTreeMap<String, Marked>,
     /// Every issue outside the project something in it is blocked by, by its id.
     fars: BTreeMap<String, Far>,
 }
 
-/// What an item was when it was read, by everything that tells whether it has moved.
+/// What an item was when it was read, and what it was read as.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+struct Marked {
+    kind: Kind,
+    #[serde(flatten)]
+    mark: Mark,
+}
+
+/// Everything that tells whether an item has moved since it was read.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Mark {
-    /// What it is, or `None` for an issue that is not on this board.
-    kind: Option<Kind>,
     title: String,
     /// When its body was last edited; `None` for one never edited.
     edited: Option<String>,
     updated: String,
-    state: String,
-    reason: Option<String>,
+    standing: Standing,
     /// Each of its cards, with when it last changed.
     cards: Vec<(String, String)>,
     /// The `Status` option and the `Priority` option it sits in, each by id and name.
     options: [Option<(String, String)>; 2],
     blockers: Vec<String>,
-    /// Whether its body's time had settled when it was read.
-    body_settled: bool,
-    /// Whether all its times had, and everything above is the whole of it.
-    settled: bool,
+    settled: Settled,
 }
 
+/// Whether an issue is open, as GitHub answers its `state` and its `stateReason`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum Standing {
+    Open,
+    /// Closed, for the reason GitHub gives in its own word, where it gives one.
+    Closed(Option<String>),
+}
+
+impl Standing {
+    fn of(state: Option<&str>, reason: Option<&str>) -> Self {
+        // As the resolver reads it: an open issue's reason says how it came to be reopened.
+        if state == Some("CLOSED") {
+            Self::Closed(reason.map(str::to_owned))
+        } else {
+            Self::Open
+        }
+    }
+}
+
+/// How much of an item can be told by its times, when it was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+enum Settled {
+    /// Nothing: its body was edited too shortly before.
+    Nothing,
+    /// Its body alone.
+    Body,
+    /// All of it, and its mark is the whole of what its times are of.
+    Whole,
+}
+
+/// What an item of the project is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 enum Kind {
     Project,
     Task,
     Document,
+    /// An issue filed under the project that is not on this board, and so is none of its work.
+    OffBoard,
 }
 
 /// An issue outside the project, by what its kind turns on.
@@ -97,15 +134,27 @@ struct Far {
 /// One item of the project being put together.
 struct Item {
     mark: Mark,
-    record: Option<Record>,
-    /// The edges recorded in its body, which follow its native ones.
-    recorded: Vec<DependencyEdge>,
+    record: Record,
 }
 
+/// What an item is read as. Work carries the edges recorded in its body, which follow its
+/// native ones.
 enum Record {
-    Project(onetaskgraph_plugin_api::Project),
-    Task(Task),
+    Project(onetaskgraph_plugin_api::Project, Vec<DependencyEdge>),
+    Task(Task, Vec<DependencyEdge>),
     Document(Document),
+    OffBoard,
+}
+
+impl Record {
+    const fn kind(&self) -> Kind {
+        match self {
+            Self::Project(..) => Kind::Project,
+            Self::Task(..) => Kind::Task,
+            Self::Document(_) => Kind::Document,
+            Self::OffBoard => Kind::OffBoard,
+        }
+    }
 }
 
 /// A project being put together: its items in GitHub's order, the project first, and the
@@ -294,7 +343,7 @@ impl GitHubProjectsSource {
         {
             gathered.board = board;
         }
-        if item.mark.kind == Some(Kind::Document) && node.get("comments").is_some() {
+        if item.record.kind() == Kind::Document && node.get("comments").is_some() {
             let comments = self.comments_of(node, &id, viewer).await?;
             gathered.comments.insert(id.clone(), comments);
         }
@@ -371,78 +420,63 @@ impl GitHubProjectsSource {
                 ))
             })
             .collect::<Result<_, SourceError>>()?;
-        let body_settled = settled(node, [edited.or(optional_str(node, "createdAt")?)])?;
-        let mut mark = Mark {
-            kind: None,
+        // A card past the page this read carries is one whose time it does not show, and so is a
+        // blocker.
+        let shown =
+            !more_blockers && !required_bool(&node["projectItems"]["pageInfo"], "hasNextPage")?;
+        let times =
+            std::iter::once(Some(updated)).chain(cards.iter().map(|(_, at)| Some(at.as_str())));
+        let settled = if !settled(node, [edited.or(optional_str(node, "createdAt")?)])? {
+            Settled::Nothing
+        } else if shown && self::settled(node, times)? {
+            Settled::Whole
+        } else {
+            Settled::Body
+        };
+        let mark = Mark {
             title: required_str(node, "title")?.to_owned(),
             edited: edited.map(str::to_owned),
             updated: updated.to_owned(),
-            state: required_str(node, "state")?.to_owned(),
-            reason: optional_str(node, "stateReason")?.map(str::to_owned),
+            standing: Standing::of(
+                optional_str(node, "state")?,
+                optional_str(node, "stateReason")?,
+            ),
             options: ["status", "priority"].map(|field| own.and_then(|card| option(&card[field]))),
             blockers,
-            body_settled,
-            // A card past the page this read carries is one whose time it does not show.
-            settled: body_settled
-                && !more_blockers
-                && !required_bool(&node["projectItems"]["pageInfo"], "hasNextPage")?
-                && settled(
-                    node,
-                    std::iter::once(Some(updated))
-                        .chain(cards.iter().map(|(_, at)| Some(at.as_str()))),
-                )?,
+            settled,
             cards,
         };
-        let Some(resolved) = resolved else {
-            return Ok(Item {
-                mark,
-                record: None,
-                recorded: Vec::new(),
-            });
+        let record = match resolved {
+            Some(resolved) => self.recorded_as(&resolved, root)?,
+            None => Record::OffBoard,
         };
-        let (kind, record, recorded) = self.recorded_as(&resolved, root)?;
-        mark.kind = Some(kind);
-        Ok(Item {
-            mark,
-            record: Some(record),
-            recorded,
-        })
+        Ok(Item { mark, record })
     }
 
-    /// What `resolved` is in its project: the record this source reports it as, and the edges
+    /// What `resolved` is in its project: the record this source reports it as, with the edges
     /// recorded in its body.
-    fn recorded_as(
-        &self,
-        resolved: &Resolved,
-        root: bool,
-    ) -> Result<(Kind, Record, Vec<DependencyEdge>), SourceError> {
+    fn recorded_as(&self, resolved: &Resolved, root: bool) -> Result<Record, SourceError> {
         let recorded = |near| {
             DependencyEdge::recorded(&resolved.slot, &resolved.id, near, &self.name, Some(near))
                 .map_err(malformed)
         };
         Ok(match resolved.kind {
-            BoardKind::Document => (
-                Kind::Document,
-                Record::Document(Document {
-                    version: None,
-                    ..resolved.document()
-                }),
-                Vec::new(),
-            ),
-            BoardKind::Work(ItemKind::Project) if root => (
-                Kind::Project,
-                Record::Project(onetaskgraph_plugin_api::Project {
+            BoardKind::Document => Record::Document(Document {
+                version: None,
+                ..resolved.document()
+            }),
+            BoardKind::Work(ItemKind::Project) if root => Record::Project(
+                onetaskgraph_plugin_api::Project {
                     version: None,
                     ..resolved.project()
-                }),
+                },
                 recorded(ItemKind::Project)?,
             ),
-            BoardKind::Work(_) => (
-                Kind::Task,
-                Record::Task(Task {
+            BoardKind::Work(_) => Record::Task(
+                Task {
                     version: None,
                     ..resolved.task()?
-                }),
+                },
                 recorded(ItemKind::Task)?,
             ),
         })
@@ -471,9 +505,9 @@ impl GitHubProjectsSource {
         let unsettled: Vec<&str> = context
             .items
             .iter()
-            .filter(|(_, mark)| match mark.kind {
-                Some(Kind::Document) => !mark.body_settled,
-                _ => !mark.settled,
+            .filter(|(_, held)| match held.kind {
+                Kind::Document => held.mark.settled == Settled::Nothing,
+                _ => held.mark.settled != Settled::Whole,
             })
             .map(|(id, _)| id.as_str())
             .collect();
@@ -501,7 +535,7 @@ impl GitHubProjectsSource {
             variables.insert("id".into(), json!(held.project.id));
             variables.insert("board".into(), json!(context.board));
             for (at, held) in ["statusHeld", "priorityHeld"].into_iter().enumerate() {
-                let sits = |mark: &Mark| mark.options[at].is_some();
+                let sits = |held: &Marked| held.mark.options[at].is_some();
                 variables.insert(held.into(), json!(context.items.values().any(sits)));
             }
             variables.insert("planFirst".into(), json!(first));
@@ -585,8 +619,8 @@ impl GitHubProjectsSource {
                 self.gather(&mut gathered, whole, viewer, root).await?;
                 continue;
             }
-            let kept = match context.items.get(id).map(|mark| (mark, mark.kind)) {
-                Some((mark, Some(Kind::Document))) => match answered.get(id.as_str()) {
+            let kept = match context.items.get(id).map(|held| (&held.mark, held.kind)) {
+                Some((mark, Kind::Document)) => match answered.get(id.as_str()) {
                     Some(now) => {
                         let kept = self.kept_document(&was, id, mark, node, now)?;
                         if kept.is_some() {
@@ -597,7 +631,7 @@ impl GitHubProjectsSource {
                     }
                     None => None,
                 },
-                Some((mark, _)) => was.kept(id, mark, node, &options, &renamed)?,
+                Some((mark, kind)) => was.kept(id, kind, mark, node, &options, &renamed)?,
                 None => None,
             };
             gathered.order.push(id.clone());
@@ -623,7 +657,7 @@ impl GitHubProjectsSource {
                 {
                     let root = *id == held.project.id.0;
                     let item = self.item(node, root).await?;
-                    if item.mark.kind == Some(Kind::Document) {
+                    if item.record.kind() == Kind::Document {
                         let comments = self.comments_of(node, id, viewer).await?;
                         gathered.comments.insert((*id).to_owned(), comments);
                     }
@@ -672,8 +706,7 @@ impl GitHubProjectsSource {
                 updated: required_str(now, "updatedAt")?.to_owned(),
                 ..mark.clone()
             },
-            record: Some(Record::Document(document)),
-            recorded: Vec::new(),
+            record: Record::Document(document),
         }))
     }
 
@@ -683,7 +716,7 @@ impl GitHubProjectsSource {
         let wanted: BTreeSet<String> = gathered
             .items
             .values()
-            .filter(|item| matches!(item.mark.kind, Some(Kind::Project | Kind::Task)))
+            .filter(|item| matches!(item.record, Record::Project(..) | Record::Task(..)))
             .flat_map(|item| &item.mark.blockers)
             .filter(|far| !gathered.items.contains_key(*far))
             .cloned()
@@ -726,15 +759,15 @@ impl GitHubProjectsSource {
             .collect();
         let mut documents_here = BTreeSet::new();
         for (id, item) in &items {
-            match item.mark.kind {
-                Some(Kind::Project) => {
+            match item.record.kind() {
+                Kind::Project => {
                     kinds.insert(id.clone(), ItemKind::Project);
                 }
-                Some(Kind::Document) => {
+                Kind::Document => {
                     documents_here.insert(id.clone());
                 }
                 // An issue off this board is still filed under the project, which makes it work.
-                Some(Kind::Task) | None => {
+                Kind::Task | Kind::OffBoard => {
                     kinds.insert(id.clone(), ItemKind::Task);
                 }
             }
@@ -749,21 +782,12 @@ impl GitHubProjectsSource {
             fars,
         };
         for id in order {
-            let Some(Item {
-                mark,
-                record,
-                recorded,
-            }) = items.remove(&id)
-            else {
+            let Some(Item { mark, record }) = items.remove(&id) else {
                 continue;
             };
             let native = NativeId(id.clone());
-            let near = match &record {
-                Some(Record::Project(_)) => Some(ItemKind::Project),
-                Some(Record::Task(_)) => Some(ItemKind::Task),
-                _ => None,
-            };
-            if let Some(near) = near {
+            let kind = record.kind();
+            let mut edged_as = |near, recorded| {
                 if let Some(far) = mark
                     .blockers
                     .iter()
@@ -775,20 +799,27 @@ impl GitHubProjectsSource {
                     native.clone(),
                     edges(&id, near, &mark.blockers, &kinds, recorded)?,
                 );
-            }
+                Ok(())
+            };
             match record {
-                Some(Record::Project(held)) => project = Some(held),
-                Some(Record::Task(task)) => tasks.push(task),
-                Some(Record::Document(document)) => {
-                    if mark.body_settled {
+                Record::Project(held, recorded) => {
+                    edged_as(ItemKind::Project, recorded)?;
+                    project = Some(held);
+                }
+                Record::Task(task, recorded) => {
+                    edged_as(ItemKind::Task, recorded)?;
+                    tasks.push(task);
+                }
+                Record::Document(document) => {
+                    if mark.settled != Settled::Nothing {
                         marks.insert(native.clone(), seen_mark(&mark.title, &mark.edited));
                     }
                     said.insert(native, comments.remove(&id).unwrap_or_default());
                     documents.push(document);
                 }
-                None => {}
+                Record::OffBoard => {}
             }
-            context.items.insert(id, mark);
+            context.items.insert(id, Marked { kind, mark });
         }
         let Some(project) = project else {
             return Ok(None);
@@ -857,7 +888,7 @@ impl GitHubProjectsSource {
                 }
             }
             None => match self.item(subject, false).await?.record {
-                Some(Record::Document(document)) => SeenDocument::Whole(Box::new(document)),
+                Record::Document(document) => SeenDocument::Whole(Box::new(document)),
                 // No longer a document here, which is another than the one that was read.
                 _ => SeenDocument::Moved,
             },
@@ -897,6 +928,7 @@ impl<'a> Held<'a> {
     fn kept(
         &self,
         id: &str,
+        kind: Kind,
         mark: &Mark,
         node: &Value,
         options: &BTreeMap<String, String>,
@@ -914,8 +946,7 @@ impl<'a> Held<'a> {
         let moved = optional_str(node, "title")? != Some(mark.title.as_str())
             || optional_str(node, "e")? != mark.edited.as_deref()
             || optional_str(node, "u")? != Some(mark.updated.as_str())
-            || optional_str(node, "s")? != Some(mark.state.as_str())
-            || optional_str(node, "r")? != mark.reason.as_deref()
+            || Standing::of(optional_str(node, "s")?, optional_str(node, "r")?) != mark.standing
             || !cards
                 .iter()
                 .copied()
@@ -931,37 +962,38 @@ impl<'a> Held<'a> {
                 .map(|label| renamed.get(label.id.as_str()).cloned().flatten())
                 .collect()
         };
-        let record = match mark.kind {
-            Some(Kind::Project) if self.project.id.0 == id => {
-                let Some(labels) = relabelled(&self.project.labels) else {
-                    return Ok(None);
-                };
-                Some(Record::Project(onetaskgraph_plugin_api::Project {
-                    labels,
-                    ..self.project.clone()
-                }))
-            }
-            Some(Kind::Task) => {
-                let Some(task) = self.tasks.get(id) else {
-                    return Ok(None);
-                };
-                let Some(labels) = relabelled(&task.labels) else {
-                    return Ok(None);
-                };
-                Some(Record::Task(Task {
+        // What its body records follows what the board says blocks it.
+        let recorded = || {
+            self.edges
+                .get(&NativeId(id.to_owned()))?
+                .get(mark.blockers.len()..)
+                .map(<[DependencyEdge]>::to_vec)
+        };
+        let record = match kind {
+            Kind::Project => relabelled(&self.project.labels)
+                .zip(recorded())
+                .filter(|_| self.project.id.0 == id)
+                .map(|(labels, recorded)| {
+                    let project = onetaskgraph_plugin_api::Project {
+                        labels,
+                        ..self.project.clone()
+                    };
+                    Record::Project(project, recorded)
+                }),
+            Kind::Task => self.tasks.get(id).and_then(|task| {
+                let labels = relabelled(&task.labels)?;
+                let task = Task {
                     labels,
                     ..(*task).clone()
-                }))
-            }
-            Some(_) => return Ok(None),
-            None => None,
+                };
+                Some(Record::Task(task, recorded()?))
+            }),
+            // Held by its body's time alone, which `kept_document` compares.
+            Kind::Document => None,
+            Kind::OffBoard => Some(Record::OffBoard),
         };
-        let recorded = match (&record, self.edges.get(&NativeId(id.to_owned()))) {
-            (None, _) => Vec::new(),
-            (Some(_), Some(edges)) if edges.len() >= mark.blockers.len() => {
-                edges[mark.blockers.len()..].to_vec()
-            }
-            _ => return Ok(None),
+        let Some(record) = record else {
+            return Ok(None);
         };
         Ok(Some(Item {
             mark: Mark {
@@ -972,7 +1004,6 @@ impl<'a> Held<'a> {
                 ..mark.clone()
             },
             record,
-            recorded,
         }))
     }
 }
