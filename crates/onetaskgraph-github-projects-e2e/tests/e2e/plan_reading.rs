@@ -496,17 +496,26 @@ fn a_plan_of_more_items_than_a_page_is_read_whole_and_then_light() {
 #[test]
 fn a_task_blocked_by_more_than_a_page_carries_every_edge() {
     let board = PlanBoard::new(&Shape {
-        others: 0,
-        tasks: 60,
+        others: 70,
+        tasks: 3,
         body: 200,
     });
-    let blockers: Vec<String> = (1..=55).map(|n| format!("STEP-{n}")).collect();
-    board.github.block("STEP-60", &blockers);
+    // One of this plan's and fifty-five of other plans', whose every tenth item is a project: a
+    // page of blockers is fifty, and each task of this plan is read by a process of its own.
+    let blockers: Vec<String> = std::iter::once("STEP-2".to_owned())
+        .chain(
+            (0..70)
+                .filter(|n| n % 10 != 0)
+                .take(55)
+                .map(|n| format!("OTHER-{n}")),
+        )
+        .collect();
+    board.github.block("STEP-3", &blockers);
     board.github.pass_time(SETTLED);
     let said = separately(&board);
     for what in ["with nothing held", "and held"] {
         let reading = board.read();
-        let edges = reading.edges_of(&id("STEP-60"));
+        let edges = reading.edges_of(&id("STEP-3"));
         for blocker in &blockers {
             assert!(
                 edges.iter().any(|edge| edge.to.id == id(blocker)),
