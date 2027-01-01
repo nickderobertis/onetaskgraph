@@ -335,7 +335,7 @@ fn schema_emits_a_bundle_covering_every_contract_root_and_plugin_config() {
     let bundle: serde_json::Value =
         serde_json::from_slice(&output.stdout).expect("schema output is valid JSON");
 
-    assert_eq!(bundle["version"], 85);
+    assert_eq!(bundle["version"], 86);
     // Version 85: an item a migration recorded as a document carries the title its tracker shows.
     let migrated = bundle["roots"]["StoredFormsMigrated"].to_string();
     assert!(migrated.contains(r#""title":"#), "{migrated}");

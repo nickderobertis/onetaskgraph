@@ -189,6 +189,12 @@ impl Engine {
     /// configured source — or answer with nothing — its source holds no such task — carries
     /// that in its own detail's `errors`, so one unreadable id never refuses the others, and a
     /// caller reads every failure from the same place.
+    ///
+    /// Each task of a source that projects metadata onto fields of its own carries what each
+    /// field held — [`Qualified::projected`], as a narrowed listing carries it — from the very
+    /// read that answered the task, and
+    /// [`TaskSource::projected_fields`](onetaskgraph_plugin_api::TaskSource::projected_fields)
+    /// answers the same for it afterwards: a caller checking a few tickets lists nothing.
     pub async fn task_details(&self, ids: &[GlobalId], comments: bool) -> TaskDetails {
         let mut details: Vec<Option<TaskDetail>> = vec![None; ids.len()];
         let mut named: Vec<&SourceName> = Vec::new();
@@ -301,7 +307,10 @@ impl Engine {
             };
             let qualified = GlobalId::new(source.name().clone(), id.native.clone());
             let mut response = Answer::new().one_response(source, found, |task| {
-                delivery::qualified_task(qualified, super::authored_task(source, task))
+                super::with_projected(
+                    source,
+                    delivery::qualified_task(qualified, super::authored_task(source, task)),
+                )
             });
             let comments = if commented && !response.items.is_empty() {
                 let walked = match first {

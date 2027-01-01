@@ -325,7 +325,10 @@ line — and `[]` from a source projecting nothing. A GitHub board answers it fr
 own field filter, `<field>:"<value>"` with the field named lowercased and each space written
 `-`, together with its `no:<field>` bucket, which holds an item the field index left out;
 every item is confirmed against its own field text, so GitHub's case-insensitive filter never
-widens the answer. Neither read is a page of the whole board.
+widens the answer. Neither read is a page of the whole board. A read of a task by its id —
+`task show`, `task show-many` and a linked engine's `Engine::task_details` — answers `projected`
+too on a source that projects a field, from that same read, so checking a few tickets' board
+fields lists nothing.
 
 `project list --search`, and `document list --search` without `--project P` — `--no-project`
 included — are the same board-scoped search, each candidate confirmed by its kind and by the

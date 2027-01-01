@@ -127,6 +127,34 @@ fn strip_versions(value: &mut Value) {
     }
 }
 
+/// How many tasks `document` reads with their comments: one alone, or one an alias of a batch.
+fn details_in(document: &str) -> usize {
+    if document == graphql::ISSUE_DETAIL_CACHED {
+        return 1;
+    }
+    graphql::unaliased(document).map_or(0, |(single, count)| {
+        if single == graphql::ISSUE_DETAIL_CACHED {
+            count
+        } else {
+            0
+        }
+    })
+}
+
+/// The id of every task `served` read with its comments, alone or in a batch.
+fn detailed(served: &[(String, Value)]) -> Vec<String> {
+    let id = |variables: &Value| variables["id"].as_str().unwrap_or_default().to_owned();
+    served
+        .iter()
+        .flat_map(|(document, variables)| match details_in(document) {
+            1 if document == graphql::ISSUE_DETAIL_CACHED => vec![id(variables)],
+            count => (0..count)
+                .map(|at| id(&graphql::alias_variables(variables, at)))
+                .collect(),
+        })
+        .collect()
+}
+
 /// Fill the entry `read` answers from at the token its item lists at, and hold the next read of
 /// it to sending nothing: what the journeys below start from.
 fn filled(cached: &Cached, read: &Read) -> String {
@@ -218,15 +246,15 @@ fn a_comments_copy_by_query_reads_only_the_task_whose_comments_moved() {
     ];
     let details = |sent: &[String]| {
         sent.iter()
-            .filter(|document| *document == graphql::ISSUE_DETAIL_CACHED)
-            .count()
+            .map(|document| details_in(document))
+            .sum::<usize>()
     };
     let (cold, sent) = cached.ok(&copy);
     assert_eq!(details(&sent), 4, "a cold copy loads each task: {sent:?}");
     let (warm, sent) = cached.ok(&copy);
     assert!(
         !sent.iter().any(|document| {
-            document == graphql::ISSUE_DETAIL_CACHED || document == graphql::ISSUE_RELATIONS_CACHED
+            details_in(document) > 0 || document == graphql::ISSUE_RELATIONS_CACHED
         }),
         "a warm copy reads no task's comments or edges: {sent:?}"
     );
@@ -235,12 +263,8 @@ fn a_comments_copy_by_query_reads_only_the_task_whose_comments_moved() {
     cached.workspace.add_comment("L-3", "A word on L-3.");
     let before = cached.workspace.served().len();
     let (moved, _) = cached.ok(&copy);
-    let loaded: Vec<Value> = cached.workspace.served()[before..]
-        .iter()
-        .filter(|(document, _)| document == graphql::ISSUE_DETAIL_CACHED)
-        .map(|(_, variables)| variables["id"].clone())
-        .collect();
-    assert_eq!(loaded, [json!("L-3")], "only the task whose comments moved");
+    let loaded = detailed(&cached.workspace.served()[before..]);
+    assert_eq!(loaded, ["L-3"], "only the task whose comments moved");
     let [on, off] = cached.on_and_off(&copy);
     assert_eq!(on.0, off.0, "what an uncached copy reads");
     assert_eq!(bare(moved), on.0.1);
@@ -374,11 +398,7 @@ fn a_comment_or_edge_read_its_token_cannot_vouch_for_is_never_kept_or_served() {
     for pass in 0..3 {
         let before = cached.workspace.served().len();
         cached.ok(&copy);
-        let mut loaded: Vec<String> = cached.workspace.served()[before..]
-            .iter()
-            .filter(|(document, _)| document == graphql::ISSUE_DETAIL_CACHED)
-            .map(|(_, variables)| variables["id"].as_str().unwrap_or_default().to_owned())
-            .collect();
+        let mut loaded = detailed(&cached.workspace.served()[before..]);
         loaded.sort();
         let expected: &[&str] = if pass == 0 {
             &["L-1", "L-2", "L-3", "L-4"]
@@ -908,10 +928,7 @@ fn a_copy_reading_a_later_page_of_comments_answers_what_an_uncached_copy_does() 
     ];
     for _ in 0..2 {
         let (_, sent) = cached.ok(&copy);
-        let pages = sent
-            .iter()
-            .filter(|document| *document == graphql::ISSUE_DETAIL_CACHED)
-            .count();
+        let pages: usize = sent.iter().map(|document| details_in(document)).sum();
         assert!(pages >= 2, "every copy walks past the first page: {sent:?}");
     }
     let [on, off] = cached.on_and_off(&copy);

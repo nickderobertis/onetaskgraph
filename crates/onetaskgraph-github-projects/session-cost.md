@@ -1456,3 +1456,34 @@ reported rather than modelled.
 
 **`session-cost.txt`**: requests stay **243**; the reconciliation of `SEARCH_BATCH` at its largest
 round goes 17,223 → **2,500** nodes, so the session goes 345,310 → **330,587**.
+
+## A listing naming no project finds its rows first, and what that moved
+
+A `project list` or `document list` naming no project read the whole board-scoped issue search, and
+a document list every page of the board beside it. A project list now finds its rows by their light
+fields — `graphql::LISTED_ITEMS`, then `LISTED_FORWARD`, `LISTED_BACKWARD` and `LISTED_SEARCH` where
+there is more, and `LISTED_BODIES` for what only a body tells — and a document list finds its own by
+what their bodies record, by `LISTED_NEWEST`, `LISTED_DOCUMENTS` and `LISTED_DOCUMENTS_PAGE`. Each
+reads only what its page holds, by `LISTED_DETAILS`; `listing.rs` says what each is for. `LISTED_BODIES` and `LISTED_DETAILS` read a fixed number of `node(id:)` slots rather than
+`nodes(ids:)`, whose every id GitHub counts as a node: a dry run on 2027-01-01 priced one id of it at
+1 and 101 nodes where this workspace's model says 0 and 100. A copy's repositories are read together
+by `REPOSITORIES`.
+
+**`session-cost.txt`**: requests go 242 → **253** and worst-case nodes 346,057 → **350,958**: the one
+listing the session makes, and the reconciliation of each of the ten documents.
+
+## One introspection for the whole schema, and the room it made
+
+The ten documents above each bring the reconciliation a probe, and a probe is a point: the
+credentialed session of 2027-01-01 billed 305 points against `github-live-session-points`' 304. Two
+of its parts asked for more requests than their answers need.
+
+- **The contract schema is one introspection rather than twelve.** GitHub's cap is on how often a
+  document selects `__Type.fields` and `__Type.inputFields`, and `__schema{types{…}}` selects each
+  once and reads every type. Asked on 2027-01-01, GitHub answered it at 1 point and 0 nodes, in
+  1.2 MB and about three seconds. Every name, input, payload, member and type signature is still
+  checked, from the same tables.
+- **The reconciliation reads the allowance off its own first and last answers**, which carried it
+  already, rather than by a request either side.
+
+**`session-cost.txt`**: requests go 253 → **240**, and no node moves.

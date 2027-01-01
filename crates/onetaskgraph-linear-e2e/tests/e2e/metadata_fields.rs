@@ -851,3 +851,87 @@ fn a_write_of_an_existing_item_holding_a_value_no_section_can_show_is_refused_ch
         assert_eq!(shown["metadata"][KEY], record(), "{kind}");
     }
 }
+
+/// A Linear workspace has no board and no field of its own: what `metadata_fields` shows is a
+/// section of the content, which no read takes a value from. So a read of a ticket by its id says
+/// of its fields what a listing narrowed by one does — that there are none — whether the cache
+/// stands in front of the source or not, and whatever a person made of the section since.
+#[test]
+fn a_read_of_a_ticket_answers_the_board_fields_a_narrowed_listing_does_which_linear_has_none_of() {
+    use onetaskgraph_plugin_api::{NativeId, PageRequest, SourceName, SourcePlugin as _};
+    for cache in [false, true] {
+        let setup = Setup::new(true);
+        let (id, _) = copied_task(&setup, "Prose.", &record());
+        let caching = format!("sources.linear.cache.enabled={cache}");
+        let target = format!("linear:{id}");
+        let read = || {
+            let (output, served) =
+                setup.run(&["--set", &caching, "task", "show-many", &target, "--json"]);
+            let answer: Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+            (answer["details"][0]["items"][0].clone(), served)
+        };
+        read();
+        let held = setup.workspace.long_form("tasks", &id).unwrap();
+        setup
+            .workspace
+            .edit_description(&id, &held.replace("`workstation-1`", "`edited by hand`"));
+        let (shown, served) = read();
+        assert!(
+            served.iter().all(|(query, _)| !query.contains("issues(")),
+            "cache {cache}: nothing is listed: {served:#?}"
+        );
+        let (output, _) = setup.run(&[
+            "--set",
+            &caching,
+            "task",
+            "list",
+            "--source",
+            "linear",
+            "--projected",
+            "orchestrator.follow-up/host=workstation-1",
+            "--json",
+        ]);
+        let listed: Value = serde_json::from_str(&stdout(&output)).expect("JSON");
+        assert_eq!(listed["items"][0]["id"], json!(target), "{listed}");
+        assert_eq!(listed["items"][0]["projected"], json!([]));
+        assert_eq!(shown["item"]["metadata"][KEY], record(), "{shown}");
+        assert!(
+            shown.get("projected").is_none(),
+            "a source projecting onto no field has none to answer: {shown}"
+        );
+
+        // The source itself, asked of the very ticket it has just read.
+        let environment = onetaskgraph_core::Environment::from_pairs([(
+            "XDG_CONFIG_HOME",
+            setup.sandbox.config_home().to_string_lossy().into_owned(),
+        )]);
+        let loaded = onetaskgraph_core::config::load(
+            &setup.sandbox.project(),
+            &environment,
+            &onetaskgraph_core::config::Layer::default(),
+        )
+        .expect("the configuration loads");
+        let name = SourceName::new("linear").expect("a name");
+        let source = onetaskgraph_linear::Plugin
+            .build(
+                &name,
+                loaded.config.sources()[&name].config(),
+                &loaded.secrets,
+            )
+            .expect("the source builds");
+        if cache {
+            source.attach_cache();
+        }
+        let ticket = NativeId(id.clone());
+        let page = PageRequest {
+            cursor: None,
+            limit: 10,
+        };
+        let answered = tokio::runtime::Runtime::new()
+            .expect("a runtime")
+            .block_on(source.get_task_details(std::slice::from_ref(&ticket), Some(&page)));
+        assert!(matches!(answered.as_slice(), [Ok(Some(_))]));
+        assert!(source.projected_locations().is_empty());
+        assert!(source.projected_fields(&ticket).is_empty());
+    }
+}

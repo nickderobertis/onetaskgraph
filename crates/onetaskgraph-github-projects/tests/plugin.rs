@@ -320,6 +320,9 @@ struct Item {
     /// issue this board created and `None` for every seeded one, which is answered as it
     /// always was.
     item_updated_at: Option<String>,
+    /// When the issue was created, where a test says: a listing's light rows otherwise answer the
+    /// order of the board, and a whole read nothing.
+    created_at: Option<&'static str>,
     comment_count: Option<u64>,
     relationship_events: Option<u64>,
     /// A label set this board answers one path with, instead of the one above.
@@ -383,6 +386,7 @@ impl Item {
             origin_value: true,
             updated_at: None,
             item_updated_at: None,
+            created_at: None,
             comment_count: None,
             relationship_events: None,
             path_labels: BTreeMap::new(),
@@ -390,6 +394,10 @@ impl Item {
             label_colors: BTreeMap::new(),
             selects: BTreeMap::new(),
         }
+    }
+    fn created_at(mut self, at: &'static str) -> Self {
+        self.created_at = Some(at);
+        self
     }
     /// Hold `text` in the text field `field_id`. See [`Item::texts`].
     fn holding_text(mut self, field_id: &str, text: &str) -> Self {
@@ -609,7 +617,7 @@ impl Item {
                 "title":self.title,
                 "body":self.body.clone().unwrap_or_default(),
                 "url":format!("https://github.example/{}", self.content_id),
-                "createdAt":null,"updatedAt":self.updated_at,"state":self.state,
+                "createdAt":self.created_at,"updatedAt":self.updated_at,"state":self.state,
                 "stateReason":self.state_reason,
                 "repository":self.repository.as_ref().map(|r| json!({"nameWithOwner":r})),
                 "parent":self.parent.as_ref().map(|id| json!({"id":id})),
@@ -2450,6 +2458,30 @@ fn answer(state: &Arc<Mutex<State>>, query: &str, variables: &Value) -> Value {
         );
         return json!({"node":{"__typename":"Issue","comments":comments}});
     }
+    if let Some(answer) = listed_items(&mut state, query, variables, asked) {
+        return answer;
+    }
+    if query == onetaskgraph_github_projects::graphql::REPOSITORIES {
+        let mut answer = serde_json::Map::new();
+        for slot in (0..).take_while(|slot| variables[format!("ask{slot}")].is_boolean()) {
+            if variables[format!("ask{slot}")] == true {
+                let slug = format!(
+                    "{}/{}",
+                    variables[format!("owner{slot}")].as_str().unwrap(),
+                    variables[format!("name{slot}")].as_str().unwrap()
+                );
+                answer.insert(
+                    format!("r{slot}"),
+                    if slug.ends_with("/missing") {
+                        Value::Null
+                    } else {
+                        json!({"id":repository_node_id(&slug),"nameWithOwner":slug})
+                    },
+                );
+            }
+        }
+        return Value::Object(answer);
+    }
     if query.contains("repository(owner:$owner,name:$name)") {
         // GitHub declares both arguments `String!`, so a lookup arriving without them is
         // a malformed request from the source under test, named rather than answered.
@@ -3069,6 +3101,218 @@ fn answer(state: &Arc<Mutex<State>>, query: &str, variables: &Value) -> Value {
     let root = if open_only { "openItems" } else { "owner" };
     json!({root:{"projectV2":{"id":"PVT_board","title":"Roadmap","fields":state.fields(),
         "items":{"nodes":nodes,"pageInfo":{"hasNextPage":end < visible,"endCursor":end.to_string()}}}}})
+}
+
+/// Each document a listing naming no project sends, answered over this board's items — or `None`
+/// for a document that is none of them. The index gaps GitHub leaves are the shared e2e board's to
+/// model; here every filter and the search know every item the connection lists.
+fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked) -> Option<Value> {
+    use onetaskgraph_github_projects::graphql;
+    let page = |name: &str| variables[name].as_u64().expect("a page size") as usize;
+    let at = |name: &str| {
+        variables[name]
+            .as_str()
+            .map(|cursor| cursor.parse::<usize>().expect("a numeric cursor"))
+    };
+    // Created in the order the board holds them, a second apart.
+    let created: std::collections::HashMap<String, String> = state
+        .items
+        .iter()
+        .enumerate()
+        .map(|(at, item)| {
+            let (minute, second) = (at / 60, at % 60);
+            (
+                item.content_id.clone(),
+                item.created_at.map_or_else(
+                    || format!("2026-01-01T00:{minute:02}:{second:02}Z"),
+                    str::to_owned,
+                ),
+            )
+        })
+        .collect();
+    // And added to it in that order.
+    let added: std::collections::HashMap<String, String> = state
+        .items
+        .iter()
+        .zip(1_u64..)
+        .map(|(item, at)| (item.item_id.clone(), at.to_string()))
+        .collect();
+    let light = |item: &Item| {
+        let created = &created[&item.content_id];
+        match item.typename {
+            "PullRequest" => json!({"__typename":"PullRequest"}),
+            "DraftIssue" => {
+                json!({"__typename":"DraftIssue","id":item.content_id,"createdAt":created})
+            }
+            _ => json!({"__typename":"Issue","id":item.content_id,"createdAt":created,
+                        "number":item.number,
+                        "parent":item.parent.as_ref().map(|id| json!({"id":id})),
+                        "subIssuesSummary":{"total":item.sub_issues}}),
+        }
+    };
+    let document = |item: &Item, options: &Value, searched: bool| {
+        if item.typename != "Issue" {
+            let mut row = light(item);
+            row["body"] = json!(item.body);
+            return row;
+        }
+        let mut row = json!({"__typename":"Issue","id":item.content_id,"body":item.body,
+                             "createdAt":created[&item.content_id],
+                             "parent":item.parent.as_ref().map(|id| json!({"id":id}))});
+        if searched {
+            row["projectItems"] = item.as_issue(options, asked)["projectItems"].clone();
+            for node in row["projectItems"]["nodes"].as_array_mut().expect("nodes") {
+                node["fullDatabaseId"] = json!(added[&item.item_id]);
+            }
+        }
+        row
+    };
+    let asks_for = |filter: &str, item: &Item| match filter {
+        "no:parent-issue" => item.parent.is_none(),
+        "is:issue" => item.typename == "Issue",
+        "is:draft" => item.typename == "DraftIssue",
+        other => panic!("a filter no listing sends: {other}"),
+    };
+    let searched = |state: &mut State, name: &str, row: &dyn Fn(&Item) -> Value| {
+        let search = variables[name].as_str().expect("a search").to_owned();
+        state.searches.push(search.clone());
+        let holds =
+            |item: &Item, text: &str| item.body.as_deref().is_some_and(|body| body.contains(text));
+        let wanted = search
+            .strip_prefix("project:octo-org/7 is:issue ")
+            .and_then(|rest| rest.split_once("sort:created-"));
+        let (wanted, order) =
+            wanted.unwrap_or_else(|| panic!("a search no listing sends: {search}"));
+        let visible = state.items.len().saturating_sub(state.lagging_reads);
+        let mut matched: Vec<Value> = state.items[..visible]
+            .iter()
+            .filter(|item| item.listed && item.typename == "Issue")
+            .filter(|item| match wanted.trim_end() {
+                "" => true,
+                "no:parent-issue" => item.parent.is_none(),
+                "\"onetaskgraph.title_template\" in:body" => {
+                    holds(item, "onetaskgraph.title_template")
+                }
+                "NOT \"onetaskgraph.metadata\" in:body" => !holds(item, "onetaskgraph.metadata"),
+                other => panic!("a search no listing sends: {other}"),
+            })
+            .map(row)
+            .collect();
+        if order == "desc" {
+            matched.reverse();
+        }
+        let from = if name == "search" { at("after") } else { None }.unwrap_or(0);
+        let end = (from + page("first")).min(matched.len());
+        json!({"issueCount":matched.len(),"nodes":matched[from.min(end)..end],
+               "pageInfo":{"hasNextPage":end < matched.len(),"endCursor":end.to_string()}})
+    };
+    let listed = state
+        .items_connection_behind_from
+        .unwrap_or(state.items.len())
+        .min(state.items.len())
+        .saturating_sub(state.lagging_reads);
+    let shown: Vec<Item> = state.items[..listed]
+        .iter()
+        .filter(|item| item.listed && item.on_this_board)
+        .cloned()
+        .collect();
+    let rows = |items: &[&Item]| -> Vec<Value> {
+        items
+            .iter()
+            .map(|item| {
+                json!({"id":item.item_id,"fullDatabaseId":added[&item.item_id],
+                       "content":light(item)})
+            })
+            .collect()
+    };
+    let answered = |name: &str| -> Vec<&Item> {
+        let filter = variables[name].as_str().expect("a filter");
+        shown.iter().filter(|item| asks_for(filter, item)).collect()
+    };
+    let forward = |kept: &[&Item], from: usize| {
+        let end = (from + page("first")).min(kept.len());
+        json!({"totalCount":kept.len(),"nodes":rows(&kept[from.min(end)..end]),
+               "pageInfo":{"hasNextPage":end < kept.len(),"endCursor":end.to_string()}})
+    };
+    Some(match query {
+        graphql::LISTED_ITEMS => {
+            let newest: Vec<&Item> = shown
+                .iter()
+                .skip(shown.len().saturating_sub(page("first")))
+                .collect();
+            json!({"listedItems":{"projectV2":{"id":"PVT_board",
+                       "matching":forward(&answered("filter"), 0),
+                       "newest":{"nodes":rows(&newest)}}},
+                   "search":searched(state, "search", &light)})
+        }
+        graphql::LISTED_NEWEST => {
+            let newest: Vec<Value> = shown[shown.len().saturating_sub(page("first"))..]
+                .iter()
+                .map(|item| {
+                    json!({"id":item.item_id,"fullDatabaseId":added[&item.item_id],
+                                  "content":document(item, &Value::Null, false)})
+                })
+                .collect();
+            json!({"listedItems":{"projectV2":{"id":"PVT_board",
+                "issues":{"totalCount":answered("issues").len()},
+                "drafts":forward(&answered("drafts"), 0),
+                "newest":{"nodes":newest}}}})
+        }
+        graphql::LISTED_DOCUMENTS | graphql::LISTED_DOCUMENTS_PAGE => {
+            let options = state.options();
+            let row = |item: &Item| document(item, &options, true);
+            let mut answer = json!({"search":searched(state, "search", &row)});
+            if query == graphql::LISTED_DOCUMENTS {
+                answer["unslotted"] = searched(state, "unslotted", &row);
+                answer["indexed"] = searched(state, "indexed", &light);
+            }
+            answer
+        }
+        graphql::LISTED_FORWARD => json!({"listedItems":{"projectV2":{"id":"PVT_board",
+            "items":forward(&answered("filter"), at("after").expect("a cursor"))}}}),
+        graphql::LISTED_BACKWARD => {
+            let kept = answered("filter");
+            let end = at("before").unwrap_or(kept.len());
+            let start = end.saturating_sub(page("first"));
+            json!({"listedItems":{"projectV2":{"id":"PVT_board","items":{
+                "nodes":rows(&kept[start..end]),
+                "pageInfo":{"hasPreviousPage":start > 0,"startCursor":start.to_string()}}}}})
+        }
+        graphql::LISTED_SEARCH => json!({"search":searched(state, "search", &light)}),
+        graphql::LISTED_BODIES | graphql::LISTED_DETAILS => {
+            let options = state.options();
+            let bodies = query == graphql::LISTED_BODIES;
+            let mut answer = serde_json::Map::new();
+            for slot in (0..).take_while(|slot| variables[format!("send{slot}")].is_boolean()) {
+                if variables[format!("send{slot}")] == false {
+                    continue;
+                }
+                let id = variables[format!("id{slot}")].as_str().expect("an id");
+                let held = state.items.iter().find(|item| {
+                    id == if bodies {
+                        &item.content_id
+                    } else {
+                        &item.item_id
+                    }
+                });
+                answer.insert(
+                    format!("i{slot}"),
+                    match held {
+                        None => Value::Null,
+                        Some(item) if bodies => json!({"__typename":"Issue","id":item.content_id,
+                            "body":item.body.clone().unwrap_or_default()}),
+                        Some(item) => json!({"__typename":"ProjectV2Item","id":item.item_id,
+                            "fullDatabaseId":added[&item.item_id],
+                            "updatedAt":item.item_updated_at,
+                            "fieldValues":item.field_values(&options),
+                            "content":item.content(asked)}),
+                    },
+                );
+            }
+            Value::Object(answer)
+        }
+        _ => return None,
+    })
 }
 
 /// The far ends a dependency read selects, each as the `Related` fragment reads one.
@@ -4100,20 +4344,20 @@ async fn the_committed_board_fixture_maps_to_two_projects_their_tasks_an_orphan_
             .iter()
             .map(|project| project.id.0.as_str())
             .collect::<Vec<_>>(),
-        ["I_plan", "I_next"],
+        ["I_next", "I_plan"],
         "an issue with sub-issues and an issue carrying the kind marker are both projects"
     );
     assert_eq!(
-        projects.items[0].content.as_deref(),
+        projects.items[1].content.as_deref(),
         Some("the delivery plan")
     );
-    assert_eq!(projects.items[0].metadata["caller.enabled"], json!(true));
+    assert_eq!(projects.items[1].metadata["caller.enabled"], json!(true));
     assert_eq!(
-        projects.items[0].repositories,
+        projects.items[1].repositories,
         vec![Repository::try_from("github.com/acme/work".to_owned()).unwrap()]
     );
     assert_eq!(
-        projects.items[0].status,
+        projects.items[1].status,
         status(StatusCategory::InProgress, "In Progress")
     );
 
@@ -4197,7 +4441,9 @@ fn committed_server() -> String {
                 .unwrap()
                 .as_array()
                 .unwrap();
-            let body = if query.contains("search(query:$search") {
+            let body = if let Some(listed) = committed_listing(&board, query, variables) {
+                json!({ "data": listed })
+            } else if query.contains("search(query:$search") {
                 let search = variables["search"].as_str().expect("a search query");
                 let wanted = IssueSearch::parse(
                     search
@@ -4258,6 +4504,57 @@ fn committed_server() -> String {
         }
     });
     format!("http://{address}/graphql")
+}
+
+/// What a listing naming no project reads, answered from the committed board's own items — whose
+/// every project is one of its items filed under nothing — or `None` for any other document.
+fn committed_listing(board: &Value, query: &str, variables: &Value) -> Option<Value> {
+    use onetaskgraph_github_projects::graphql;
+    let items = board
+        .pointer("/data/owner/projectV2/items/nodes")?
+        .as_array()?
+        .iter()
+        .zip(1_u64..)
+        .map(|(node, at)| {
+            let mut node = node.clone();
+            node["fullDatabaseId"] = json!(at.to_string());
+            node
+        })
+        .collect::<Vec<Value>>();
+    if query == graphql::LISTED_ITEMS {
+        assert_eq!(variables["filter"], "no:parent-issue");
+        let unfiled: Vec<&Value> = items
+            .iter()
+            .filter(|node| node.pointer("/content/parent").is_none_or(Value::is_null))
+            .collect();
+        let ended = json!({"hasNextPage":false,"endCursor":null});
+        return Some(json!({
+            "listedItems":{"projectV2":{"id":"PVT_board",
+                "matching":{"totalCount":unfiled.len(),"nodes":unfiled,"pageInfo":ended},
+                "newest":{"nodes":items}}},
+            "search":{"issueCount":0,"nodes":[],"pageInfo":ended}}));
+    }
+    let named = match query {
+        graphql::LISTED_BODIES => "/content/id",
+        graphql::LISTED_DETAILS => "/id",
+        _ => return None,
+    };
+    let mut answer = serde_json::Map::new();
+    for slot in (0..).take_while(|slot| variables[format!("send{slot}")] == true) {
+        let held = items
+            .iter()
+            .find(|node| node.pointer(named) == Some(&variables[format!("id{slot}")]))
+            .expect("an item this board listed");
+        answer.insert(
+            format!("i{slot}"),
+            if query == graphql::LISTED_BODIES {
+                held["content"].clone()
+            } else {
+                held.clone()
+            },
+        );
+    }
+    Some(Value::Object(answer))
 }
 
 async fn selected_tasks(source: &dyn TaskSource, query: &TaskQuery) -> Vec<String> {
@@ -5132,7 +5429,7 @@ async fn the_work_one_projects_read_does_is_that_projects_size_and_not_the_board
 }
 
 #[tokio::test]
-async fn the_projects_a_board_holds_come_from_a_search_scoped_to_it_and_not_from_its_items() {
+async fn the_projects_a_board_holds_come_from_a_narrowed_listing_and_not_from_its_items() {
     // An orphan task is on this board too, so `parent` really is doing the work of telling
     // a project from a task: GitHub accepts `-has:parent` as a search qualifier and
     // silently ignores it, which is why the discriminator cannot live in the search.
@@ -5147,7 +5444,7 @@ async fn the_projects_a_board_holds_come_from_a_search_scoped_to_it_and_not_from
 
     assert_eq!(
         selected_projects(source.as_ref(), &ProjectQuery::default()).await,
-        ["I_p1", "I_p2"],
+        ["I_p2", "I_p1"],
         "the issues with no parent and sub-issues of their own, and not the loose one"
     );
     assert_eq!(
@@ -5157,8 +5454,8 @@ async fn the_projects_a_board_holds_come_from_a_search_scoped_to_it_and_not_from
     );
     assert_eq!(
         items.searches(),
-        ["project:octo-org/7 is:issue"],
-        "one search, scoped to the configured board"
+        ["project:octo-org/7 is:issue no:parent-issue sort:created-desc"],
+        "one search, scoped to the configured board, for what its items are behind on"
     );
 }
 
@@ -5228,8 +5525,8 @@ async fn a_read_taken_straight_after_a_write_answers_with_what_was_written() {
 
     assert_eq!(
         selected_projects(source.as_ref(), &ProjectQuery::default()).await,
-        ["I_p1", created.0.as_str()],
-        "the project this run wrote is reported though the search cannot see it yet"
+        [created.0.as_str(), "I_p1"],
+        "the project this run wrote is reported, the newest, though the search cannot see it yet"
     );
     assert!(
         !fixture.searches().is_empty(),
@@ -5479,7 +5776,10 @@ async fn a_board_of_more_than_one_page_of_projects_and_of_tasks_is_read_complete
     let listed = selected_projects(many.as_ref(), &ProjectQuery::default()).await;
     assert_eq!(listed.len(), 10, "the caller asked for a page of ten");
     assert!(
-        fixture.requests("search") >= 2,
+        fixture
+            .documents()
+            .iter()
+            .any(|document| document.contains("after:$after,query:$filter")),
         "a board of 140 projects is two pages of GitHub's own maximum"
     );
 
@@ -5656,7 +5956,7 @@ async fn every_predicate_a_project_query_carries_is_applied() {
 
     for (expected, query) in [
         (
-            vec!["P_engine", "P_docs"],
+            vec!["P_docs", "P_engine"],
             query(none.clone(), vec![], None),
         ),
         (
@@ -5676,7 +5976,7 @@ async fn every_predicate_a_project_query_carries_is_applied() {
             query(none.clone(), vec![StatusCategory::InProgress], None),
         ),
         (
-            vec!["P_engine", "P_docs"],
+            vec!["P_docs", "P_engine"],
             query(
                 none.clone(),
                 vec![StatusCategory::Todo, StatusCategory::InProgress],
@@ -5895,7 +6195,7 @@ async fn every_arm_of_the_project_or_task_rule_decides_the_same_way() {
             .iter()
             .map(|project| project.id.0.clone())
             .collect::<Vec<_>>(),
-        ["I_subs", "I_marked"]
+        ["I_marked", "I_subs"]
     );
     assert_eq!(
         source
@@ -15306,44 +15606,24 @@ fn answer_a_label_call(
 /// per-budget figures, filled from the `x-ratelimit-*` headers a credentialed session's
 /// responses carry, which the required check's live run prints.
 ///
-/// The introspection batch stays under GitHub's cap, and stays complete.
+/// The introspection document stays under GitHub's cap, and reads every kind of member.
 ///
 /// Only a credentialed run meets that cap — the loopback board answers whatever it is
 /// asked — and going over costs the whole request rather than part of the answer, so the
-/// shape is held here. Complete matters as much: a batch that stayed under the cap by
-/// dropping a type would verify less while looking cheaper. The cap itself comes from
-/// [`journey::INTROSPECTION_FIELD_LIMIT`].
+/// shape is held here. A list it stopped selecting would leave types unverified, so each is held
+/// to being there too. The cap itself comes from [`journey::INTROSPECTION_FIELD_LIMIT`].
 #[test]
 fn no_introspection_document_selects_a_capped_field_more_often_than_github_allows() {
-    let documents = journey::contract_schema_documents();
-    for (index, document) in documents.iter().enumerate() {
-        for capped in ["fields{", "inputFields{"] {
-            let used = document.matches(capped).count();
-            assert!(
-                used <= journey::INTROSPECTION_FIELD_LIMIT,
-                "introspection document {index} selects `{capped}` {used} times; GitHub refuses the whole request above {}:\n{document}",
-                journey::INTROSPECTION_FIELD_LIMIT
-            );
-        }
-    }
-
-    let selected = documents.concat();
-    for (type_name, input, _) in journey::CONTRACT_TYPES {
-        let selection = if input { "inputFields" } else { "fields" };
-        let root = format!("{type_name}:__type(name:\"{type_name}\"){{{selection}");
-        assert_eq!(
-            selected.matches(&root).count(),
-            1,
-            "{type_name} must be asked about exactly once across the batch"
+    let document = journey::CONTRACT_SCHEMA_DOCUMENT;
+    for selected in [" fields{", " inputFields{", "args{", "enumValues{"] {
+        let used = document.replace('}', "} ").matches(selected).count();
+        assert!(
+            (1..=journey::INTROSPECTION_FIELD_LIMIT).contains(&used),
+            "the introspection document selects `{selected}` {used} times; GitHub refuses the \
+             whole request above {}:\n{document}",
+            journey::INTROSPECTION_FIELD_LIMIT
         );
     }
-    assert_eq!(
-        selected
-            .matches("Mutation:__type(name:\"Mutation\"){fields")
-            .count(),
-        1,
-        "and the Mutation root exactly once too"
-    );
 }
 
 /// The two delete mutations the pinned schema carries are exactly what the credentialed lane
@@ -20026,13 +20306,136 @@ async fn a_project_or_document_text_with_no_searchable_words_is_refused_before_a
             .await,
         Vec::<String>::new()
     );
-    assert_eq!(fixture.searches(), ["project:octo-org/7 is:issue"]);
+    assert_eq!(
+        fixture.searches(),
+        ["project:octo-org/7 is:issue no:parent-issue sort:created-desc"]
+    );
     let fixture = board_with_documents();
     let documents = source(&fixture);
     TextSearch::documents(ProjectFilter::Any, "   ", TextFields::Title)
         .selected(documents.as_ref())
         .await;
-    assert_eq!(fixture.requests("board"), 1);
+    assert_eq!(
+        fixture.searches(),
+        [
+            "project:octo-org/7 is:issue \"onetaskgraph.title_template\" in:body sort:created-desc",
+            "project:octo-org/7 is:issue NOT \"onetaskgraph.metadata\" in:body sort:created-desc",
+            "project:octo-org/7 is:issue sort:created-desc",
+        ]
+    );
+    assert_eq!(fixture.board_item_reads(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_document_on_more_boards_than_a_search_names_is_listed_and_one_off_this_board_is_not() {
+    let fixture = board(vec![
+        Item::issue("I_plan", "Engine").sub_issues(1),
+        design("I_everywhere", "On every board").also_on(&[1, 2, 3, 4]),
+        design("I_gone", "Taken off this board").only_on(&[1, 2, 3, 4]),
+        design("I_here", "Here"),
+    ]);
+    let listed = source(&fixture)
+        .query_documents(&DocumentQuery::default(), &page(10))
+        .await
+        .expect("the board answers a document query");
+    let titles: Vec<&str> = listed
+        .items
+        .iter()
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(titles, ["On every board", "Here"]);
+}
+
+#[tokio::test]
+async fn a_listing_repeated_after_a_write_through_the_same_source_answers_what_was_written() {
+    let fixture = board(vec![
+        Item::issue("I_plan", "Engine").sub_issues(2).status("Todo"),
+        design("I_kept", "Kept").parent("I_plan"),
+        design("I_turned", "Turned into a task").parent("I_plan"),
+    ]);
+    let source = source(&fixture);
+    let titles = async || -> Vec<String> {
+        source
+            .query_documents(&DocumentQuery::default(), &page(10))
+            .await
+            .expect("the board lists its documents")
+            .items
+            .into_iter()
+            .map(|document| document.title)
+            .collect()
+    };
+    assert_eq!(titles().await, ["Kept", "Turned into a task"]);
+
+    // One of the two is written again as a task, through the source that listed it.
+    source
+        .write_task(&ItemWrite {
+            target: Some(NativeId("I_turned".to_owned())),
+            item: task("I_turned", "Now work", status(StatusCategory::Todo, "Todo")),
+            depends_on: vec![],
+        })
+        .await
+        .expect("the write lands");
+    let searched = fixture.searches();
+    assert_eq!(titles().await, ["Kept"]);
+    assert_eq!(
+        fixture.searches(),
+        searched,
+        "its rows are found once a command"
+    );
+}
+
+#[tokio::test]
+async fn an_item_written_into_a_listed_kind_takes_its_place_in_it_and_a_deleted_one_leaves_it() {
+    let fixture = board(vec![
+        design("I_1", "First"),
+        Item::issue("I_2", "Work")
+            .status("Todo")
+            .created_at("2026-02-02T00:00:00Z"),
+        design("I_3", "Last"),
+        Item::issue("I_4", "Older plan")
+            .sub_issues(1)
+            .created_at("2026-02-01T00:00:00Z"),
+        Item::issue("I_5", "Newer plan")
+            .sub_issues(1)
+            .created_at("2026-02-03T00:00:00Z"),
+    ]);
+    let source = source(&fixture);
+    let documents = async || selected_documents(source.as_ref(), &DocumentQuery::default()).await;
+    let projects = async || selected_projects(source.as_ref(), &ProjectQuery::default()).await;
+    assert_eq!(documents().await, ["I_1", "I_3"]);
+    assert_eq!(projects().await, ["I_5", "I_4"]);
+
+    // The task between them is written as a document, and then as a project.
+    let target = Some(NativeId("I_2".to_owned()));
+    source
+        .write_document(&ItemWrite {
+            target: target.clone(),
+            item: document("I_2", "Now a document"),
+            depends_on: vec![],
+        })
+        .await
+        .expect("the write lands");
+    assert_eq!(
+        documents().await,
+        ["I_1", "I_2", "I_3"],
+        "the board's order"
+    );
+    source
+        .write_project(&ItemWrite {
+            target,
+            item: project("I_2", "Now a plan", status(StatusCategory::Todo, "Todo")),
+            depends_on: vec![],
+        })
+        .await
+        .expect("the write lands");
+    assert_eq!(documents().await, ["I_1", "I_3"]);
+    assert_eq!(projects().await, ["I_5", "I_2", "I_4"], "the newest first");
+
+    let id = |id: &str| NativeId(id.to_owned());
+    source.delete_document(&id("I_1")).await.expect("deleted");
+    source.delete_project(&id("I_5")).await.expect("deleted");
+    assert_eq!(documents().await, ["I_3"]);
+    assert_eq!(projects().await, ["I_2", "I_4"]);
 }
 
 #[tokio::test]
@@ -22099,15 +22502,6 @@ fn the_pinned_field_type_is_the_one_the_live_lane_introspects() {
             .unwrap_or_else(|| panic!("the pinned schema declares no {enum_name}"));
         assert_eq!(pinned_members, members.to_vec(), "{enum_name}");
     }
-    // And the members are asked of GitHub, once, without a request of their own.
-    let documents = journey::contract_schema_documents();
-    assert_eq!(
-        documents
-            .concat()
-            .matches("ProjectV2FieldType:__type(name:\"ProjectV2FieldType\"){enumValues{name}}")
-            .count(),
-        1
-    );
 }
 
 #[tokio::test]

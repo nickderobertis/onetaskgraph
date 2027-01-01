@@ -153,14 +153,24 @@ pub struct Qualified<T> {
     pub id: GlobalId,
     /// The item as its source reported it, unchanged.
     pub item: T,
-    /// What each field the source projects a metadata location onto held when the listing
-    /// that answered this task read it, one per projection in configuration order. Present on
-    /// every task a listing narrowed by a projected field answers — `[]` from a source
-    /// projecting nothing — and on every task a projecting source's listing answers; left out
-    /// of every other item.
+    /// What each field the source projects a metadata location onto held when the read that
+    /// answered this task found it, one per projection in configuration order. Present on every
+    /// task a listing narrowed by a projected field answers — `[]` from a source projecting
+    /// nothing — and on every task a projecting source's listing or a read of it by its id
+    /// answers; left out of every other item.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     // llmlint: ignore[invalid_states_unrepresentable] Absent and empty are two answers, not one: `None` is an item whose projections nobody asked for (a project, a search hit, a listing of a source projecting nothing that named no projected field), and `Some([])` a task a projected narrowing was asked of on a source projecting nothing. Folding them would print `[]` on every item of every listing, or drop the member a narrowed listing states it carries.
     pub projected: Option<Vec<ProjectedField>>,
+}
+
+/// `task` as a read of it by its id answers it: carrying, where `source` projects metadata onto
+/// fields of its own, what each field held on that read.
+fn with_projected(source: &ResolvedSource, mut task: Qualified<Task>) -> Qualified<Task> {
+    let source = source.source();
+    if !source.projected_locations().is_empty() {
+        task.projected = Some(source.projected_fields(&task.item.id));
+    }
+    task
 }
 
 /// One dependency edge with both ends qualified.
@@ -3502,7 +3512,7 @@ impl Engine {
             .map(|found| found.map(|task| authored_task(source, task)));
         let qualified = GlobalId::new(source.name().clone(), id.native.clone());
         answer.one(source, found, |task| {
-            delivery::qualified_task(qualified, task)
+            with_projected(source, delivery::qualified_task(qualified, task))
         })
     }
 

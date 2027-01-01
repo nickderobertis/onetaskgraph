@@ -12,9 +12,13 @@
 //! change having moved past its hold. The 40 replies themselves are written outside what is
 //! counted: one per comment a person wrote, they are no store call this cycle makes.
 //!
-//! `measure_linear_requests_per_follow_up_cycle` records the figure for the
+//! The cycle is walked twice, over two stores alike but for one setting: once with the team's
+//! cache on, as a host that reads one team all day runs it, and once with it off. Each walk
+//! asserts the same answers.
+//!
+//! `measure_linear_requests_per_follow_up_cycle` records the larger of the two for the
 //! `linear-requests-per-follow-up-cycle` budget, with each call's lookup, read and mutation
-//! requests apart.
+//! requests apart, both ways.
 
 use std::path::{Path, PathBuf};
 
@@ -41,7 +45,8 @@ fn issue(id: &str, title: &str, metadata: Value) -> Value {
 }
 
 impl Cycle {
-    fn new() -> Self {
+    /// The store, the team's source behind the store's cache when `cached`.
+    fn new(cached: bool) -> Self {
         let sandbox = Sandbox::new();
         let mut tasks = Vec::new();
         for at in 0..400 {
@@ -91,7 +96,7 @@ impl Cycle {
         }
         sandbox.project_document(&document(&json!({
             "drafts": {"plugin": "local-md", "config": {"root": drafts}},
-            "team": {"plugin": "linear", "config": config},
+            "team": {"plugin": "linear", "config": config, "cache": {"enabled": cached}},
         })));
         let batches = sandbox.subdirectory("batches");
         Self {
@@ -155,9 +160,9 @@ struct Batch {
     updates: String,
 }
 
-/// The cycle, walked once and asserted on, and each measured call.
-pub(crate) fn walk() -> Vec<(&'static str, Phase)> {
-    let cycle = Cycle::new();
+/// The cycle, walked once with the cache on or off and asserted on, and each measured call.
+fn walk(cached: bool) -> Vec<(&'static str, Phase)> {
+    let cycle = Cycle::new(cached);
     // Four tickets were copied before, and are bound at the versions that copy answered.
     let earlier = cycle.json(
         &[
@@ -462,27 +467,37 @@ fn run_batch(
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The budget's own journey, in this crate's `test` target whose telemetry the budget reads, as every `measure_*` journey here is.
 #[test]
 fn measure_linear_requests_per_follow_up_cycle() {
-    let calls = walk();
-    let total: usize = calls.iter().map(|(_, phase)| phase.total()).sum();
-    let part = |prefix: &str| -> usize {
-        calls
-            .iter()
-            .filter(|(name, _)| name.starts_with(prefix))
-            .map(|(_, phase)| phase.total())
-            .sum()
+    let walked = |cached: bool| {
+        let calls = walk(cached);
+        let total: usize = calls.iter().map(|(_, phase)| phase.total()).sum();
+        let part = |prefix: &str| -> usize {
+            calls
+                .iter()
+                .filter(|(name, _)| name.starts_with(prefix))
+                .map(|(_, phase)| phase.total())
+                .sum()
+        };
+        let detail = format!(
+            "{total} requests with the cache {} — the batch {}, its retry {}, the pass {}, the \
+             repeated pass {}: {}",
+            if cached { "on" } else { "off" },
+            part("batch:"),
+            part("retry:"),
+            part("pass:"),
+            part("repeated pass:"),
+            calls
+                .iter()
+                .map(|(name, phase)| phase.render(name))
+                .collect::<Vec<_>>()
+                .join("; ")
+        );
+        (total, detail)
     };
-    let detail = format!(
-        "{total} requests over the cycle — the batch {}, its retry {}, the pass {}, the repeated \
-         pass {}: {}",
-        part("batch:"),
-        part("retry:"),
-        part("pass:"),
-        part("repeated pass:"),
-        calls
-            .iter()
-            .map(|(name, phase)| phase.render(name))
-            .collect::<Vec<_>>()
-            .join("; ")
+    let (on, with_cache) = walked(true);
+    let (off, without_cache) = walked(false);
+    record(
+        "linear-requests-per-follow-up-cycle",
+        on.max(off),
+        &format!("{with_cache}. {without_cache}"),
     );
-    record("linear-requests-per-follow-up-cycle", total, &detail);
 }

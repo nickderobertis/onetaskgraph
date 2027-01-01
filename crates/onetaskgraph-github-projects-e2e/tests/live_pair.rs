@@ -613,8 +613,9 @@ fn run_pair(scenario: &str) {
         // the read by issue reference of `task status complete` and the aliased search of `task
         // find`, the two relation reads, the people an assignee write names and the read of a
         // listing narrowed by a projected field among them, and the read of the login the token
-        // signs in as, which trusts a hosted approval comment.
-        assert!(said.contains("36 documents agreed"), "{said}");
+        // signs in as, which trusts a hosted approval comment — and the nine reads of a listing
+        // naming no project and the batched read of a copy's repositories.
+        assert!(said.contains("46 documents agreed"), "{said}");
         assert!(!outputs[1].status.success());
         assert!(
             String::from_utf8_lossy(&outputs[1].stderr)
@@ -651,17 +652,18 @@ fn run_pair(scenario: &str) {
         // names, `OPEN_ITEMS`, the board's open items, and `FIELD_ITEMS`, its items under a
         // projected field's filter, and `VIEWER_LOGIN`, the login a hosted approval comment's
         // author is trusted by, and `DOCUMENT_COMMENTS`, the batched document approvals,
-        // among them.
-        assert_eq!(probes.len(), 39);
+        // the nine `LISTED_*` reads of a listing naming no project, and `REPOSITORIES`, the
+        // repositories a copy creates in, among them.
+        assert_eq!(probes.len(), 47);
         assert_eq!(
-            probes[1].outcome,
+            probes[0].outcome,
             if scenario == "aliases" {
                 onetaskgraph_github_live::quota::Outcome::GraphqlError
             } else {
                 onetaskgraph_github_live::quota::Outcome::Success
             }
         );
-        assert_eq!(probes[2].attempt, 2);
+        assert_eq!(probes[1].attempt, 2);
         assert!(probes.iter().any(|call| matches!(
             call.charge,
             onetaskgraph_github_live::quota::Charge::Unavailable { .. }

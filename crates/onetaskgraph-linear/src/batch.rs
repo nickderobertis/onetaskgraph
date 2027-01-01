@@ -19,8 +19,13 @@
 //!   rest are sent together again. Nothing of the refused document landed, so no write — a
 //!   comment included — is ever sent twice.
 //!
-//! A source the store's cache stands in front of reads with documents of their own, which this
-//! does not batch: it answers each item as the single-item method does.
+//! A source the store's cache stands in front of reads each item with a document of its own,
+//! which carries what a change token's parts are read from, and that document is batched exactly
+//! as the plain one is, so what a batch answers and what the cache keeps of it are what each
+//! read alone would have left. A copy's read ahead is the one exception: it is not made there.
+//!
+//! A batch of searches, of issues or of issues with their comments is sent at most [`READ_BATCH`]
+//! to a document, which keeps each inside both of the limits Linear puts on a single query.
 
 use onetaskgraph_plugin_api::{
     BatchAnswer, BatchComment, BatchUpdate, Comment, NativeId, Page, PageRequest, SourceError,
@@ -80,6 +85,16 @@ pub(crate) enum AliasedEach {
 
 /// The most creates one aliased `issueCreate` document carries.
 pub(crate) const CREATE_BATCH: usize = 25;
+
+/// The most reads one aliased document carries: the searches of a batch, or the issues of one.
+///
+/// Linear refuses a query over 10,000 complexity points, and one over 15,000 tokens. Put to the
+/// sandbox workspace on 2027-01-01, a listing with the cache's token parts — the dearest read
+/// batched here — was priced at 61 points an alias whatever it asked for and whatever it
+/// answered: twenty at 1,222, and a hundred, answering 2,100 issues in 5 seconds, at 6,111. A
+/// hundred and sixty were refused for their tokens. Fifty stay under a third of the complexity
+/// and about half of the tokens, which leaves room for a selection to grow.
+pub(crate) const READ_BATCH: usize = 50;
 
 /// One create `write_tasks` gathered: the write, the variables its `issueCreate` is sent, the
 /// id it is sent under when its key chooses one, and the relations it writes once it exists.
@@ -183,8 +198,8 @@ impl LinearSource {
         }
     }
 
-    /// Whether this source batches reads with `single` as it is — not when the store's cache
-    /// stands in front of it and reads with documents of its own.
+    /// Whether this source sends `single` as it is — not when the store's cache stands in front
+    /// of it and reads with documents of its own, which a copy's read ahead does not compose.
     fn batches(&self, single: &'static str) -> bool {
         self.read_document(single) == single
     }
@@ -201,7 +216,7 @@ impl LinearSource {
         &self,
         ids: &[NativeId],
     ) -> Result<Vec<Result<Option<Held>, SourceError>>, SourceError> {
-        if ids.len() < 2 || !self.batches(graphql::ISSUE) {
+        if ids.len() < 2 {
             let mut read = Vec::with_capacity(ids.len());
             for id in ids {
                 read.push(self.issue_held(id, Read::Load).await);
@@ -211,17 +226,25 @@ impl LinearSource {
         let mut read: Vec<Option<Result<Option<Held>, SourceError>>> =
             (0..ids.len()).map(|_| None).collect();
         let mut pending: Vec<usize> = (0..ids.len()).collect();
+        let document = self.read_document(graphql::ISSUE);
         while !pending.is_empty() {
-            let each: Vec<Value> = pending.iter().map(|at| json!({"id": ids[*at].0})).collect();
-            match self.send_aliased_each(graphql::ISSUE, &each).await? {
+            let asked = pending.len().min(READ_BATCH);
+            let each: Vec<Value> = pending[..asked]
+                .iter()
+                .map(|at| json!({"id": ids[*at].0}))
+                .collect();
+            match self.send_aliased_each(document, &each).await? {
                 AliasedEach::Answered(values) => {
-                    for (at, value) in pending.iter().zip(values) {
-                        read[*at] = Some(
+                    for (at, value) in pending.drain(..asked).zip(values) {
+                        read[at] = Some(
                             value
                                 .and_then(|value| {
-                                    issue_of_asked(value, &ids[*at], "reading issues together")
+                                    issue_of_asked(value, &ids[at], "reading issues together")
                                 })
                                 .and_then(|value| {
+                                    if !value.is_null() {
+                                        self.remember_context(&ids[at], &value);
+                                    }
                                     Ok(optional(&json!({"issue": value}), "issue", |v| {
                                         Ok((
                                             map_task(
@@ -238,7 +261,6 @@ impl LinearSource {
                                 }),
                         );
                     }
-                    pending.clear();
                 }
                 AliasedEach::Refused(refused, refusal) => {
                     let at = pending.remove(refused);
@@ -1022,23 +1044,25 @@ impl LinearSource {
         ids: &[NativeId],
         page: &PageRequest,
     ) -> Option<Vec<Result<Option<TaskDetailRead>, SourceError>>> {
-        if ids.len() < 2 || !self.batches(graphql::ISSUE_DETAIL) || page.limit == 0 {
+        if ids.len() < 2 || page.limit == 0 {
             return None;
         }
         let mut read: Vec<Option<Result<Option<TaskDetailRead>, SourceError>>> =
             ids.iter().map(|_| None).collect();
         let mut pending: Vec<usize> = (0..ids.len()).collect();
+        let document = self.read_document(graphql::ISSUE_DETAIL);
         while !pending.is_empty() {
-            let each: Vec<Value> = pending
+            let asked = pending.len().min(READ_BATCH);
+            let each: Vec<Value> = pending[..asked]
                 .iter()
                 .map(|at| {
                     json!({"id": ids[*at].0, "last": page.limit.min(MAX_PAGE_SIZE),
                            "before": page.cursor.as_ref().map(|cursor| &cursor.0)})
                 })
                 .collect();
-            match self.send_aliased(graphql::ISSUE_DETAIL, &each).await {
+            match self.send_aliased(document, &each).await {
                 Ok(Aliased::Answered(values)) => {
-                    for (at, value) in pending.drain(..).zip(values) {
+                    for (at, value) in pending.drain(..asked).zip(values) {
                         read[at] = Some(
                             issue_of_asked(value, &ids[at], "reading issues with their comments")
                                 .and_then(|value| self.detail_of(&value, page)),
@@ -1216,8 +1240,8 @@ impl LinearSource {
     }
 
     /// [`TaskSource::query_tasks_batch`](onetaskgraph_plugin_api::TaskSource::query_tasks_batch):
-    /// every query as one aliased `issues` read per round, each query's page confirmed as
-    /// `query_tasks` confirms it, and a query whose page Linear refuses answered that refusal
+    /// every query as one aliased `issues` read per [`READ_BATCH`], queries Linear would be sent
+    /// alike once between them, each query's page confirmed as `query_tasks` confirms it, and a query whose page Linear refuses answered that refusal
     /// alone. A search is not a copy's lookup, so a query by origin listing nothing reads no id
     /// its origin's key derives.
     pub(crate) async fn query_batched(
@@ -1226,57 +1250,60 @@ impl LinearSource {
     ) -> Vec<Result<Page<Task>, SourceError>> {
         let mut answers: Vec<Option<Result<Page<Task>, SourceError>>> =
             asks.iter().map(|_| None).collect();
-        let mut pending = Vec::new();
+        // Each search still to be sent: every ask it answers, and the variables it is sent with.
+        // Asks Linear would be sent exactly alike — the same filter, from the same place, for
+        // the same rows — are one search, answered to each and confirmed by each one's own query.
+        let mut pending: Vec<(Vec<usize>, Value)> = Vec::new();
         for (at, (query, page)) in asks.iter().enumerate() {
-            if !self.batches(graphql::ISSUES) {
-                answers[at] = Some(
-                    <Self as onetaskgraph_plugin_api::TaskSource>::query_tasks(self, query, page)
-                        .await,
-                );
-                continue;
-            }
             let filter = if self.issue_plans() {
                 self.plan_task_filter(query)
             } else {
                 self.issue_filter(query)
             };
-            match filter {
-                Ok(filter) => pending.push((at, filter)),
-                Err(error) => answers[at] = Some(Err(error)),
+            let filter = match filter {
+                Ok(filter) => filter,
+                Err(error) => {
+                    answers[at] = Some(Err(error));
+                    continue;
+                }
+            };
+            let variables = json!({"first": page.limit.min(MAX_PAGE_SIZE),
+                                   "after": page.cursor.as_ref().map(|cursor| &cursor.0),
+                                   "filter": filter});
+            match pending.iter_mut().find(|(_, held)| *held == variables) {
+                Some((sharing, _)) => sharing.push(at),
+                None => pending.push((vec![at], variables)),
             }
         }
+        let document = self.read_document(graphql::ISSUES);
         while !pending.is_empty() {
-            let each: Vec<Value> = pending
+            let asked = pending.len().min(READ_BATCH);
+            let each: Vec<Value> = pending[..asked]
                 .iter()
-                .map(|(at, filter)| {
-                    let page = &asks[*at].1;
-                    json!({"first": page.limit.min(MAX_PAGE_SIZE),
-                           "after": page.cursor.as_ref().map(|cursor| &cursor.0),
-                           "filter": filter})
-                })
+                .map(|(_, variables)| variables.clone())
                 .collect();
             let answered = if each.len() == 1 {
-                self.send(graphql::ISSUES, each[0].clone())
+                self.send(document, each[0].clone())
                     .await
                     .map(|data| Aliased::Answered(vec![data["issues"].clone()]))
             } else {
-                self.send_aliased(graphql::ISSUES, &each).await
+                self.send_aliased(document, &each).await
             };
             match answered {
                 Ok(Aliased::Answered(values)) => {
-                    for ((at, _), value) in pending.drain(..).zip(values) {
-                        let query = &asks[at].0;
-                        answers[at] = Some(
-                            connection(&json!({"issues": value}), "issues", |v| {
-                                map_task(
-                                    v,
-                                    &self.name,
-                                    &self.statuses,
-                                    self.spelling(),
-                                    self.assignees,
-                                )
-                            })
-                            .and_then(|listed| {
+                    for ((sharing, _), value) in pending.drain(..asked).zip(values) {
+                        let listed = connection(&json!({"issues": value}), "issues", |v| {
+                            map_task(
+                                v,
+                                &self.name,
+                                &self.statuses,
+                                self.spelling(),
+                                self.assignees,
+                            )
+                        });
+                        for at in sharing {
+                            let query = &asks[at].0;
+                            answers[at] = Some(listed.clone().and_then(|listed| {
                                 if self.issue_plans() {
                                     return Self::plan_task_rows(query, listed);
                                 }
@@ -1288,16 +1315,21 @@ impl LinearSource {
                                         .collect(),
                                     next: listed.next,
                                 })
-                            }),
-                        );
+                            }));
+                        }
                     }
                 }
                 Ok(Aliased::Refused(refused, refusal)) => {
-                    let (at, _) = pending.remove(refused);
-                    answers[at] = Some(Err(refusal.into_error()));
+                    let (sharing, _) = pending.remove(refused);
+                    let error = refusal.into_error();
+                    for at in sharing {
+                        answers[at] = Some(Err(error.clone()));
+                    }
                 }
+                // The request failed whole, so it answers none of the searches it carried; what
+                // a later document would have asked is not sent after it.
                 Err(error) => {
-                    for (at, _) in pending.drain(..) {
+                    for at in pending.drain(..).flat_map(|(sharing, _)| sharing) {
                         answers[at] = Some(Err(error.clone()));
                     }
                 }
