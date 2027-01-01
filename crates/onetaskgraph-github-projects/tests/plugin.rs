@@ -20228,6 +20228,44 @@ async fn a_project_or_document_text_with_no_searchable_words_is_refused_before_a
 }
 
 #[tokio::test]
+async fn a_listing_repeated_after_a_write_through_the_same_source_answers_what_was_written() {
+    let fixture = board(vec![
+        Item::issue("I_plan", "Engine").sub_issues(2).status("Todo"),
+        design("I_kept", "Kept").parent("I_plan"),
+        design("I_turned", "Turned into a task").parent("I_plan"),
+    ]);
+    let source = source(&fixture);
+    let titles = async || -> Vec<String> {
+        source
+            .query_documents(&DocumentQuery::default(), &page(10))
+            .await
+            .expect("the board lists its documents")
+            .items
+            .into_iter()
+            .map(|document| document.title)
+            .collect()
+    };
+    assert_eq!(titles().await, ["Kept", "Turned into a task"]);
+
+    // One of the two is written again as a task, through the source that listed it.
+    source
+        .write_task(&ItemWrite {
+            target: Some(NativeId("I_turned".to_owned())),
+            item: task("I_turned", "Now work", status(StatusCategory::Todo, "Todo")),
+            depends_on: vec![],
+        })
+        .await
+        .expect("the write lands");
+    let searched = fixture.searches();
+    assert_eq!(titles().await, ["Kept"]);
+    assert_eq!(
+        fixture.searches(),
+        searched,
+        "its rows are found once a command"
+    );
+}
+
+#[tokio::test]
 async fn a_draft_this_process_wrote_is_not_an_answer_to_a_narrowed_read() {
     let fixture = board(vec![Item::draft("D_1", "Draft").status("Todo")]);
     let source = source(&fixture);
