@@ -67,11 +67,11 @@ struct Marked {
 struct Mark {
     title: String,
     /// When its body was last edited; `None` for one never edited.
-    edited: Option<String>,
-    updated: String,
+    edited: Option<DateTime<Utc>>,
+    updated: DateTime<Utc>,
     standing: Standing,
     /// Each of its cards, with when it last changed.
-    cards: Vec<(String, String)>,
+    cards: Vec<(String, DateTime<Utc>)>,
     /// The `Status` option and the `Priority` option it sits in, each by id and name.
     options: [Option<(String, String)>; 2],
     blockers: Vec<String>,
@@ -125,7 +125,7 @@ enum Kind {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 struct Far {
     kind: ItemKind,
-    edited: Option<String>,
+    edited: Option<DateTime<Utc>>,
     parent: Option<String>,
     sub_issues: u64,
     settled: bool,
@@ -184,17 +184,22 @@ fn nodes<'a>(value: &'a Value, pointer: &str) -> Result<&'a Vec<Value>, SourceEr
 /// Whether every one of `times` lies far enough before the answer `node` came in that no later
 /// change can share its second. An answer that does not say when it was served, or a time it
 /// leaves out, says nothing.
-fn settled<'a>(
+fn settled(
     node: &Value,
-    times: impl IntoIterator<Item = Option<&'a str>>,
+    times: impl IntoIterator<Item = Option<DateTime<Utc>>>,
 ) -> Result<bool, SourceError> {
     let Some(served) = optional_time(node, SERVED_AT)? else {
         return Ok(false);
     };
-    Ok(times.into_iter().all(|time| {
-        time.and_then(|time| time.parse::<DateTime<Utc>>().ok())
-            .is_some_and(|time| change_token::settled(time, time, served))
-    }))
+    Ok(times
+        .into_iter()
+        .all(|time| time.is_some_and(|time| change_token::settled(time, time, served))))
+}
+
+/// The time `field` of `node`, which GitHub always gives.
+fn required_time(node: &Value, field: &str) -> Result<DateTime<Utc>, SourceError> {
+    optional_time(node, field)?
+        .ok_or_else(|| malformed(format!("GitHub response is missing the time {field}")))
 }
 
 /// The option a `PlanValue` names, by its id and its name.
@@ -409,14 +414,14 @@ impl GitHubProjectsSource {
                 .map(|far| required_str(far, "id").map(str::to_owned))
                 .collect::<Result<_, _>>()?
         };
-        let edited = optional_str(node, "lastEditedAt")?;
-        let updated = required_str(node, "updatedAt")?;
-        let cards: Vec<(String, String)> = cards
+        let edited = optional_time(node, "lastEditedAt")?;
+        let updated = required_time(node, "updatedAt")?;
+        let cards: Vec<(String, DateTime<Utc>)> = cards
             .iter()
             .map(|card| {
                 Ok((
                     required_str(card, "id")?.to_owned(),
-                    required_str(card, "updatedAt")?.to_owned(),
+                    required_time(card, "updatedAt")?,
                 ))
             })
             .collect::<Result<_, SourceError>>()?;
@@ -424,9 +429,8 @@ impl GitHubProjectsSource {
         // blocker.
         let shown =
             !more_blockers && !required_bool(&node["projectItems"]["pageInfo"], "hasNextPage")?;
-        let times =
-            std::iter::once(Some(updated)).chain(cards.iter().map(|(_, at)| Some(at.as_str())));
-        let settled = if !settled(node, [edited.or(optional_str(node, "createdAt")?)])? {
+        let times = std::iter::once(Some(updated)).chain(cards.iter().map(|(_, at)| Some(*at)));
+        let settled = if !settled(node, [edited.or(optional_time(node, "createdAt")?)])? {
             Settled::Nothing
         } else if shown && self::settled(node, times)? {
             Settled::Whole
@@ -435,8 +439,8 @@ impl GitHubProjectsSource {
         };
         let mark = Mark {
             title: required_str(node, "title")?.to_owned(),
-            edited: edited.map(str::to_owned),
-            updated: updated.to_owned(),
+            edited,
+            updated,
             standing: Standing::of(
                 optional_str(node, "state")?,
                 optional_str(node, "stateReason")?,
@@ -683,7 +687,7 @@ impl GitHubProjectsSource {
             return Ok(None);
         };
         if optional_str(node, "title")? != Some(mark.title.as_str())
-            || optional_str(node, "e")? != mark.edited.as_deref()
+            || optional_time(node, "e")? != mark.edited
             || required_bool(&now["labels"]["pageInfo"], "hasNextPage")?
         {
             return Ok(None);
@@ -703,7 +707,7 @@ impl GitHubProjectsSource {
         }
         Ok(Some(Item {
             mark: Mark {
-                updated: required_str(now, "updatedAt")?.to_owned(),
+                updated: required_time(now, "updatedAt")?,
                 ..mark.clone()
             },
             record: Record::Document(document),
@@ -812,7 +816,7 @@ impl GitHubProjectsSource {
                 }
                 Record::Document(document) => {
                     if mark.settled != Settled::Nothing {
-                        marks.insert(native.clone(), seen_mark(&mark.title, &mark.edited));
+                        marks.insert(native.clone(), seen_mark(&mark.title, mark.edited));
                     }
                     said.insert(native, comments.remove(&id).unwrap_or_default());
                     documents.push(document);
@@ -880,8 +884,8 @@ impl GitHubProjectsSource {
         };
         let document = match mark {
             Some(mark) => {
-                let edited = optional_str(subject, "lastEditedAt")?.map(str::to_owned);
-                if seen_mark(required_str(subject, "title")?, &edited) == *mark {
+                let edited = optional_time(subject, "lastEditedAt")?;
+                if seen_mark(required_str(subject, "title")?, edited) == *mark {
                     SeenDocument::Unmoved
                 } else {
                     SeenDocument::Moved
@@ -934,9 +938,9 @@ impl<'a> Held<'a> {
         options: &BTreeMap<String, String>,
         renamed: &BTreeMap<&str, Option<Label>>,
     ) -> Result<Option<Item>, SourceError> {
-        let cards: Vec<(&str, &str)> = nodes(node, "/p/n")?
+        let cards: Vec<(&str, DateTime<Utc>)> = nodes(node, "/p/n")?
             .iter()
-            .map(|card| Ok((required_str(card, "id")?, required_str(card, "u")?)))
+            .map(|card| Ok((required_str(card, "id")?, required_time(card, "u")?)))
             .collect::<Result<_, SourceError>>()?;
         let named = mark
             .options
@@ -944,13 +948,13 @@ impl<'a> Held<'a> {
             .flatten()
             .all(|(id, name)| options.get(id) == Some(name));
         let moved = optional_str(node, "title")? != Some(mark.title.as_str())
-            || optional_str(node, "e")? != mark.edited.as_deref()
-            || optional_str(node, "u")? != Some(mark.updated.as_str())
+            || optional_time(node, "e")? != mark.edited
+            || required_time(node, "u")? != mark.updated
             || Standing::of(optional_str(node, "s")?, optional_str(node, "r")?) != mark.standing
             || !cards
                 .iter()
                 .copied()
-                .eq(mark.cards.iter().map(|(id, at)| (id.as_str(), at.as_str())))
+                .eq(mark.cards.iter().map(|(id, at)| (id.as_str(), *at)))
             || !named
             || required_bool(&node["b"]["i"], "hasNextPage")?;
         if moved {
@@ -1064,17 +1068,17 @@ fn far(node: &Value, kind: ItemKind) -> Result<Option<Far>, SourceError> {
     if node.get("id").is_none() {
         return Ok(None);
     }
-    let edited = optional_str(node, "lastEditedAt")?;
+    let edited = optional_time(node, "lastEditedAt")?;
     Ok(Some(Far {
         kind,
-        edited: edited.map(str::to_owned),
+        edited,
         parent: optional_str(node.get("parent").unwrap_or(&Value::Null), "id")?.map(str::to_owned),
         sub_issues: super::sub_issue_total(node)?,
-        settled: settled(node, [edited.or(optional_str(node, "createdAt")?)])?,
+        settled: settled(node, [edited.or(optional_time(node, "createdAt")?)])?,
     }))
 }
 
 /// What a document is told from another reading of it by.
-fn seen_mark(title: &str, edited: &Option<String>) -> Value {
+fn seen_mark(title: &str, edited: Option<DateTime<Utc>>) -> Value {
     json!({"title": title, "edited": edited})
 }

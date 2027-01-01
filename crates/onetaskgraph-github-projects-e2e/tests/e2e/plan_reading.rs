@@ -365,6 +365,13 @@ fn a_held_plan_is_the_last_one_read_and_asks_the_board_nothing() {
     let (held, sent) = board.sending(|| board.held().unwrap());
     assert!(sent.is_empty(), "{sent:?}");
     assert_eq!(approvals(&held), [json!("valid")]);
+    // A kind only a comment carries is among those the plan is approved under.
+    let kinds: Vec<String> = held
+        .attestation_kinds()
+        .iter()
+        .map(|kind| kind.as_str().to_owned())
+        .collect();
+    assert_eq!(kinds, ["design-approval"]);
     answered(&board.decided("undo", &key));
     assert_eq!(approvals(&board.held().unwrap()), [json!("absent")]);
 }
