@@ -173,6 +173,11 @@ impl PlanBoard {
     /// A board of `shape` holding a plan whose tasks each wait on the one before, and whose
     /// design shows an image; nothing of it reviewed yet, and nothing held by this host.
     pub fn new(shape: &Shape) -> Self {
+        Self::holding_in(shape, None)
+    }
+
+    /// [`Self::new`], another board whose plans this host holds in `cache`, where one is given.
+    pub fn holding_in(shape: &Shape, cache: Option<PathBuf>) -> Self {
         let sandbox = Sandbox::new();
         let mut items: Vec<Value> = (0..shape.others).map(other).collect();
         items.push(issue(
@@ -203,7 +208,7 @@ impl PlanBoard {
         for n in 2..=shape.tasks {
             github.block(&format!("STEP-{n}"), &[format!("STEP-{}", n - 1)]);
         }
-        let cache = sandbox.subdirectory("board-cache");
+        let cache = cache.unwrap_or_else(|| sandbox.subdirectory("board-cache"));
         sandbox.secrets_file("GITHUB_PROJECTS_FIXTURE_TOKEN=test-token\n");
         sandbox.project_document(&document(&json!({
             "board": {"plugin": "github-projects", "config": config,

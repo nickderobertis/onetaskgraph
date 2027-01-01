@@ -479,22 +479,13 @@ fn a_plan_that_cannot_be_held_is_read_right_and_held_again_once_it_can_be() {
 #[test]
 fn clearing_a_cache_leaves_another_boards_plans() {
     let board = held();
-    let plan = plan_file(&board);
-    let text = std::fs::read(&plan).unwrap();
-    let line = text.iter().position(|byte| *byte == b'\n').unwrap();
-    let mut header: Value = serde_json::from_slice(&text[..line]).unwrap();
-    header["remote"] = json!("f".repeat(64));
-    let mut another = header.to_string().into_bytes();
-    another.extend_from_slice(&text[line..]);
-    let other = plan.with_file_name(format!("plan-{}", "e".repeat(64)));
-    std::fs::write(&other, &another).unwrap();
+    let other = PlanBoard::holding_in(&SMALL, Some(board.cache.clone()));
+    other.github.pass_time(SETTLED);
+    let read = other.read();
     answered(&board.timed(&["cache", "clear", "--json"], ""));
-    assert!(!plan.exists(), "this board's is cleared");
-    assert_eq!(
-        std::fs::read(&other).unwrap(),
-        another,
-        "the other's stands"
-    );
+    assert!(board.held().is_none(), "this board's is cleared");
+    let stands = other.held().expect("the other's stands");
+    assert_eq!(reading_told!(stands), reading_told!(read));
 }
 
 #[test]
