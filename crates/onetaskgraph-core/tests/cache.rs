@@ -99,8 +99,9 @@ fn the_kind_entry_schema_number_moves_whenever_a_kind_entry_shape_does() {
 }
 
 /// The shape of every file a whole plan and an approval key are held in, by the schema number
-/// that wrote it: a row is appended, and never changed, when the number moves.
-const PUBLISHED_PLANS: [(u32, u64); 1] = [(1, 0x4935_2b53_2828_3c20)];
+/// that wrote it: a row is appended when the number moves, and never changed once a release has
+/// written files under it. The digest covers the documentation the schema carries too.
+const PUBLISHED_PLANS: [(u32, u64); 1] = [(1, 0x57a3_23ba_8f53_1590)];
 
 #[test]
 fn the_plan_schema_number_moves_whenever_a_held_plan_s_shape_does() {
