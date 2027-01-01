@@ -98,10 +98,27 @@ pub(super) struct Row {
 
 /// One item's light fields, before they say whether the listing wants it.
 struct Candidate {
-    row: Row,
+    id: NativeId,
+    /// Its board item's id, when the board itself named it rather than the issue search.
+    item: Option<String>,
     title: String,
-    draft: bool,
-    sub_issues: u64,
+    content: Content,
+}
+
+/// What a board item holds that a listing may be of. A draft is filed nowhere and holds nothing.
+#[derive(Clone, Copy)]
+enum Content {
+    Draft,
+    Issue { filed: bool, sub_issues: u64 },
+}
+
+/// What an item's light fields say of whether it is of the listing's kind.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Verdict {
+    Listed,
+    /// An issue filed nowhere and holding no sub-issue: a project only if its body marks it one.
+    OnlyIfMarked,
+    Another,
 }
 
 /// What a request of light rows answered: each node's own id, whatever it holds, beside the
@@ -135,26 +152,28 @@ impl Listing {
         }
     }
 
-    /// Whether `candidate` is, or may yet prove to be, of this kind — `Some(true)` when its light
-    /// fields settle it, and `Some(false)` for a project told only by the marker in its body.
-    ///
     /// [`BoardKind::of`] is the rule; a board draft is no project here, as it never was of a
     /// listing read from the issue search.
-    fn admits(self, candidate: &Candidate) -> Option<bool> {
-        let kind = BoardKind::of(
-            &candidate.title,
-            candidate.row.filed,
-            candidate.sub_issues,
-            None,
-        );
-        match self {
-            Self::Documents => (kind == BoardKind::Document).then_some(true),
-            Self::Projects if candidate.draft || candidate.row.filed => None,
-            Self::Projects => match kind {
-                BoardKind::Work(ItemKind::Project) => Some(true),
-                BoardKind::Work(ItemKind::Task) => Some(false),
-                BoardKind::Document => None,
-            },
+    fn verdict(self, candidate: &Candidate) -> Verdict {
+        let (filed, sub_issues) = match candidate.content {
+            Content::Draft => (false, 0),
+            Content::Issue { filed, sub_issues } => (filed, sub_issues),
+        };
+        match (
+            self,
+            BoardKind::of(&candidate.title, filed, sub_issues, None),
+            candidate.content,
+        ) {
+            (Self::Documents, BoardKind::Document, _)
+            | (Self::Projects, BoardKind::Work(ItemKind::Project), Content::Issue { .. }) => {
+                Verdict::Listed
+            }
+            (
+                Self::Projects,
+                BoardKind::Work(ItemKind::Task),
+                Content::Issue { filed: false, .. },
+            ) => Verdict::OnlyIfMarked,
+            _ => Verdict::Another,
         }
     }
 }
@@ -187,22 +206,21 @@ async fn side_by_side<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
 
 /// The issue or draft `content` shows, on the board item `item` when the board named it.
 fn candidate(content: &Value, item: Option<&str>) -> Result<Option<Candidate>, SourceError> {
-    let draft = match optional_str(content, "__typename")? {
-        Some("Issue") => false,
-        Some("DraftIssue") => true,
-        _ => return Ok(None),
-    };
-    Ok(Some(Candidate {
-        row: Row {
-            id: NativeId(required_str(content, "id")?.to_owned()),
-            item: item.map(str::to_owned),
+    let content_held = match optional_str(content, "__typename")? {
+        Some("DraftIssue") => Content::Draft,
+        Some("Issue") => Content::Issue {
             filed: content
                 .get("parent")
                 .is_some_and(|parent| !parent.is_null()),
+            sub_issues: sub_issue_total(content)?,
         },
+        _ => return Ok(None),
+    };
+    Ok(Some(Candidate {
+        id: NativeId(required_str(content, "id")?.to_owned()),
+        item: item.map(str::to_owned),
         title: required_str(content, "title")?.to_owned(),
-        draft,
-        sub_issues: if draft { 0 } else { sub_issue_total(content)? },
+        content: content_held,
     }))
 }
 
@@ -260,7 +278,7 @@ fn count(connection: &Value, name: &str) -> Result<usize, SourceError> {
         })
 }
 
-/// The rows a listing keeps, in the order they came, and each one's light fields.
+/// The items a listing has read, in the order they came, and each one's light fields.
 #[derive(Default)]
 struct Found {
     /// Every board item read, whatever it holds, which is what says a walk has met itself.
@@ -271,14 +289,14 @@ struct Found {
 }
 
 impl Found {
-    /// Take `rows`, and answer whether every one of them had been read before.
+    /// Take every one of `rows` not read before.
     fn take(&mut self, rows: Rows) {
         for (item, candidate) in rows {
             if !self.items.insert(item) {
                 continue;
             }
             if let Some(candidate) = candidate
-                && self.contents.insert(candidate.row.id.clone())
+                && self.contents.insert(candidate.id.clone())
             {
                 self.candidates.push(candidate);
             }
@@ -501,14 +519,18 @@ impl GitHubProjectsSource {
         let mut listed = Listed::default();
         let mut unmarked = Vec::new();
         for candidate in &found.candidates {
-            match listing.admits(candidate) {
-                Some(true) => listed.rows.push(candidate.row.clone()),
-                Some(false) => {
-                    unmarked.push(candidate.row.id.clone());
-                    listed.rows.push(candidate.row.clone());
-                }
-                None => {}
+            let verdict = listing.verdict(candidate);
+            if verdict == Verdict::Another {
+                continue;
             }
+            if verdict == Verdict::OnlyIfMarked {
+                unmarked.push(candidate.id.clone());
+            }
+            listed.rows.push(Row {
+                id: candidate.id.clone(),
+                item: candidate.item.clone(),
+                filed: matches!(candidate.content, Content::Issue { filed: true, .. }),
+            });
         }
         let marked = self.marked_projects(&unmarked).await?;
         listed
@@ -686,10 +708,10 @@ impl GitHubProjectsSource {
             let mut unknown = Vec::new();
             for node in results {
                 if let Some(candidate) = candidate(node, None)?
-                    && listing.admits(&candidate).is_some()
-                    && found.contents.insert(candidate.row.id.clone())
+                    && listing.verdict(&candidate) != Verdict::Another
+                    && found.contents.insert(candidate.id.clone())
                 {
-                    unknown.push(candidate.row.id);
+                    unknown.push(candidate.id);
                 }
             }
             if unknown.is_empty() {

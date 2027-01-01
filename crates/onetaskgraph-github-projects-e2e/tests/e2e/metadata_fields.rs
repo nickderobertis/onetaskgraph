@@ -1484,3 +1484,66 @@ fn before_and_sent(board: &GitHubBoardFields, run: impl FnOnce() -> Value) -> (V
     let answered = run();
     (answered, board.served().len() - before)
 }
+
+/// An entry kept under one configuration's projections answers none of another's: a pinned read
+/// after the configuration changed — a field added, one dropped, the two in the other order —
+/// reads the board and answers what the new projections hold, and is then served in turn.
+#[test]
+fn an_entry_kept_under_other_projections_is_read_again_rather_than_served() {
+    let sandbox = Sandbox::new();
+    let (mut config, board) = github_projects_with_board(&sandbox);
+    for (field, text) in [("Host", "workstation-1"), ("Owning runs", "run-a")] {
+        board.with_text_field(field);
+        board.set_text_of("T-3", field, Some(text));
+    }
+    let projection = |field: &str, step: &str| json!({"field": field, "key": "orchestrator.follow-up", "path": [step]});
+    let (host, runs) = (
+        projection("Host", "host"),
+        projection("Owning runs", "owning_runs"),
+    );
+    let cache = sandbox.subdirectory("cache");
+    let mut pin: Option<String> = None;
+    for (entries, texts) in [
+        (json!([host]), json!(["workstation-1"])),
+        (json!([host, runs]), json!(["workstation-1", "run-a"])),
+        (json!([runs, host]), json!(["run-a", "workstation-1"])),
+        (json!([runs]), json!(["run-a"])),
+        (json!([host]), json!(["workstation-1"])),
+    ] {
+        config["metadata_fields"] = entries.clone();
+        sandbox.project_document(
+            &json!({"sources": {"board": {"plugin": "github-projects", "config": config,
+                                          "cache": {"enabled": true, "dir": cache}}}})
+            .to_string(),
+        );
+        let read = |pin: Option<&String>| {
+            let mut arguments = vec!["task", "show", "board:T-3", "--json"];
+            arguments.extend(pin.iter().flat_map(|pin| ["--pin", pin.as_str()]));
+            let (shown, sent) = before_and_sent(&board, || {
+                let output = sandbox
+                    .command()
+                    .args(&arguments)
+                    .assert()
+                    .get_output()
+                    .clone();
+                assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+                serde_json::from_str(&stdout(&output)).expect("JSON")
+            });
+            let task = shown["items"][0].clone();
+            let held: Vec<Value> = task["projected"]
+                .as_array()
+                .expect("its board fields")
+                .iter()
+                .map(|field| field["text"].clone())
+                .collect();
+            assert_eq!(json!(held), texts, "{entries}");
+            let version = task["item"]["version"].as_str().expect("a version");
+            (version.to_owned(), sent)
+        };
+        let (version, sent) = read(pin.as_ref());
+        assert_eq!(sent, 1, "{entries}: read from the board");
+        let (_, sent) = read(Some(&version));
+        assert_eq!(sent, 0, "{entries}: and then served");
+        pin = Some(version);
+    }
+}

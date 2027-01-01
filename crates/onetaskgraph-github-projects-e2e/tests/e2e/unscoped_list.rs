@@ -362,6 +362,25 @@ fn an_unscoped_list_answers_what_a_read_of_the_whole_board_does_however_far_an_i
 }
 
 #[test]
+fn every_document_the_title_index_left_out_is_listed_past_its_first_page() {
+    let board = Board::holding(plans(300, 20, 2, 150, 10));
+    for n in 0..130 {
+        board.github.omit_from_title_index(&format!("BD-{n}"));
+    }
+    let (listed, sent) = board.list("document", "1000", None);
+    let held = ids(&items(&listed));
+    assert_eq!(held.iter().filter(|id| id.starts_with("BD-")).count(), 150);
+    assert_eq!(
+        sent.iter()
+            .filter(|(document, variables)| document == graphql::LISTED_FORWARD
+                && variables["filter"] == "-title:*")
+            .count(),
+        1,
+        "the rest of what the index left out is one more page"
+    );
+}
+
+#[test]
 fn a_list_narrowed_by_a_label_or_by_no_project_reads_what_it_narrows() {
     let mut held = plans(300, 30, 3, 30, 10);
     for item in &mut held {

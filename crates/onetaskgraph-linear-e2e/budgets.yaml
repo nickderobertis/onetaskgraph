@@ -238,15 +238,11 @@ budgets:
   # llmlint: ignore[budgets_track_product_owner_outcomes] The task registering it fixes it: one follow-up cycle of batched store calls is what an orchestrator's follow-ups cost the production Linear key, and its repeated passes hold that a retry re-spends almost nothing on settled work.
   - id: linear-requests-per-follow-up-cycle
     description: >-
-      The requests one follow-up cycle of batched store calls sends a Linear team holding 400
-      other open items, every call a fresh process — a batch of a 20-query find, a comments read,
-      a 16-ticket copy, 4 comments and 4 held updates; the batch again as a retry; a comment pass
-      over 20 proposals with 40 new comments; and that pass's three calls again — counted at the
-      loopback Linear, the larger of the cycle with the store's cache on, as a host reading one team
-      all day runs it, and with it off. An inner measure: the 40 replies, each one write for one
-      comment a person wrote and sent by the agents answering them, are left out, because they
-      are fixed by the workload and would hide a growth in every request batching can change. It
-      protects headroom on the production Linear key every manager of a host shares.
+      The requests one follow-up cycle of batched store calls — a batch, its retry, a comment pass
+      and that pass repeated, each call a fresh process — sends a Linear team holding 400 other open
+      items, the larger of the cycle with the store's cache on and with it off. It protects headroom
+      on the Linear key every manager of a host shares, leaving out the 40 reply writes the workload
+      fixes at one a comment, which would hide a growth in every request batching can change.
     measure: reported
     # llmlint: ignore[budget_commands_measure_directly] As above: the runner entry the task names reads only the telemetry `follow_up_cycle.rs` recorded and hands it to onebudgetspec, which alone judges it.
     command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-linear-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report_follow_up_cycle", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-linear-e2e"]

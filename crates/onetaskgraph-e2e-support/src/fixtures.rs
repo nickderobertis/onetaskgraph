@@ -7116,6 +7116,7 @@ impl Gate {
 pub const GITHUB_SEARCH_LIMIT: usize = 1_000;
 
 /// What GitHub says of a repository the token cannot see.
+// llmlint: ignore[code_lands_in_the_domain_that_owns_it] Part of the loopback GitHub board, which AGENTS.md keeps in this shared harness, once: its single and its batched repository read refuse one in these words.
 fn unknown_repository(slug: &str) -> String {
     format!("Could not resolve to a Repository with the name '{slug}'.")
 }
