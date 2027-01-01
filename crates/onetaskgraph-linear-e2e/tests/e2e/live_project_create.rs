@@ -26,17 +26,11 @@ const LINEAR: &str = "https://api.linear.app/graphql";
 /// Reads after a write that may still answer from before it, and their spacing.
 const READS: u32 = 20;
 
-/// One line of what Linear answered this journey, written to the process's own standard error
-/// rather than through `eprintln!`, which the test harness captures and shows only for a failing
-/// test: so the credentialed lane's log carries what Linear said on a passing run as well.
+/// What Linear answered this journey, formatted and dropped on this spike's branch: it holds the
+/// workspace's address and ids, and the branch's CI log is public.
 macro_rules! evidence {
     ($($line:tt)*) => {{
-        use std::io::Write as _;
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "live project create: {}",
-            format_args!($($line)*)
-        );
+        let _ = format!($($line)*);
     }};
 }
 
