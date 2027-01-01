@@ -15571,44 +15571,24 @@ fn answer_a_label_call(
 /// per-budget figures, filled from the `x-ratelimit-*` headers a credentialed session's
 /// responses carry, which the required check's live run prints.
 ///
-/// The introspection batch stays under GitHub's cap, and stays complete.
+/// The introspection document stays under GitHub's cap, and reads every kind of member.
 ///
 /// Only a credentialed run meets that cap — the loopback board answers whatever it is
 /// asked — and going over costs the whole request rather than part of the answer, so the
-/// shape is held here. Complete matters as much: a batch that stayed under the cap by
-/// dropping a type would verify less while looking cheaper. The cap itself comes from
-/// [`journey::INTROSPECTION_FIELD_LIMIT`].
+/// shape is held here. A list it stopped selecting would leave types unverified, so each is held
+/// to being there too. The cap itself comes from [`journey::INTROSPECTION_FIELD_LIMIT`].
 #[test]
 fn no_introspection_document_selects_a_capped_field_more_often_than_github_allows() {
-    let documents = journey::contract_schema_documents();
-    for (index, document) in documents.iter().enumerate() {
-        for capped in ["fields{", "inputFields{"] {
-            let used = document.matches(capped).count();
-            assert!(
-                used <= journey::INTROSPECTION_FIELD_LIMIT,
-                "introspection document {index} selects `{capped}` {used} times; GitHub refuses the whole request above {}:\n{document}",
-                journey::INTROSPECTION_FIELD_LIMIT
-            );
-        }
-    }
-
-    let selected = documents.concat();
-    for (type_name, input, _) in journey::CONTRACT_TYPES {
-        let selection = if input { "inputFields" } else { "fields" };
-        let root = format!("{type_name}:__type(name:\"{type_name}\"){{{selection}");
-        assert_eq!(
-            selected.matches(&root).count(),
-            1,
-            "{type_name} must be asked about exactly once across the batch"
+    let document = journey::CONTRACT_SCHEMA_DOCUMENT;
+    for selected in [" fields{", " inputFields{", "args{", "enumValues{"] {
+        let used = document.replace('}', "} ").matches(selected).count();
+        assert!(
+            (1..=journey::INTROSPECTION_FIELD_LIMIT).contains(&used),
+            "the introspection document selects `{selected}` {used} times; GitHub refuses the \
+             whole request above {}:\n{document}",
+            journey::INTROSPECTION_FIELD_LIMIT
         );
     }
-    assert_eq!(
-        selected
-            .matches("Mutation:__type(name:\"Mutation\"){fields")
-            .count(),
-        1,
-        "and the Mutation root exactly once too"
-    );
 }
 
 /// The two delete mutations the pinned schema carries are exactly what the credentialed lane
@@ -22433,15 +22413,6 @@ fn the_pinned_field_type_is_the_one_the_live_lane_introspects() {
             .unwrap_or_else(|| panic!("the pinned schema declares no {enum_name}"));
         assert_eq!(pinned_members, members.to_vec(), "{enum_name}");
     }
-    // And the members are asked of GitHub, once, without a request of their own.
-    let documents = journey::contract_schema_documents();
-    assert_eq!(
-        documents
-            .concat()
-            .matches("ProjectV2FieldType:__type(name:\"ProjectV2FieldType\"){enumValues{name}}")
-            .count(),
-        1
-    );
 }
 
 #[tokio::test]

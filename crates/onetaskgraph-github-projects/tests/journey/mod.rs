@@ -523,8 +523,8 @@ fn budget_exhausted(response: &reqwest::Response) -> bool {
 /// selects `cost` beside `nodeCount` on one document, and both figures are read off that one
 /// answer.
 ///
-/// It reads the account's allowance either side, because whether asking is free is itself a
-/// thing to observe: driven while this was written, the remaining allowance did not move
+/// It reads the account's allowance off the first answer and the last, which carry it already,
+/// because whether asking is free is itself a thing to observe: driven while this was written, the remaining allowance did not move
 /// across such a call, and that is one observation rather than a guarantee. What a run
 /// reports is what that run saw.
 ///
@@ -532,8 +532,8 @@ fn budget_exhausted(response: &reqwest::Response) -> bool {
 /// checked instead is the approved one-point mutation model. GitHub documents a minimum
 /// call price, not an exact primary mutation tariff; the session record labels it Modelled.
 async fn reconcile_node_counts_and_point_costs(token: &str) -> Result<(), String> {
-    let (limit, before) = account_allowance(token, "before").await?;
     let mut asked = 0_usize;
+    let mut allowance = None;
     let mut strategy = PricingStrategy::Aliases;
     for (document, doing) in graphql::DOCUMENTS {
         if Mode::of_document(document) == Mode::Write {
@@ -582,13 +582,16 @@ async fn reconcile_node_counts_and_point_costs(token: &str) -> Result<(), String
             )),
         }
         reconciled(doing, document, &response)?;
+        let (limit, remaining) = account_allowance(&response)?;
+        let (_, first, _) = allowance.unwrap_or((limit, remaining, remaining));
+        allowance = Some((limit, first, remaining));
         asked += 1;
     }
-    let (_, after) = account_allowance(token, "after").await?;
+    let (limit, before, after) = allowance.ok_or("no document was there to reconcile")?;
     say(&format!(
         "node-count and point-cost reconciliation: {asked} documents agreed with GitHub's own \
          nodeCount and cost under {strategy:?}; the account's GraphQL allowance read {before} of {limit} \
-         before and {after} after, a movement of {} across the whole reconciliation (the \
+         at the first and {after} at the last, a movement of {} across the whole reconciliation (the \
          account's, shared with everything else this credential does)",
         before.saturating_sub(after)
     ));
@@ -730,21 +733,10 @@ fn reconciled(doing: &str, document: &str, answer: &Value) -> Result<(), String>
     Ok(())
 }
 
-/// The account's GraphQL allowance right now, and what the whole allowance is.
-///
-/// `dryRun` is deliberately absent: this call is a real one, so the `cost` it reports is its
-/// own and the accounting attributes it as GitHub's own figure rather than as this
-/// repository's lower bound.
-async fn account_allowance(token: &str, when: &str) -> Result<(u64, u64), String> {
-    let response = graphql_variables(
-        token,
-        "query{rateLimit{cost limit remaining resetAt}}",
-        &format!("account allowance {when} the reconciliation"),
-        json!({}),
-    )
-    .await?;
+/// What the whole GraphQL allowance is and what one probe's answer says is left of it.
+fn account_allowance(answer: &Value) -> Result<(u64, u64), String> {
     let read = |field: &str| {
-        response
+        answer
             .pointer(&format!("/data/rateLimit/{field}"))
             .and_then(Value::as_u64)
             .ok_or_else(|| format!("GitHub reported no rateLimit {field}"))
@@ -2299,8 +2291,8 @@ pub const CONTRACT_TYPES: [(&str, bool, &[&str]); 42] = [
 /// written to, so GitHub is held to that member as the input and payload types above are held
 /// to theirs. `IssueTimelineItemsItemType`'s members are the relationship events every read
 /// counts for a task's change token, so GitHub is held to every one: a member it renamed or
-/// dropped would leave a count that never moves. Both are asked in the first introspection
-/// document beside its types, so they cost no request of their own.
+/// dropped would leave a count that never moves. Both are asked in the introspection document
+/// beside the types, so they cost no request of their own.
 pub const CONTRACT_ENUMS: [(&str, &[&str]); 2] = [
     ("ProjectV2FieldType", &["TEXT"]),
     (
@@ -2332,79 +2324,21 @@ pub const CONTRACT_ENUMS: [(&str, &[&str]); 2] = [
 // llmlint: ignore[contracts_have_one_source_or_a_drift_gate] The rule asks for a gate on drift in both directions and GitHub publishes no readable form of this cap — no schema field, no header, no documented figure — only the refusal it answers a document over the cap with. So a lowered cap is caught, by that refusal, in the required check; a raised one is unobservable except by deliberately sending a document over the current cap to see whether it is now accepted, which spends a request of a shared budget every run to learn something that changes nothing, because being under a raised cap is conservative rather than wrong.
 pub const INTROSPECTION_FIELD_LIMIT: usize = 2;
 
-/// The mutation contract and the draft membership read, in as few documents as the cap allows.
+/// Every type GitHub's schema holds, with what the checks below read of each.
 ///
-/// **Batched rather than one request per type, and the reason is what a session costs.**
-/// GitHub allows any number of aliased root fields on one query, and `__type` is not a
-/// connection, so a document here adds nothing to the node count. Thirty-four mutation
-/// types, the `Mutation` root and `DraftIssue` — eighteen `inputFields` selections and
-/// eighteen `fields` ones — become nine documents instead of thirty-six requests.
-/// Nothing is narrowed: every name, input, payload, member and type signature the checks
-/// below hold GitHub to is still asked for, and [`verify_contract_schema`] answers from all nine as
-/// though they were one.
-///
-/// The alias is the type's own name, which is already a GraphQL identifier, so the answer is
-/// keyed by the thing it describes — and each document carries its own aliases alone, which
-/// is what lets the answers merge without colliding.
-#[must_use]
-pub fn contract_schema_documents() -> Vec<String> {
-    let mut selected_fields = vec![
-        String::from(
-            "Mutation:__type(name:\"Mutation\"){fields{name type{name ofType{name}}args{name \
-         type{name ofType{name}}}}}",
-        ),
-        String::from(
-            "DraftIssue:__type(name:\"DraftIssue\"){fields{name type{kind name \
-         ofType{kind name ofType{kind name}}}args{name type{kind name \
-         ofType{kind name ofType{kind name}}}}}}",
-        ),
-        // A copy's owner id, and the listing — with its arguments — the janitor finds a
-        // session's leftover board copies by.
-        String::from(
-            "User:__type(name:\"User\"){fields{name type{kind name \
-         ofType{kind name ofType{kind name}}}args{name type{kind name \
-         ofType{kind name ofType{kind name}}}}}}",
-        ),
-    ];
-    let mut selected_input_fields = Vec::new();
-    for (type_name, input, _) in CONTRACT_TYPES {
-        let selection = if input { "inputFields" } else { "fields" };
-        let selected = format!(
-            "{type_name}:__type(name:\"{type_name}\"){{{selection}{{name type{{kind name \
-             ofType{{kind name ofType{{kind name}}}}}}}}}}"
-        );
-        if input {
-            selected_input_fields.push(selected);
-        } else {
-            selected_fields.push(selected);
-        }
-    }
-    let mut selected_fields = selected_fields.into_iter();
-    let mut selected_input_fields = selected_input_fields.into_iter();
-    let mut documents = Vec::new();
-    loop {
-        let roots = selected_input_fields
-            .by_ref()
-            .take(INTROSPECTION_FIELD_LIMIT)
-            .chain(selected_fields.by_ref().take(INTROSPECTION_FIELD_LIMIT))
-            .collect::<Vec<_>>();
-        if roots.is_empty() {
-            return documents;
-        }
-        let mut roots = roots.concat();
-        if documents.is_empty() {
-            for (enum_name, _) in CONTRACT_ENUMS {
-                roots.push_str(&format!(
-                    "{enum_name}:__type(name:\"{enum_name}\"){{enumValues{{name}}}}"
-                ));
-            }
-        }
-        documents.push(format!("query MutationContract{{{roots}}}"));
-    }
-}
+/// **One document for the whole schema rather than a `__type` root per type, and the reason is
+/// what a session costs.** [`INTROSPECTION_FIELD_LIMIT`] bounds how often a document *selects* a
+/// member list and not how many types answer it, so `__schema.types` reads every type while
+/// selecting each list once: GitHub priced it at one point and no node on 2027-01-01, answering
+/// 1.2 MB, where asking type by type took a request for every two lists.
+pub const CONTRACT_SCHEMA_DOCUMENT: &str = "query MutationContract{__schema{types{name \
+     fields{name type{kind name ofType{kind name ofType{kind name}}}\
+     args{name type{kind name ofType{kind name ofType{kind name}}}}}\
+     inputFields{name type{kind name ofType{kind name ofType{kind name}}}}\
+     enumValues{name}}}}";
 
-/// `after_the_first_call` runs once the first introspection document has been answered or
-/// refused and before its result is acted on. That first document is the session's first
+/// `after_the_first_call` runs once the introspection document has been answered or
+/// refused and before its result is acted on. That document is the session's first
 /// real call, and this is where `budget::recheck` reads its headers: a session the account
 /// cannot afford is declined there, on that one call, rather than reported here as a schema
 /// that drifted because GitHub refused to answer it.
@@ -2412,26 +2346,23 @@ async fn verify_contract_schema<Recheck: std::future::Future<Output = ()>>(
     token: &str,
     after_the_first_call: impl FnOnce() -> Recheck,
 ) -> Result<(), String> {
-    let mut answered = serde_json::Map::new();
-    let mut after_the_first_call = Some(after_the_first_call);
-    for document in contract_schema_documents() {
-        let response = graphql(token, &document, "contract schema introspection").await;
-        if let Some(recheck) = after_the_first_call.take() {
-            recheck().await;
-        }
-        let response = response?;
-        let data = response
-            .pointer("/data")
-            .and_then(Value::as_object)
-            .ok_or_else(|| "contract schema introspection returned no data".to_owned())?;
-        for (alias, members) in data {
-            answered.insert(alias.clone(), members.clone());
-        }
-    }
-    let response = Value::Object(serde_json::Map::from_iter([(
-        "data".to_owned(),
-        Value::Object(answered),
-    )]));
+    let response = graphql(
+        token,
+        CONTRACT_SCHEMA_DOCUMENT,
+        "contract schema introspection",
+    )
+    .await;
+    after_the_first_call().await;
+    let response = response?;
+    // Keyed by each type's own name, which is how every check below asks for one.
+    let types = response
+        .pointer("/data/__schema/types")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "contract schema introspection returned no types".to_owned())?
+        .iter()
+        .filter_map(|held| Some((held.get("name")?.as_str()?.to_owned(), held.clone())))
+        .collect::<serde_json::Map<_, _>>();
+    let response = json!({ "data": types });
     let fields = response
         .pointer("/data/Mutation/fields")
         .and_then(Value::as_array)

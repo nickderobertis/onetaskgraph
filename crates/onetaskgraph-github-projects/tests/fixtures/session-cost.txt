@@ -1,4 +1,4 @@
-requests 253
+requests 240
 node count 350958
 
 requests per call
@@ -7,12 +7,10 @@ requests per call
     2       0  GET /repos/{owner}/{repo}/labels
     2       0  PATCH /repos/{owner}/{repo}/labels/{name}
     1       0  POST /repos/{owner}/{repo}/labels
-    1       0  account allowance after the reconciliation
-    1       0  account allowance before the reconciliation
     3       0  adding a comment
     9       0  adding an issue to the board
     2     100  board page size probe
-   12       0  contract schema introspection
+    1       0  contract schema introspection
     1       0  creating a board single-select field with its options
     9       0  creating an issue
     1       0  deleting a comment

@@ -1471,3 +1471,19 @@ by `REPOSITORIES`.
 
 **`session-cost.txt`**: requests go 242 → **253** and worst-case nodes 346,057 → **350,958**: the one
 listing the session makes, and the reconciliation of each of the ten documents.
+
+## One introspection for the whole schema, and the room it made
+
+The ten documents above each bring the reconciliation a probe, and a probe is a point: the
+credentialed session of 2027-01-01 billed 305 points against `github-live-session-points`' 304. Two
+of its parts asked for more requests than their answers need.
+
+- **The contract schema is one introspection rather than twelve.** GitHub's cap is on how often a
+  document selects `__Type.fields` and `__Type.inputFields`, and `__schema{types{…}}` selects each
+  once and reads every type. Asked on 2027-01-01, GitHub answered it at 1 point and 0 nodes, in
+  1.2 MB and about three seconds. Every name, input, payload, member and type signature is still
+  checked, from the same tables.
+- **The reconciliation reads the allowance off its own first and last answers**, which carried it
+  already, rather than by a request either side.
+
+**`session-cost.txt`**: requests go 253 → **240**, and no node moves.

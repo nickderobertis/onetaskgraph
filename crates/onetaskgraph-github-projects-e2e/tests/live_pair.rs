@@ -654,16 +654,16 @@ fn run_pair(scenario: &str) {
         // author is trusted by, and `DOCUMENT_COMMENTS`, the batched document approvals,
         // the nine `LISTED_*` reads of a listing naming no project, and `REPOSITORIES`, the
         // repositories a copy creates in, among them.
-        assert_eq!(probes.len(), 49);
+        assert_eq!(probes.len(), 47);
         assert_eq!(
-            probes[1].outcome,
+            probes[0].outcome,
             if scenario == "aliases" {
                 onetaskgraph_github_live::quota::Outcome::GraphqlError
             } else {
                 onetaskgraph_github_live::quota::Outcome::Success
             }
         );
-        assert_eq!(probes[2].attempt, 2);
+        assert_eq!(probes[1].attempt, 2);
         assert!(probes.iter().any(|call| matches!(
             call.charge,
             onetaskgraph_github_live::quota::Charge::Unavailable { .. }

@@ -641,8 +641,8 @@ fn a_reported_first_query_price_retires_demand_before_the_header_recheck() {
         let (drive, _turn) = drive(FirstCall::Answer {
             status: "200 OK",
             headers: graphql_headers(remaining, LIMIT - remaining),
-            // The price is real response data; the absent schema fields deliberately make
-            // an affordable run continue to the next schema request, before any fixture write.
+            // The price is real response data; the absent schema makes an affordable run go on
+            // to fail on it, before any fixture write.
             body: json!({"data":{"rateLimit":{"cost":1}}}).to_string(),
         });
         let message = drive.message();
@@ -657,14 +657,11 @@ fn a_reported_first_query_price_retires_demand_before_the_header_recheck() {
         }
         // Declined on the answer's own headers with no further read; afforded, the recheck
         // reads the budgets again before the session goes on.
-        let mut expected = if declined {
+        let expected = if declined {
             the_admission_reads_and_one_real_call()
         } else {
             and_the_recheck_reads()
         };
-        if !declined {
-            expected.push("POST /graphql".into());
-        }
         assert_eq!(drive.asked, expected);
     }
 }
