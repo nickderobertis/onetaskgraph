@@ -1204,14 +1204,47 @@ def host_environment(tree):
             'UV_CACHE_DIR': os.environ.get('UV_CACHE_DIR', str(Path.home() / '.cache/uv'))}
 
 
-def run_in(tree, command, **options):
-    return subprocess.run(command, cwd=tree, env=host_environment(tree), capture_output=True, text=True, check=False,
-                          timeout=900, **options)
+def run_in(tree, command, environment=None, **options):
+    return subprocess.run(command, cwd=tree, env=host_environment(tree) | (environment or {}), capture_output=True,
+                          text=True, check=False, timeout=900, **options)
+
+
+def ahead_of_cargo(directory):
+    """PATH with `directory` just before the first entry holding cargo, every other entry where it was."""
+    entries = os.environ['PATH'].split(os.pathsep)
+    first = next(at for at, entry in enumerate(entries) if (Path(entry) / 'cargo').is_file())
+    return [*entries[:first], str(directory), *entries[first:]]
+
+
+def timing_stand_in(tree):
+    """Stand in for the run that times commands just before they are judged, and answer what it needs.
+
+    test-linux alone sets ONETASKGRAPH_TIMES_COMMANDS, and lane_runner.py then has cargo time each
+    budget labelled `timed` and refuses one left unrecorded. Only that workload is stood in for: each
+    figure is its budget's own command's to report, as `recorded_figures` has it.
+    """
+    directory = tree.parent / 'timing'
+    directory.mkdir(exist_ok=True)
+    budgets = yaml.safe_load((tree / 'crates/onetaskgraph-github-projects-e2e/budgets.yaml').read_text())['budgets']
+    timed = ' '.join(budget['id'] for budget in budgets if 'timed' in budget.get('labels', []))
+    cargo = directory / 'cargo'
+    cargo.write_text('#!/bin/sh\n'
+                     'case "$*" in\n'
+                     '  *"--test seconds") mkdir -p "$GITHUB_ASSET_TELEMETRY_DIR"\n'
+                     f'    for id in {timed}; do echo "{{}}" > "$GITHUB_ASSET_TELEMETRY_DIR/$id.json"; done ;;\n'
+                     f'  *) exec "{shutil.which("cargo")}" "$@" ;;\n'
+                     'esac\n')
+    cargo.chmod(0o755)
+    binary = directory / 'onetaskgraph'
+    binary.touch()
+    return {'ONETASKGRAPH_TIMES_COMMANDS': '1', 'ONETASKGRAPH_TIMED_BINARY': str(binary),
+            'PATH': os.pathsep.join(ahead_of_cargo(directory))}
 
 
 def nx_budgets(tree, target):
     """One `budgets` target, as ci-job.sh runs it after its `test`, which already recorded the figure."""
-    return run_in(tree, [str(ROOT / 'node_modules/.bin/nx'), 'run', target, '--excludeTaskDependencies', '--outputStyle=static'])
+    return run_in(tree, [str(ROOT / 'node_modules/.bin/nx'), 'run', target, '--excludeTaskDependencies', '--outputStyle=static'],
+                  environment=timing_stand_in(tree))
 
 
 class SavedResults(unittest.TestCase):
