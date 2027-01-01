@@ -47,10 +47,12 @@
 //! - **A GitHub board and Linear** take no precondition on a write and keep a document's
 //!   metadata in its body, so a write into the body made on any earlier read would send that
 //!   read's body and write over a change made since. Their approval is therefore never written
-//!   into the document: it is one comment per document and kind — on the board's issue, or on
-//!   the project a Linear document is filed in — which `record` adds and then edits in
-//!   place and `undo` deletes, and `document attestation check` reads —
-//!   [`super::approval_comment`] states the comment, and which comments a reader trusts.
+//!   into the document: it is a comment — on the board's issue, or on the project a Linear
+//!   document is filed in — which `record` adds, `undo` deletes with every other of its kind,
+//!   and `document attestation check` reads the newest of. On a board the update that adds it
+//!   answers whether the document is still the one the key was made of, and one that is not has
+//!   the comment taken back — [`super::approval_comment`] states the comment, and which comments
+//!   a reader trusts.
 //! - **Any other source**, a plugin spoken to over stdio among them, keeps no document comments
 //!   and is refused as [`ApprovalError::Unconditional`] before anything is written.
 //!

@@ -22,11 +22,15 @@
 //! failure. Each entry is written whole to a staging file and renamed into place, so a reader
 //! never sees part of one, and no lock is taken.
 //!
+//! A whole project, and what an approval key was made of, are held beside those entries on terms
+//! of their own, which `plans` states.
+//!
 //! This is the one place the store keeps a user's work outside the plugin that owns it, and
 //! only because a configuration asked it to; `AGENTS.md` names it as that invariant's one
 //! exception.
 
 mod kinds;
+pub(crate) mod plans;
 mod source;
 
 use std::collections::{HashMap, HashSet};
@@ -816,6 +820,12 @@ impl SourceCache {
     /// Stage `bytes` beside `path` and rename them into place, so no reader ever opens part of
     /// them: a rename within one directory replaces the old file whole.
     fn write_atomically(&self, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        self.replace(path, bytes, true)
+    }
+
+    /// [`Self::write_atomically`], waiting for the disk only when `flushed` says to: a file
+    /// written without is one whose reader can tell that a host which stopped left part of it.
+    fn replace(&self, path: &Path, bytes: &[u8], flushed: bool) -> std::io::Result<()> {
         let directory = path.parent().unwrap_or(&self.dir);
         std::fs::create_dir_all(directory)?;
         let staged = directory.join(format!(
@@ -827,7 +837,9 @@ impl SourceCache {
         let written = (|| {
             let mut file = std::fs::File::create(&staged)?;
             file.write_all(bytes)?;
-            file.sync_all()?;
+            if flushed {
+                file.sync_all()?;
+            }
             std::fs::rename(&staged, path)
         })();
         match written {
@@ -890,6 +902,7 @@ impl SourceCache {
         if board_entry(&board) {
             gone(std::fs::remove_file(&board))?;
         }
+        plans::empty_plans(dir, remote)?;
         Ok(entries + kinds::empty_kinds(dir, remote)?)
     }
 }
@@ -970,6 +983,13 @@ pub fn entry_shapes() -> Value {
         "task": schemars::schema_for!(Entry),
         "board": schemars::schema_for!(BoardEntry),
     })
+}
+
+/// The schema number and the JSON Schema of every file this build keeps of a whole project and
+/// of an approval key, pinned together by `tests/cache.rs` as [`entry_shapes`] is.
+#[must_use]
+pub fn plan_shapes() -> (u32, Value) {
+    (plans::PLAN_SCHEMA, plans::plan_shapes())
 }
 
 /// The lower-case hex SHA-256 of `text`.

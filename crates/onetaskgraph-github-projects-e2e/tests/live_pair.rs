@@ -614,8 +614,9 @@ fn run_pair(scenario: &str) {
         // find`, the two relation reads, the people an assignee write names and the read of a
         // listing narrowed by a projected field among them, and the read of the login the token
         // signs in as, which trusts a hosted approval comment — and the nine reads of a listing
-        // naming no project and the batched read of a copy's repositories.
-        assert!(said.contains("46 documents agreed"), "{said}");
+        // naming no project, the batched read of a copy's repositories and the four of a whole
+        // project.
+        assert!(said.contains("50 documents agreed"), "{said}");
         assert!(!outputs[1].status.success());
         assert!(
             String::from_utf8_lossy(&outputs[1].stderr)
@@ -652,9 +653,10 @@ fn run_pair(scenario: &str) {
         // names, `OPEN_ITEMS`, the board's open items, and `FIELD_ITEMS`, its items under a
         // projected field's filter, and `VIEWER_LOGIN`, the login a hosted approval comment's
         // author is trusted by, and `DOCUMENT_COMMENTS`, the batched document approvals,
-        // the nine `LISTED_*` reads of a listing naming no project, and `REPOSITORIES`, the
-        // repositories a copy creates in, among them.
-        assert_eq!(probes.len(), 47);
+        // the nine `LISTED_*` reads of a listing naming no project, `REPOSITORIES`, the
+        // repositories a copy creates in, and the four reads of a whole project, `PLAN_WHOLE`,
+        // `PLAN_OF_DOCUMENT`, `PLAN_LIGHT` and `PLAN_MOVED`, among them.
+        assert_eq!(probes.len(), 51);
         assert_eq!(
             probes[0].outcome,
             if scenario == "aliases" {

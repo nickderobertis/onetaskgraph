@@ -143,6 +143,12 @@ def test_a_document_approval_is_recorded_by_its_key_answered_stale_and_undone(
     recorded = run(client.document_approval_record(request, "design-approval", "bar-1"))
     assert recorded == snapshot
     valid = run(client.document_attestation_check(doc, "design-approval", bar="bar-1"))
+    assert valid.record is not None
+    known = valid.record.content_digest
+    digest = known if isinstance(known, str) else known.root
+    assert snapshot == run(
+        client.document_approval_snapshot(doc, "design-approval", "bar-1", content_digest=digest)
+    )
     assert valid.state == AttestationState("valid")
     assert valid.record is not None
     assert valid.record.note is not None

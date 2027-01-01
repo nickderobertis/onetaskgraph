@@ -79,6 +79,10 @@ fn measured(plan: &Plan, kinds: usize) -> (ProjectAttestationBatch, Vec<Call>) {
     let answer = plan.linked(|engine| async move { batch(&engine, kinds).await });
     (answer, plan.board.calls_since(before))
 }
+/// What each request was for, in order.
+fn requests(calls: &[Call]) -> Vec<String> {
+    breakdown(calls).into_iter().map(|(what, _)| what).collect()
+}
 fn breakdown(calls: &[Call]) -> Vec<(String, u64)> {
     calls
         .iter()
@@ -88,7 +92,7 @@ fn breakdown(calls: &[Call]) -> Vec<(String, u64)> {
             let query = graphql::without_reported_cost(wire).unwrap_or_else(|| wire.into());
             let name = graphql::DOCUMENTS
                 .iter()
-                .find(|(doc, _)| *doc == query)
+                .find(|(doc, _)| *doc == graphql::inventoried(&query))
                 .unwrap()
                 .1;
             (
@@ -98,7 +102,9 @@ fn breakdown(calls: &[Call]) -> Vec<(String, u64)> {
         })
         .collect()
 }
-fn expected(pages: usize, comment_pages: usize) -> Vec<(String, u64)> {
+/// The requests a plan read in `pages` pages takes, one of its documents holding `more` pages of
+/// comments past its first.
+fn expected(pages: usize, more: usize) -> Vec<String> {
     let name = |query| {
         graphql::DOCUMENTS
             .iter()
@@ -107,9 +113,9 @@ fn expected(pages: usize, comment_pages: usize) -> Vec<(String, u64)> {
             .1
             .to_owned()
     };
-    let mut reads = vec![(name(graphql::ISSUE), 1)];
-    reads.extend((0..pages).map(|_| (name(graphql::SUB_ISSUES), 1)));
-    reads.extend((0..comment_pages).map(|_| (name(graphql::DOCUMENT_COMMENTS), 1)));
+    let mut reads = vec![name(graphql::PLAN_WHOLE); pages];
+    // The rest of a document's comments is read as that document is reached, on the first page.
+    reads.splice(1..1, vec![name(graphql::ISSUE_COMMENTS); more]);
     reads
 }
 fn record(plan: &Plan) {
@@ -184,30 +190,30 @@ fn attestation_batch_bounds_reads_by_pages_and_shares_listings_across_kinds() {
     record(&plan);
     let (answer, calls) = measured(&plan, 2);
     assert_eq!(answer.entries.len(), 12);
-    // SUB_ISSUES serves both listings, so only three requests are needed.
-    assert_eq!(breakdown(&calls), expected(1, 1));
+    // One read carries the project, both listings, every edge and every document's comments.
+    assert_eq!(requests(&calls), expected(1, 0));
     println!("one-page request/point breakdown: {:?}", breakdown(&calls));
     plan.github
         .add_items(vec![item("BT-2", MetadataRecord::Task, Some("BP-100"))]);
     let (_, added_task) = measured(&plan, 2);
-    assert_eq!(breakdown(&added_task), expected(1, 1));
+    assert_eq!(requests(&added_task), expected(1, 0));
     plan.github
         .add_items(vec![item("BD-3", MetadataRecord::Document, Some("BP-100"))]);
     let (_, added_document) = measured(&plan, 2);
-    assert_eq!(breakdown(&added_document), expected(1, 1));
+    assert_eq!(requests(&added_document), expected(1, 0));
     let (_, added) = measured(&plan, 3);
-    assert_eq!(breakdown(&added), expected(1, 1));
+    assert_eq!(requests(&added), expected(1, 0));
     plan.github.add_items(
-        (4..22)
+        (4..44)
             .map(|n| item(&format!("BD-{n}"), MetadataRecord::Document, Some("BP-100")))
             .collect(),
     );
     let (_, paged) = measured(&plan, 3);
-    assert_eq!(breakdown(&paged), expected(2, 1));
+    assert_eq!(requests(&paged), expected(2, 0));
     plan.github
         .seed_comments("BD-1", (0..101).map(|n| format!("Discussion {n}")));
     let (_, comments) = measured(&plan, 3);
-    assert_eq!(breakdown(&comments), expected(2, 2));
+    assert_eq!(requests(&comments), expected(2, 1));
     println!(
         "added records/kind: {:?}; second listing page: {:?}; second comment page: {:?}",
         breakdown(&added),
@@ -215,16 +221,16 @@ fn attestation_batch_bounds_reads_by_pages_and_shares_listings_across_kinds() {
         breakdown(&comments)
     );
     plan.github.add_items(
-        (22..45)
+        (44..90)
             .map(|n| item(&format!("BD-{n}"), MetadataRecord::Document, Some("BP-100")))
             .collect(),
     );
     let (_, third_listing) = measured(&plan, 3);
-    assert_eq!(breakdown(&third_listing), expected(3, 2));
+    assert_eq!(requests(&third_listing), expected(3, 1));
     plan.github
         .seed_comments("BD-1", (101..201).map(|n| format!("Discussion {n}")));
     let (_, third_comments) = measured(&plan, 3);
-    assert_eq!(breakdown(&third_comments), expected(3, 3));
+    assert_eq!(requests(&third_comments), expected(3, 2));
     println!(
         "third listing page: {:?}; third comment page: {:?}",
         breakdown(&third_listing),
@@ -318,19 +324,14 @@ fn attestation_batch_preserves_answers_and_dependency_read_semantics() {
             }
         });
         let old = plan.board.calls_since(before);
-        let project_and_tasks: Vec<_> = calls
-            .iter()
-            .filter(|c| {
-                let r: Value = serde_json::from_slice(&c.bytes).unwrap();
-                !r["query"].as_str().unwrap().contains("d0:node")
-            })
-            .collect();
-        assert!(project_and_tasks.len() <= old.len());
-        assert_eq!(
-            calls.len() - project_and_tasks.len(),
-            1,
-            "documents add only batched comments; listing is shared"
-        );
+        assert!(calls.len() < old.len(), "fewer than each on its own");
+        if !dependencies {
+            assert_eq!(
+                calls.len(),
+                1,
+                "a plan waiting on nothing outside it is one read"
+            );
+        }
         println!(
             "dependencies={dependencies}: batch {:?}; previous {:?}",
             breakdown(&calls),
@@ -446,39 +447,42 @@ fn attestation_batch_cli_filters_tasks_and_documents_and_keeps_each_bar() {
         "invalid requirements are refused before reading"
     );
 }
+/// A second approval of `BD-0` by the same account, clearing another bar.
+fn approve_again_against_another_bar(plan: &Plan) {
+    let first = plan.github.comments_on("BD-0");
+    plan.github.add_comment(
+        "BD-0",
+        &first[0]["body"].as_str().unwrap().replace("bar-0", "bar-9"),
+    );
+}
+
+/// What the batch and the single check each say of `BD-0`'s newest approval: the same.
+async fn newest_approval(engine: &Engine) -> (AttestationState, Option<String>) {
+    let answer = compare(engine, &requirements(2)).await;
+    let entry = answer
+        .entries
+        .iter()
+        .find(|entry| entry.id == id("BD-0") && entry.kind == requirements(2)[0].kind)
+        .unwrap();
+    (
+        entry.state,
+        entry
+            .attestation
+            .as_ref()
+            .map(|record| record.bar.as_str().to_owned()),
+    )
+}
+
 #[test]
-fn attestation_batch_and_single_checks_refuse_the_same_ambiguous_comments() {
+fn attestation_batch_and_single_checks_take_the_same_newest_approval() {
     for dependencies in [false, true] {
         let plan = workload(3, 3, dependencies);
         record(&plan);
-        let first = plan.github.comments_on("BD-0");
-        plan.github
-            .add_comment("BD-0", first[0]["body"].as_str().unwrap());
-        plan.linked(|engine| async move {
-            let batch = engine
-                .check_project_attestations_batch(
-                    &id("BP-100"),
-                    &requirements(2),
-                    &TaskCheckFilter::default(),
-                    &[],
-                )
-                .await
-                .unwrap_err();
-            let single = engine
-                .check_attestation(
-                    MetadataRecord::Document,
-                    &id("BD-0"),
-                    &requirements(2)[0].kind,
-                    None,
-                )
-                .await
-                .unwrap_err();
-            assert!(matches!(
-                batch,
-                onetaskgraph_core::EngineError::ApprovalAmbiguous { .. }
-            ));
-            assert_eq!(batch.to_string(), single.to_string());
-        });
+        approve_again_against_another_bar(&plan);
+        assert_eq!(
+            plan.linked(|engine| async move { newest_approval(&engine).await }),
+            (AttestationState::Void, Some("bar-9".to_owned()))
+        );
     }
 }
 
@@ -646,36 +650,13 @@ fn attestation_batch_falls_back_to_per_document_reads_with_identical_answers() {
             native,
             plan.linked_using(|engine| async move { batch(&engine, 2).await }, old_source)
         );
-        let comments = plan.github.comments_on("BD-0");
-        plan.github
-            .add_comment("BD-0", comments[0]["body"].as_str().unwrap());
-        plan.linked_using(
-            |engine| async move {
-                let batch = engine
-                    .check_project_attestations_batch(
-                        &id("BP-100"),
-                        &requirements(2),
-                        &TaskCheckFilter::default(),
-                        &[],
-                    )
-                    .await
-                    .unwrap_err();
-                let single = engine
-                    .check_attestation(
-                        MetadataRecord::Document,
-                        &id("BD-0"),
-                        &requirements(2)[0].kind,
-                        None,
-                    )
-                    .await
-                    .unwrap_err();
-                assert!(matches!(
-                    batch,
-                    onetaskgraph_core::EngineError::ApprovalAmbiguous { .. }
-                ));
-                assert_eq!(batch.to_string(), single.to_string());
-            },
-            old_source,
+        approve_again_against_another_bar(&plan);
+        assert_eq!(
+            plan.linked_using(
+                |engine| async move { newest_approval(&engine).await },
+                old_source,
+            ),
+            (AttestationState::Void, Some("bar-9".to_owned()))
         );
     }
 }

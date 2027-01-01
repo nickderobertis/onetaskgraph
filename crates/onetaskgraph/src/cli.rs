@@ -1489,7 +1489,9 @@ pub enum ApprovalCommand {
     /// Print `{"board_copy": ID, "key": KEY}` for one document as it stands, writing nothing.
     ///
     /// The key binds the document's content digest — the one an attestation records — the
-    /// kind and the bar. It is opaque: hand it back to `record` and `undo` unchanged.
+    /// kind and the bar. It is opaque: hand it back to `record` and `undo` unchanged. Where the
+    /// source's cache is on, the document's whole plan is read and held on this host with it, so
+    /// `record` need not read the document again.
     Snapshot(ApprovalSnapshotArgs),
     /// Record the attestation of KIND against BAR, only while the document's key is still the
     /// one read on standard input.
@@ -1501,11 +1503,12 @@ pub enum ApprovalCommand {
     /// the content or the bar is not what the key given names, nothing having been written.
     /// Any other outcome exits non-zero.
     ///
-    /// On a GitHub board the approval is one comment on the document, and in Linear one on the
-    /// project the document is filed in, never written into its body: added the first time,
-    /// edited in place after. Its one visible line names --label and the approver; a document
-    /// already holding two such comments of KIND is refused `approval-ambiguous`, nothing
-    /// written.
+    /// On a GitHub board the approval is a comment on the document, and in Linear one on the
+    /// project the document is filed in, never written into its body. Its one visible line names
+    /// --label and the approver. Approving again adds another and leaves the earlier one: the
+    /// newest counts. On a board, where this host holds what the key was made of, adding it is
+    /// the one request made, and a document that is no longer the one the key names has the
+    /// comment taken back.
     Record(ApprovalRecordArgs),
     /// Remove the attestation of KIND recorded under the key read on standard input, and
     /// print that `{"board_copy", "key"}` once no such record is left.
@@ -1531,6 +1534,13 @@ pub struct ApprovalSnapshotArgs {
 
     #[command(flatten)]
     pub bound: ApprovalBoundArgs,
+
+    /// The content digest of the document as you read it, `sha256:` and 64 lowercase hex
+    /// digits. Where this host holds the document at that digest the key is made from it, and
+    /// its source is asked nothing; any other digest leaves the document to be read.
+    // llmlint: ignore[invalid_states_unrepresentable] Clap collects the digest as text so a malformed one is refused as a failure document naming the flag; the command converts it to a `Sha256Digest` before any source is read.
+    #[arg(long, value_name = "DIGEST")]
+    pub content_digest: Option<String>,
 }
 
 /// The kind and the bar an approval key binds beside the content.

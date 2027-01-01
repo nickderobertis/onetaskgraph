@@ -46,6 +46,7 @@ mod pinning_walk;
 mod plan_copy;
 mod plan_road;
 mod project_create;
+mod project_reading;
 mod public_copy_screen;
 mod quota;
 mod relations;

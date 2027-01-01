@@ -97,3 +97,27 @@ fn the_kind_entry_schema_number_moves_whenever_a_kind_entry_shape_does() {
         KIND_ENTRY_SCHEMA + 1
     );
 }
+
+/// The shape of every file a whole plan and an approval key are held in, by the schema number
+/// that wrote it: a row is appended when the number moves, and never changed once a release has
+/// written files under it. The digest covers the documentation the schema carries too.
+const PUBLISHED_PLANS: [(u32, u64); 1] = [(1, 0x57a3_23ba_8f53_1590)];
+
+#[test]
+fn the_plan_schema_number_moves_whenever_a_held_plan_s_shape_does() {
+    let (number, shapes) = onetaskgraph_core::cache::plan_shapes();
+    for (index, (version, _)) in PUBLISHED_PLANS.iter().enumerate() {
+        assert_eq!(
+            *version as usize,
+            index + 1,
+            "rows are the numbers in order"
+        );
+    }
+    let emitted = digest(&shapes);
+    assert_eq!(
+        PUBLISHED_PLANS.last(),
+        Some(&(number, emitted)),
+        "a held plan's shape is not the last row's: bump PLAN_SCHEMA and append its number with \
+         {emitted:#018x}, or put the shape back"
+    );
+}

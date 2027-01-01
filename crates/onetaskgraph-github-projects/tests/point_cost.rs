@@ -45,6 +45,14 @@ const PRICES: &[(&str, u64)] = &[
     (graphql::USER_IDS, 1),
     (graphql::SEARCH_ISSUES, 5),
     (graphql::ISSUE, 1),
+    // llmlint: ignore-block[tests_hold_no_nonfunctional_thresholds] As at `SUB_ISSUES` below: the price is the instrument, not a threshold, and the sweep below refuses any document in `graphql::DOCUMENTS` without a recorded price. These six are the reads of a whole project and the two forms of the update an approval is; a page of a hundred items is the most any of them asks, and one of forty-five, which a plan is first asked for, costs two points whole and one light.
+    (graphql::PLAN_WHOLE, 4),
+    (graphql::PLAN_OF_DOCUMENT, 4),
+    (graphql::PLAN_LIGHT, 2),
+    (graphql::PLAN_MOVED, 1),
+    (graphql::ADD_COMMENT_SEEN, 1),
+    (graphql::ADD_COMMENT_READ, 1),
+    // llmlint: ignore-end[tests_hold_no_nonfunctional_thresholds]
     // The new document comment batch selects 100 independent connections, one GitHub point.
     (graphql::DOCUMENT_COMMENTS, 1),
     (graphql::ISSUE_BOARD_ITEMS, 1),

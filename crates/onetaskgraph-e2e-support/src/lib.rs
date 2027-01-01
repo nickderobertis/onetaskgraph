@@ -45,6 +45,7 @@ pub mod linear_teams;
 pub mod linear_vocabulary;
 pub mod loopback;
 pub mod onevcs;
+pub mod readings;
 pub mod sdk;
 pub mod telemetry;
 pub mod titled_documents;

@@ -56,8 +56,6 @@ enum Race {
     CommentAnsweredWithAnotherRecord,
     /// A comment write is made, and answered as written by somebody other than this source.
     CommentAnsweredAsSomebodyElse,
-    /// A comment edit is made, and answered with another comment.
-    CommentAnsweredAsAnotherComment,
 }
 
 /// What a [`Racing`] source offers a write that must be conditional.
@@ -98,9 +96,6 @@ impl Racing {
                     .replace("\"bar\":\"bar-1\"", "\"bar\":\"bar-9\"");
             }
             Race::CommentAnsweredAsSomebodyElse => answered.written_by = WrittenBy::Another,
-            Race::CommentAnsweredAsAnotherComment => {
-                answered.comment.id = NativeId("C-other".to_owned());
-            }
             Race::None
             | Race::EditAfterTheNextRead
             | Race::EditBeforeTheWrite
@@ -340,8 +335,7 @@ impl TaskSource for Racing {
             Race::None
             | Race::EditAfterTheNextRead
             | Race::CommentAnsweredWithAnotherRecord
-            | Race::CommentAnsweredAsSomebodyElse
-            | Race::CommentAnsweredAsAnotherComment => {}
+            | Race::CommentAnsweredAsSomebodyElse => {}
         }
         self.inner.set_document_metadata(id, key, value).await
     }
@@ -680,14 +674,13 @@ async fn a_write_whose_answer_does_not_hold_what_was_written_is_never_confirmed(
 #[tokio::test]
 async fn a_comment_write_answered_otherwise_than_it_was_written_is_never_confirmed() {
     // A source keeping its documents' comments answers a write of the approval's comment with
-    // what it holds; an answer that is not the record sent, as this source's own, on the
-    // comment edited, confirms nothing — whatever landed.
+    // what it holds; an answer that is not the record sent, as this source's own, confirms
+    // nothing — whatever landed.
     let (engine, race) = engine_on(Backend::Commenting, Some("v1"));
     let request = request(&engine, None).await;
     for answer in [
         Race::CommentAnsweredWithAnotherRecord,
         Race::CommentAnsweredAsSomebodyElse,
-        Race::CommentAnsweredAsAnotherComment,
     ] {
         arm(&race, answer);
         let recorded = engine
@@ -703,7 +696,7 @@ async fn a_comment_write_answered_otherwise_than_it_was_written_is_never_confirm
             ),
             "{recorded:?}"
         );
-        // The comment did land, and is the one approval the document holds.
+        // The comment did land, and is the newest approval the document holds.
         assert_eq!(state(&engine).await, AttestationState::Valid);
     }
     // Answered as written, the same record is confirmed, and an undo takes it away again.

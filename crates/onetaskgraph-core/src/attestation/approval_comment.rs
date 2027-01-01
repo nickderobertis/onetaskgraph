@@ -1,10 +1,10 @@
-//! A document approval kept as one comment on a hosted copy: how that comment is spelled, and
+//! A document approval kept as a comment on a hosted copy: how that comment is spelled, and
 //! how a reader takes the record back out of it.
 //!
 //! A GitHub board and Linear can make no write conditional on what was read, so an approval is
-//! never written into a document's body there (see [`super::approval`]): it is one comment per
-//! document and kind, kept where the source keeps its documents' comments, which `record` adds and later edits in place and `undo` deletes. The
-//! body is never written, so an edit made at the moment of approval is never overwritten — the
+//! never written into a document's body there (see [`super::approval`]): it is a comment, kept
+//! where the source keeps its documents' comments. Approving again adds another, the newest
+//! counts, and `undo` deletes every one of the kind. The body is never written, so an edit made at the moment of approval is never overwritten — the
 //! comment names the content digest it approved, and a check holds that digest to the content
 //! as it then reads.
 //!

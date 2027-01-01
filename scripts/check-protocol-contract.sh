@@ -100,6 +100,7 @@ NOT_METHODS = {
     "batches_document_comments": DOCUMENT_COMMENTS_REASON,
     "document_comments_many": DOCUMENT_COMMENTS_REASON,
     "add_document_comment": DOCUMENT_COMMENTS_REASON,
+    "add_document_comment_seen": DOCUMENT_COMMENTS_REASON,
     "edit_document_comment": DOCUMENT_COMMENTS_REASON,
     "delete_document_comment": DOCUMENT_COMMENTS_REASON,
     "capabilities": "settled by the handshake response's `capabilities` field",
@@ -146,6 +147,11 @@ NOT_METHODS = {
     "read_ahead_records_for_copy": (
         "not a message: §4.4 says the engine reads nothing ahead for a hosted source, so "
         "each counterpart crosses as its own `get_task`, `get_project` or `get_document`"
+    ),
+    "read_whole_project": (
+        "not a message: §4.4 says the engine answers it for a hosted source by the trait's "
+        "default, none, so a project crosses as its own `get_project`, `query_tasks`, "
+        "`query_documents` and dependency reads"
     ),
     "query_tasks_batch": (
         "not a message: §4.5 says the engine answers it for a hosted source by the trait's "

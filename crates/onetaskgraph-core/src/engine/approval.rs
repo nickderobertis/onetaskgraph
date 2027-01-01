@@ -28,10 +28,12 @@ use crate::attestation::{
     record_of, records,
 };
 use crate::resolve::ResolvedSource;
+use crate::template::Sha256Digest;
 
 impl Engine {
-    /// The approval key of one document as it stands, for `kind` against `bar`: one read,
-    /// nothing written.
+    /// The approval key of one document as it stands, for `kind` against `bar`, nothing
+    /// written. Where the document's source keeps a cache, its whole plan is read and held — as
+    /// [`read_project`](Self::read_project) reads it — with what the key was made of beside it.
     ///
     /// # Errors
     ///
@@ -52,10 +54,81 @@ impl Engine {
                 kind: source.kind().to_owned(),
             });
         }
+        if self.holding(&id.source).is_some() {
+            // A plan that cannot be read whole — one task of it malformed, say — is no reason
+            // to refuse a document that can, so what failed is left to the document's own read.
+            if let Ok(Some(reading)) = Box::pin(self.read_project_of(id)).await
+                && let Some(key) = self.key_from(&reading, id, kind, bar)
+            {
+                return Ok(key);
+            }
+        }
         let document = self.approved_document(source, id).await?;
+        let digest = self.approval_digest(source, &document).await?;
+        let key = ApprovalKey::of(kind, bar, &digest);
+        self.hold_key(id, &key, digest, None);
+        // Filed in a project this host holds nothing of, by a source that reads one only by its
+        // own id: held now that the document has said which.
+        if self.holding(&id.source).is_some()
+            && let Some(project) = document.project
+        {
+            let project = GlobalId::new(id.source.clone(), project);
+            if let Ok(reading) = Box::pin(self.read_project(&project)).await
+                && let Some(key) = self.key_from(&reading, id, kind, bar)
+            {
+                return Ok(key);
+            }
+        }
         Ok(DocumentApproval {
             board_copy: id.clone(),
-            key: ApprovalKey::of(kind, bar, &self.approval_digest(source, &document).await?),
+            key,
+        })
+    }
+
+    /// [`document_approval_snapshot`](Self::document_approval_snapshot) of a document this host
+    /// holds at `content_digest`, asking its source nothing; of any other, that snapshot itself,
+    /// which reads the document.
+    ///
+    /// # Errors
+    ///
+    /// As [`document_approval_snapshot`](Self::document_approval_snapshot).
+    pub async fn document_approval_snapshot_at(
+        &self,
+        id: &GlobalId,
+        kind: &AttestationKind,
+        bar: &AttestationLabel,
+        content_digest: &Sha256Digest,
+    ) -> Result<DocumentApproval, EngineError> {
+        self.built(&id.source)?;
+        let held = self
+            .holding(&id.source)
+            .and_then(|(cache, scope)| cache.held_plan(scope, &cache.plan_of(scope, &id.native)?));
+        if let Some(held) = held {
+            let reading = super::ProjectReading::of(&id.source, held);
+            if reading.document_digest(id).as_ref() == Some(content_digest)
+                && let Some(key) = self.key_from(&reading, id, kind, bar)
+            {
+                return Ok(key);
+            }
+        }
+        self.document_approval_snapshot(id, kind, bar).await
+    }
+
+    /// The key of the document `id` as `reading` holds it, held with what it was made of — or
+    /// `None` when `reading` does not hold the document.
+    fn key_from(
+        &self,
+        reading: &super::ProjectReading,
+        id: &GlobalId,
+        kind: &AttestationKind,
+        bar: &AttestationLabel,
+    ) -> Option<DocumentApproval> {
+        let digest = reading.document_digest(id)?;
+        let key = ApprovalKey::of(kind, bar, &digest);
+        self.hold_key(id, &key, digest, reading.marks.get(id).cloned());
+        Some(DocumentApproval {
+            board_copy: id.clone(),
+            key,
         })
     }
 
@@ -85,9 +158,7 @@ impl Engine {
     ///
     /// # Errors
     ///
-    /// As [`record_document_approval`](Self::record_document_approval), and
-    /// [`EngineError::ApprovalAmbiguous`] when a hosted document already holds more than one
-    /// approval comment of the kind — nothing is written.
+    /// As [`record_document_approval`](Self::record_document_approval).
     pub async fn record_labelled_document_approval(
         &self,
         request: &DocumentApprovalRequest,

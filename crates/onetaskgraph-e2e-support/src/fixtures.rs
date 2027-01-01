@@ -29,6 +29,7 @@ use crate::common::{Sandbox, SourceBoundary};
 use crate::loopback;
 
 mod github_assignees;
+mod github_plans;
 mod github_relations;
 pub use github_assignees::{GITHUB_PEOPLE, github_person_id};
 
@@ -2541,8 +2542,7 @@ impl GitHubBoardFields {
     /// Rewrite one issue's body, as a person editing it on GitHub would.
     pub fn edit_body(&self, id: &str, body: &str) {
         let mut board = self.board.lock().unwrap();
-        board.find(&json!(id))["body"] = json!(body);
-        board.touch_issue(&json!(id));
+        board.rewrite_body(&json!(id), json!(body));
     }
 
     /// Give one issue the creation time GitHub reports for it, which no edit moves; an issue
@@ -2732,8 +2732,7 @@ impl GitHubBoardFields {
             }
             None => format!("{body}\n\n{open}{}\n-->", json!({ key: value })),
         };
-        item["body"] = json!(rewritten);
-        board.touch_issue(&json!(id));
+        board.rewrite_body(&json!(id), json!(rewritten));
     }
 
     /// Set a person's own text field on one item's board card — a board field this product
@@ -3056,8 +3055,7 @@ impl GitHubBoardFields {
             "this release mirrors the origin into the slot: {body}"
         );
         let rewritten = format!("{}{}{}", &body[..start], Value::Object(slot), &body[end..]);
-        item["body"] = json!(rewritten);
-        board.touch_issue(&json!(id));
+        board.rewrite_body(&json!(id), json!(rewritten));
     }
 
     /// The origin field this board holds for one issue.
@@ -3401,6 +3399,22 @@ impl GitHubBoard {
             .find(|item| item["id"] == *id)
         {
             item["updatedAt"] = json!(at);
+        }
+    }
+
+    // llmlint: ignore[code_lands_in_the_domain_that_owns_it] How the loopback board moves its own private state when a body is rewritten, for its request loop and its handle alike; it can only be a method of `GitHubBoard`, which lives here for the reason recorded on that type.
+    /// Write `body` onto the issue `id`, moving its `updatedAt` and, as GitHub does for a body
+    /// alone, its `lastEditedAt` with it.
+    fn rewrite_body(&mut self, id: &Value, body: Value) {
+        self.touch_issue(id);
+        if let Some(item) = self
+            .items
+            .iter_mut()
+            .chain(self.pending.iter_mut())
+            .find(|item| item["id"] == *id)
+        {
+            item["body"] = body;
+            item["lastEditedAt"] = item["updatedAt"].clone();
         }
     }
 
@@ -3927,33 +3941,50 @@ impl GitHubBoard {
         }
     }
 
-    /// When each item was created, by its id: as it says, or in the order of the board.
-    fn creations(&self) -> std::collections::HashMap<&str, String> {
-        let began = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").expect("a time");
+    /// When the item the board holds at `at` was created: as it says, or a second after the one
+    /// before it, from the start of 2026. Spelled by arithmetic, because a listing asks it of
+    /// every item of a board of thousands and a calendar's formatting was most of its answer.
+    fn created(at: usize, item: &Value) -> std::borrow::Cow<'_, str> {
+        item["createdAt"].as_str().map_or_else(
+            || {
+                let (day, second) = (at / 86_400 + 1, at % 86_400);
+                assert!(day <= 31, "a board whose items fit in one month, not {at}");
+                let (hour, minute) = (second / 3_600, second / 60 % 60);
+                format!("2026-01-{day:02}T{hour:02}:{minute:02}:{:02}Z", second % 60).into()
+            },
+            Into::into,
+        )
+    }
+
+    /// When each item was created, by its id.
+    fn creations(&self) -> std::collections::HashMap<&str, std::borrow::Cow<'_, str>> {
         self.items
             .iter()
             .enumerate()
-            .map(|(at, item)| {
-                let after = chrono::TimeDelta::seconds(i64::try_from(at).expect("a place"));
-                (
-                    item["id"].as_str().expect("an id"),
-                    item["createdAt"].as_str().map_or_else(
-                        || (began + after).to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-                        str::to_owned,
-                    ),
-                )
-            })
+            .map(|(at, item)| (item["id"].as_str().expect("an id"), Self::created(at, item)))
             .collect()
     }
 
     /// The database id of the board item `id`, which GitHub numbers as items are added and so in
     /// the order the board holds them — one on another board here before any of this one's.
-    fn added(&self, id: &Value) -> String {
-        self.items
-            .iter()
-            .position(|item| item["item"] == *id)
+    /// `places` is [`Self::places`], built once for every row a request answers.
+    fn added(places: &std::collections::HashMap<&str, usize>, id: &Value) -> String {
+        id.as_str()
+            .and_then(|id| places.get(id))
             .map_or(0, |at| at + 1)
             .to_string()
+    }
+
+    /// Where the board holds each of its items, by the item's own id: the first, were two to
+    /// share one.
+    fn places(&self) -> std::collections::HashMap<&str, usize> {
+        let mut places = std::collections::HashMap::with_capacity(self.items.len());
+        for (at, item) in self.items.iter().enumerate() {
+            if let Some(id) = item["item"].as_str() {
+                places.entry(id).or_insert(at);
+            }
+        }
+        places
     }
 
     /// What a listing of projects first reads of `item`: what tells one and nothing else.
@@ -3969,7 +4000,12 @@ impl GitHubBoard {
 
     /// What a listing of documents first reads of `item`: its body, and, where the issue search
     /// found it, the board items it is.
-    fn light_document(&self, item: &Value, created: &str, searched: bool) -> Value {
+    fn light_document(
+        &self,
+        item: &Value,
+        created: &str,
+        searched: Option<&std::collections::HashMap<&str, usize>>,
+    ) -> Value {
         if Self::is_draft(item) {
             return json!({"__typename":"DraftIssue","id":item["id"],"createdAt":created,
                           "body":item["body"]});
@@ -3977,11 +4013,11 @@ impl GitHubBoard {
         let mut row = json!({"__typename":"Issue","id":item["id"],"createdAt":created,
                              "body":item["body"],
                              "parent":item["parent"].as_str().map(|id| json!({"id":id}))});
-        if searched {
+        if let Some(places) = searched {
             row["projectItems"] =
                 Self::membership_page(self.memberships(item), 0, self.membership_first);
             for node in row["projectItems"]["nodes"].as_array_mut().expect("nodes") {
-                node["fullDatabaseId"] = json!(self.added(&node["id"]));
+                node["fullDatabaseId"] = json!(Self::added(places, &node["id"]));
             }
         }
         row
@@ -4027,21 +4063,16 @@ impl GitHubBoard {
             None => (wanted, false),
         };
         let phrase = IssueSearch::parse(if orphans { "" } else { phrase });
-        let creations = self.creations();
-        let mut matched: Vec<(&str, &Value)> = self
+        let mut matched: Vec<(std::borrow::Cow<'_, str>, &Value)> = self
             .items
             .iter()
-            .filter(|item| !Self::is_draft(item) && Self::on_board(item))
-            .filter(|item| !Self::among(&self.unindexed, item))
-            .filter(|item| item["search_omits"] != json!(true))
-            .filter(|item| self.indexed(&item["updatedAt"]))
-            .filter(|item| !orphans || item["parent"].is_null())
-            .map(|item| {
-                (
-                    creations[item["id"].as_str().expect("an id")].as_str(),
-                    item,
-                )
-            })
+            .enumerate()
+            .filter(|(_, item)| !Self::is_draft(item) && Self::on_board(item))
+            .filter(|(_, item)| !Self::among(&self.unindexed, item))
+            .filter(|(_, item)| item["search_omits"] != json!(true))
+            .filter(|(_, item)| self.indexed(&item["updatedAt"]))
+            .filter(|(_, item)| !orphans || item["parent"].is_null())
+            .map(|(at, item)| (Self::created(at, item), item))
             .filter(|(created, _)| within(created))
             .filter(|(_, item)| {
                 let body = if item["body_index_omits"] == json!(true) {
@@ -4053,8 +4084,11 @@ impl GitHubBoard {
             })
             .collect();
         // Issues of one second come by their numbers, as GitHub answered three such pairs.
-        matched.sort_by_key(|(created, item)| {
-            (*created, github_number(item["id"].as_str().expect("an id")))
+        matched.sort_by_cached_key(|(created, item)| {
+            (
+                created.clone(),
+                github_number(item["id"].as_str().expect("an id")),
+            )
         });
         if newest_first {
             matched.reverse();
@@ -4085,11 +4119,12 @@ impl GitHubBoard {
         };
         if [graphql::LISTED_DOCUMENTS, graphql::LISTED_DOCUMENTS_PAGE].contains(&query) {
             assert_eq!(variables["type"], "ISSUE");
+            let places = self.places();
             let found = |search: &str, after: &Value| {
                 self.listing_search(
                     variables[search].as_str().expect("a search"),
                     (&variables["first"], after),
-                    |item, created| self.light_document(item, created, true),
+                    |item, created| self.light_document(item, created, Some(&places)),
                 )
             };
             return Some(if query == graphql::LISTED_DOCUMENTS {
@@ -4111,8 +4146,8 @@ impl GitHubBoard {
             assert_eq!(variables["owner"], "fixture-owner");
             assert_eq!(variables["number"], 7);
             let tallies = self.tallies();
-            let creations = self.creations();
-            let created = |item: &Value| creations[item["id"].as_str().expect("an id")].as_str();
+            let (creations, places) = (self.creations(), self.places());
+            let created = |item: &Value| &*creations[item["id"].as_str().expect("an id")];
             let listed = self.listed_by_items();
             let answered = |filter: &str| -> Vec<&Value> {
                 let filter = variables[filter].as_str().expect("a filter");
@@ -4125,7 +4160,7 @@ impl GitHubBoard {
             let rows = |rows: &[&Value]| -> Vec<Value> {
                 rows.iter()
                     .map(|item| {
-                        json!({"id":item["item"],"fullDatabaseId":self.added(&item["item"]),
+                        json!({"id":item["item"],"fullDatabaseId":Self::added(&places, &item["item"]),
                                "content":Self::light(item, created(item), &tallies)})
                     })
                     .collect()
@@ -4145,8 +4180,8 @@ impl GitHubBoard {
                 board["issues"] = json!({"totalCount":answered("issues").len()});
                 board["drafts"] = forward(&answered("drafts"), 0);
                 board["newest"] = json!({"nodes":newest.iter()
-                    .map(|item| json!({"id":item["item"],"fullDatabaseId":self.added(&item["item"]),
-                                       "content":self.light_document(item, created(item), false)}))
+                    .map(|item| json!({"id":item["item"],"fullDatabaseId":Self::added(&places, &item["item"]),
+                                       "content":self.light_document(item, created(item), None)}))
                     .collect::<Vec<_>>()});
                 return Some(json!({"listedItems":{"projectV2":board}}));
             }
@@ -4190,8 +4225,9 @@ impl GitHubBoard {
         for id in &vanishing {
             self.items.retain(|item| item["id"] != **id);
         }
-        let tallies = self.tallies();
+        let (tallies, places) = (self.tallies(), self.places());
         let mut answer = serde_json::Map::new();
+        let mut unresolved = Vec::new();
         for slot in (0..).take_while(|slot| variables[format!("send{slot}")].is_boolean()) {
             if variables[format!("send{slot}")] == json!(false) {
                 continue;
@@ -4205,11 +4241,11 @@ impl GitHubBoard {
                 Some(item) => {
                     let mut node = self.rendered_counted(item, Some(&tallies));
                     node["__typename"] = json!("ProjectV2Item");
-                    node["fullDatabaseId"] = json!(self.added(&item["item"]));
+                    node["fullDatabaseId"] = json!(Self::added(&places, &item["item"]));
                     node
                 }
                 None => {
-                    self.owed_error_objects.push(json!({
+                    unresolved.push(json!({
                     "type":"NOT_FOUND","path":[format!("i{slot}")],
                     "message":format!(
                         "Could not resolve to a node with the global id of '{}'.",
@@ -4220,6 +4256,7 @@ impl GitHubBoard {
             };
             answer.insert(format!("i{slot}"), node);
         }
+        self.owed_error_objects.extend(unresolved);
         Some(Value::Object(answer))
     }
 
@@ -6275,6 +6312,9 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             "items":{"nodes":nodes,"pageInfo":{"hasNextPage":end < board.items.len(),
                 "endCursor":end.to_string()}}}}});
     }
+    if let Some(answer) = github_plans::answer(&mut board, query, variables) {
+        return answer;
+    }
     // The account the token signs in as: who this board signs every comment the plugin adds.
     if query == onetaskgraph_github_projects::graphql::VIEWER_LOGIN {
         return json!({"viewer":{"login":GITHUB_COMMENTER}});
@@ -6527,7 +6567,7 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
         let mut created = json!({"item":format!("ITEM-{id}"),"id":id,"type":"Issue",
             "title":input["title"],"body":input["body"],"state":"OPEN","reason":null,
             "parent":Value::Null,"repo":repo,"status":"Todo",
-            "origin":"","labels":[],"updatedAt":at,
+            "origin":"","labels":[],"updatedAt":at,"born":at,
             "listedCreatedAt": listed_created_at});
         if board.files_without_status {
             created["status"] = Value::Null;
@@ -6617,12 +6657,14 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             .chain(pending.iter_mut())
             .find(|item| item["id"] == input["id"])
             .expect("updateIssue names an issue this fixture holds");
+        let mut rewritten = false;
         if let Some(title) = input["title"].as_str() {
             held["title"] = json!(title);
         }
         // A body arrives without a title when only the metadata slot changes, and it is the
         // whole new body either way.
         if input.get("body").is_some_and(|body| !body.is_null()) {
+            rewritten = held["body"] != input["body"];
             held["body"] = input["body"].clone();
         }
         let state = input["stateInput"].clone();
@@ -6630,7 +6672,11 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             held["state"] = state["value"].clone();
             held["reason"] = state["stateReason"].clone();
         }
-        board.touch_issue(&input["id"]);
+        if rewritten {
+            board.rewrite_body(&input["id"], input["body"].clone());
+        } else {
+            board.touch_issue(&input["id"]);
+        }
         return json!({"updateIssue":{"issue":{"id":input["id"]}}});
     }
     if query.contains("updateProjectV2ItemFieldValue(input:$input)")
@@ -6972,10 +7018,11 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             usize::try_from(variables["nestedFirst"].as_u64().expect("nestedFirst"))
                 .expect("nestedFirst fits usize")
         });
+        let tallies = board.tallies();
         let nodes = children[offset.min(end)..end]
             .iter()
             .map(|item| {
-                let mut issue = board.as_issue(item);
+                let mut issue = board.as_issue_counted(item, Some(&tallies));
                 if let Some(page) = blocked_first.filter(|_| !board.members_without_blocked_by) {
                     let all = board.related(item["id"].as_str().expect("an id"), false);
                     let all = all.as_array().expect("related issues");
@@ -7364,44 +7411,71 @@ impl IssueSearch {
 
     /// Whether an issue holding this title and body is in the answer.
     ///
-    /// A field is split into words only when it could hold one of the phrases at all — each
-    /// phrase may be held by either field — so a search of a board of thousands of items costs
-    /// this loopback what it costs GitHub, nothing a copy's simulated time does not already
-    /// charge, rather than a word list of every item's body.
+    /// Each phrase may be held by either field, and none by both together.
     fn admits(&self, title: &str, body: &str) -> bool {
-        // No phrase admits every issue, and splitting each body into words to learn that is
-        // what made an unnarrowed sweep of a board of thousands cost a second a page.
+        // No phrase admits every issue, and reading each body to learn that is what made an
+        // unnarrowed sweep of a board of thousands cost a second a page.
         if self.phrases.is_empty() {
             return true;
         }
-        let words = |field: &str, searched: bool| {
-            (searched
-                && (self.phrases.is_empty()
-                    || self.phrases.iter().any(|phrase| may_hold(field, phrase))))
-            .then(|| search_words(field))
-        };
-        let (title, body) = (words(title, self.in_title), words(body, self.in_body));
-        let holds = |field: &Option<Vec<String>>, phrase: &[String]| {
-            field.as_ref().is_some_and(|field| {
-                phrase.is_empty() || field.windows(phrase.len()).any(|window| window == phrase)
-            })
-        };
+        let searched = |field, searched: bool| searched.then(|| Searched::new(field));
+        let fields = [searched(title, self.in_title), searched(body, self.in_body)];
         self.phrases
             .iter()
-            .all(|phrase| holds(&title, phrase) || holds(&body, phrase))
+            .all(|phrase| fields.iter().flatten().any(|field| field.holds(phrase)))
     }
 }
 
-/// Whether `text` could hold every word of `phrase` as [`search_words`] splits it: always for
-/// text that is not ASCII, whose lower-casing can turn another character into an ASCII one, and
-/// otherwise only when each word occurs in it, any case.
-fn may_hold(text: &str, phrase: &[String]) -> bool {
-    if !text.is_ascii() {
-        return true;
-    }
-    let lowered = text.to_ascii_lowercase();
-    phrase.iter().all(|word| lowered.contains(word.as_str()))
+// llmlint: ignore-block[code_lands_in_the_domain_that_owns_it] How `IssueSearch` above, the loopback board's own search, reads one field: it replaces that type's inline word lists, and AGENTS.md puts every loopback server in this shared harness, once.
+/// One field of an issue as a search reads it.
+enum Searched {
+    /// ASCII text, lower-cased whole: a phrase is found in it where it stands, so a board of
+    /// thousands is searched without a list of every body's words.
+    Ascii(String),
+    /// Any other text, as [`search_words`] splits it: lower-casing it can turn another character
+    /// into an ASCII one.
+    Words(Vec<String>),
 }
+
+impl Searched {
+    fn new(text: &str) -> Self {
+        if text.is_ascii() {
+            Self::Ascii(text.to_ascii_lowercase())
+        } else {
+            Self::Words(search_words(text))
+        }
+    }
+
+    /// Whether `phrase`, as [`search_words`] splits it, is words of this field one after another.
+    fn holds(&self, phrase: &[String]) -> bool {
+        let Some((opening, rest)) = phrase.split_first() else {
+            return true;
+        };
+        let text = match self {
+            Self::Words(words) => {
+                return words.windows(phrase.len()).any(|window| window == phrase);
+            }
+            Self::Ascii(text) => text,
+        };
+        let in_word = |character: char| character.is_ascii_alphanumeric();
+        text.match_indices(opening.as_str()).any(|(at, _)| {
+            if text[..at].ends_with(in_word) {
+                return false;
+            }
+            let mut after = &text[at + opening.len()..];
+            for word in rest {
+                let next = after.trim_start_matches(|character| !in_word(character));
+                match next.strip_prefix(word.as_str()) {
+                    Some(remaining) if next.len() < after.len() => after = remaining,
+                    _ => return false,
+                }
+            }
+            !after.starts_with(in_word)
+        })
+    }
+}
+
+// llmlint: ignore-end[code_lands_in_the_domain_that_owns_it]
 
 /// The words GitHub's index holds of `text`: every run of letters and digits, lower-cased.
 fn search_words(text: &str) -> Vec<String> {
@@ -12807,7 +12881,42 @@ impl LinearRecord {
 
 #[cfg(test)]
 mod tests {
-    use super::IssueSearch;
+    use super::{IssueSearch, Searched, search_words};
+
+    #[test]
+    fn a_phrase_found_where_it_stands_is_the_one_the_word_lists_hold() {
+        let texts = [
+            "",
+            "one two three",
+            "One-Two, three: onetwo",
+            "ones two; one  two",
+            "aaa aa aba",
+            "onetaskgraph.title_template\\\":\\\"Design: {title}",
+            "twoone two",
+            "three two one",
+        ];
+        let phrases = [
+            "one",
+            "two",
+            "one two",
+            "one two three",
+            "aa",
+            "aba",
+            "title template",
+            "two one",
+            "onetaskgraph.title_template",
+            "three",
+        ];
+        for text in texts {
+            for phrase in phrases.map(search_words) {
+                assert_eq!(
+                    Searched::Ascii(text.to_ascii_lowercase()).holds(&phrase),
+                    Searched::Words(search_words(text)).holds(&phrase),
+                    "{phrase:?} in {text:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn each_phrase_of_a_search_may_be_held_by_either_field() {

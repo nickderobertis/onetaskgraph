@@ -2164,7 +2164,13 @@ export class OnetaskgraphClient {
     ]);
   }
   // The key `kind` and `bar` make of the document's content as it reads now; writes nothing.
-  documentApprovalSnapshot(id: string, kind: string, bar: string): Promise<DocumentApproval> {
+  // With `contentDigest`, a document this host holds at that digest is asked about nowhere.
+  documentApprovalSnapshot(
+    id: string,
+    kind: string,
+    bar: string,
+    options: { contentDigest?: string } = {},
+  ): Promise<DocumentApproval> {
     const method = "documentApprovalSnapshot";
     return this.run("document approval snapshot", [
       id,
@@ -2172,6 +2178,9 @@ export class OnetaskgraphClient {
       stringOption(method, "kind", kind),
       "--bar",
       stringOption(method, "bar", bar),
+      ...(options.contentDigest === undefined
+        ? []
+        : ["--content-digest", stringOption(method, "contentDigest", options.contentDigest)]),
     ]);
   }
   // Record `kind`'s attestation when the request's key is still the document's: resolves with

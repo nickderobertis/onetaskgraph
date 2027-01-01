@@ -680,9 +680,10 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str, undo_admits: boo
     assert_eq!(held["record"]["by"], "grace", "{held}");
     untouched("after two records");
 
-    // A newer approval arriving while an undo of the older one is about to write: the undo
-    // has nothing of its own key left to remove — grace's replaced it — so ada's is refused
-    // and grace's, recorded again meanwhile, stands.
+    // A newer approval arriving while an undo of the older one is about to write. In a folder
+    // the undo has nothing of its own key left to remove — grace's replaced it — so ada's is
+    // refused and grace's, recorded again meanwhile, stands. On a host ada's own comment stands
+    // beside grace's, and an undo takes back every one, so none is left to count.
     let (first, second) = in_turn(
         store,
         gate,
@@ -691,6 +692,12 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str, undo_admits: boo
         Waits::BeforeItsRead,
     );
     assert_eq!(first.status.code(), Some(0), "{}", stderr(&first));
+    if !undo_admits {
+        assert_eq!(second.status.code(), Some(0), "{}", stderr(&second));
+        assert_eq!(store.check(id, KIND, None)["state"], "absent");
+        untouched("after an undo of them all");
+        return;
+    }
     assert_eq!(second.status.code(), Some(1), "{}", stdout(&second));
     assert!(stderr(&second).contains("next:"), "{}", stderr(&second));
     let held = store.check(id, KIND, Some("bar-2"));
@@ -698,9 +705,6 @@ fn takes_turns(store: &Store, gate: &std::path::Path, id: &str, undo_admits: boo
     assert_eq!(held["record"]["by"], "grace", "{held}");
     untouched("after a refused undo");
 
-    if !undo_admits {
-        return;
-    }
     // And the other way round: grace's undo is about to write when ada's approval arrives.
     // The undo removes grace's record, and ada's — decided after it — is recorded and stands.
     let (first, second) = in_turn(
@@ -877,7 +881,7 @@ fn visible(body: &str) -> Vec<&str> {
 }
 
 #[test]
-fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_body() {
+fn a_hosted_approval_is_a_comment_added_each_time_and_deleted_never_the_body() {
     let store = Store::hosted();
     store.seed();
     let line = regex::Regex::new(
@@ -963,17 +967,16 @@ fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_
         );
         assert_eq!(store.approval_comments(name, &id), held, "{name}");
 
-        // Approved again: the same comment, edited to name the new content.
+        // Approved again: one more comment, naming the new content, beside the earlier one.
         let again = request(&current, ACTOR, Some("grace"));
         answer(&store.exits(&labelled(BAR), Some(&again.to_string()), 0));
-        let edited = store.approval_comments(name, &id);
-        let [(same, body)] = edited.as_slice() else {
-            panic!("{name}: still one approval comment: {edited:?}");
-        };
-        assert_eq!(
-            same, comment,
-            "{name}: re-approval edits the comment in place"
-        );
+        let both = store.approval_comments(name, &id);
+        assert_eq!(both.len(), 2, "{name}: {both:?}");
+        assert!(both.contains(&held[0]), "{name}: the earlier one stands");
+        let (_, body) = both
+            .iter()
+            .find(|(added, _)| added != comment)
+            .expect("the approval just added");
         assert!(
             visible(rendered(name, body))[0].starts_with("✅ Design approved by grace · "),
             "{name}"
@@ -993,7 +996,7 @@ fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_
             "{name}: a re-record writes no body"
         );
 
-        // Undone: the comment is gone, the check answers absent; a second undo writes nothing.
+        // Undone: every one of them is gone, the check answers absent; a second undo writes nothing.
         assert_eq!(store.undo(&again)["key"], current["key"], "{name}");
         assert!(store.approval_comments(name, &id).is_empty(), "{name}");
         assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
@@ -1020,7 +1023,7 @@ fn a_hosted_approval_is_one_comment_added_edited_in_place_and_deleted_never_the_
 }
 
 #[test]
-fn only_the_source_s_own_comments_count_and_two_of_them_are_ambiguous() {
+fn only_the_source_s_own_comments_count_and_the_newest_of_them_decides() {
     let store = Store::hosted();
     store.seed();
     for name in HOSTS {
@@ -1046,24 +1049,20 @@ fn only_the_source_s_own_comments_count_and_two_of_them_are_ambiguous() {
         );
         assert_eq!(store.approval_comments(name, &id).len(), 2, "{name}");
 
-        // A second comment of the kind by the source's own account: which stands cannot be
-        // told, so a check and a record refuse, writing nothing.
-        store.comment_as(name, &id, &body, None);
-        let (kind, message) = store.refused(
-            &["document", "attestation", "check", &id, "--kind", KIND],
-            None,
-        );
-        assert_eq!(kind, "approval-ambiguous", "{name}: {message}");
-        assert!(message.contains("next:"), "{name}: {message}");
-        let wrote = store.watch_for_a_write(name);
-        let (kind, message) = store.refused(&record(BAR), Some(&approved.to_string()));
-        assert_eq!(kind, "approval-ambiguous", "{name}: {message}");
-        assert!(
-            !wrote.load(std::sync::atomic::Ordering::SeqCst),
-            "{name}: refused, it wrote"
+        // A newer comment of the kind by the source's own account is the one that counts: here
+        // one clearing another bar, so the document no longer stands approved against this one.
+        store.comment_as(name, &id, &body.replace(BAR, "bar-0"), None);
+        let newest = store.check(&id, KIND, Some(BAR));
+        assert_eq!(newest["state"], "void", "{name}: {newest}");
+        assert_eq!(newest["reason"], "bar-moved", "{name}: {newest}");
+        store.record(&approved, BAR);
+        assert_eq!(
+            store.check(&id, KIND, Some(BAR))["state"],
+            "valid",
+            "{name}: approved once more, that is the newest"
         );
 
-        // An undo removes both, and leaves the foreign comment as it was.
+        // An undo removes every one of them, and leaves the foreign comment as it was.
         store.undo(&approved);
         let left = store.approval_comments(name, &id);
         assert_eq!(left, vec![(foreign, body)], "{name}");
@@ -1072,7 +1071,7 @@ fn only_the_source_s_own_comments_count_and_two_of_them_are_ambiguous() {
 }
 
 #[test]
-fn an_approval_comment_past_the_first_page_is_read_edited_and_deleted() {
+fn an_approval_comment_past_the_first_page_is_read_and_deleted() {
     let store = Store::hosted();
     store.seed();
     let notes = |from: usize| (from..from + 120).map(|n| format!("Note {n}."));
@@ -1098,10 +1097,7 @@ fn an_approval_comment_past_the_first_page_is_read_edited_and_deleted() {
         store.record(&approved, BAR);
         seed(notes(120).collect());
         let held = store.approval_comments(name, &id);
-        let [(comment, _)] = held.as_slice() else {
-            panic!("{name}: one approval comment");
-        };
-        let comment = comment.clone();
+        assert_eq!(held.len(), 1, "{name}: one approval comment");
         assert_eq!(
             store.check(&id, KIND, Some(BAR))["state"],
             "valid",
@@ -1112,11 +1108,7 @@ fn an_approval_comment_past_the_first_page_is_read_edited_and_deleted() {
         let again = request(&store.snapshot(&id, BAR), ACTOR, None);
         store.record(&again, BAR);
         let held = store.approval_comments(name, &id);
-        assert_eq!(held.len(), 1, "{name}: no second comment: {held:?}");
-        assert_eq!(
-            held[0].0, comment,
-            "{name}: the far comment was edited in place"
-        );
+        assert_eq!(held.len(), 2, "{name}: one more: {held:?}");
         assert_eq!(
             store.check(&id, KIND, Some(BAR))["state"],
             "valid",
@@ -1131,7 +1123,7 @@ fn an_approval_comment_past_the_first_page_is_read_edited_and_deleted() {
 }
 
 #[test]
-fn an_older_key_never_deletes_a_newer_approval_comment() {
+fn an_undo_under_a_key_no_comment_holds_deletes_nothing_and_any_held_one_deletes_them_all() {
     let store = Store::hosted();
     store.seed();
     for name in HOSTS {
@@ -1139,16 +1131,17 @@ fn an_older_key_never_deletes_a_newer_approval_comment() {
         let first = request(&store.snapshot(&id, BAR), ACTOR, None);
         store.record(&first, BAR);
 
-        // Edited and approved again: the one comment now names the new content.
+        // Edited and approved again: a comment for each, the newer naming the new content.
         store.edit_by_hand(name, &id);
         let newer = request(&store.snapshot(&id, BAR), ACTOR, Some("grace"));
         store.record(&newer, BAR);
         let held = store.approval_comments(name, &id);
-        assert_eq!(held.len(), 1, "{name}: {held:?}");
+        assert_eq!(held.len(), 2, "{name}: {held:?}");
 
-        // The first key is not the comment's: the undo is refused, deleting nothing.
+        // A key neither was recorded under is another approval's: refused, deleting nothing.
+        let never = request(&store.snapshot(&id, "bar-7"), ACTOR, None);
         let wrote = store.watch_for_a_write(name);
-        let (kind, message) = store.refused(&UNDO, Some(&first.to_string()));
+        let (kind, message) = store.refused(&UNDO, Some(&never.to_string()));
         assert_eq!(kind, "approval-superseded", "{name}: {message}");
         assert!(
             !wrote.load(std::sync::atomic::Ordering::SeqCst),
@@ -1161,8 +1154,8 @@ fn an_older_key_never_deletes_a_newer_approval_comment() {
             "{name}"
         );
 
-        // Its own key deletes it.
-        store.undo(&newer);
+        // The older one's own key takes back both: one left behind would go on counting.
+        store.undo(&first);
         assert!(store.approval_comments(name, &id).is_empty(), "{name}");
         assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
     }
@@ -1336,7 +1329,7 @@ fn two_hosted_approvals_of_one_document_take_turns_from_before_the_read_each_is_
     for name in HOSTS {
         let id = store.design_in(name);
         takes_turns(&store, &gate, &id, false);
-        assert_eq!(store.approval_comments(name, &id).len(), 1, "{name}");
+        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
     }
 }
 
@@ -1405,12 +1398,9 @@ fn a_hosted_approval_with_the_cache_on_reads_and_writes_its_comment_at_the_sourc
 
         // A comment the source's own account adds meanwhile is seen at once: nothing of the
         // comments is served from the cache.
-        store.comment_as(name, &id, &held[0].1, None);
-        let (kind, message) = store.refused(
-            &["document", "attestation", "check", &id, "--kind", KIND],
-            None,
-        );
-        assert_eq!(kind, "approval-ambiguous", "{name}: {message}");
+        store.comment_as(name, &id, &held[0].1.replace(BAR, "bar-0"), None);
+        let newest = store.check(&id, KIND, Some(BAR));
+        assert_eq!(newest["reason"], "bar-moved", "{name}: {newest}");
         store.undo(&approved);
         assert!(store.approval_comments(name, &id).is_empty(), "{name}");
         assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
@@ -1438,7 +1428,7 @@ fn deletes_a_comment(sent: &str, _: &Value) -> bool {
 }
 
 #[test]
-fn a_document_edited_while_its_approval_comment_is_written_is_not_answered_approved() {
+fn a_document_edited_as_its_approval_comment_lands_is_void_whatever_was_answered() {
     let store = Store::hosted();
     store.seed();
     for name in HOSTS {
@@ -1454,8 +1444,15 @@ fn a_document_edited_while_its_approval_comment_is_written_is_not_answered_appro
             }),
             Editor::Folder(_) => unreachable!("a hosted store"),
         }
-        let (kind, message) = store.refused(&record(BAR), Some(&approved.to_string()));
-        assert_eq!(kind, "approval-overtaken", "{name}: {message}");
+        if name == "board" {
+            // The update answered the document as it then stood, which is what was approved; an
+            // edit made after that answer is the next check's to see.
+            let recorded = answer(&store.exits(&record(BAR), Some(&approved.to_string()), 0));
+            assert_eq!(recorded["key"], approved["key"], "{name}");
+        } else {
+            let (kind, message) = store.refused(&record(BAR), Some(&approved.to_string()));
+            assert_eq!(kind, "approval-overtaken", "{name}: {message}");
+        }
         let content = store.shown(&id)["content"].clone();
         assert!(
             content
@@ -1538,42 +1535,21 @@ impl Store {
 }
 
 #[test]
-fn an_approval_comment_somebody_else_deletes_mid_verb_is_never_answered_recorded() {
+fn an_undo_whose_comment_somebody_else_deletes_mid_verb_is_done() {
     let store = Store::hosted();
     store.seed();
     for name in HOSTS {
         let id = store.design_in(name);
-        store.record(&request(&store.snapshot(&id, BAR), ACTOR, None), BAR);
+        let approved = request(&store.snapshot(&id, BAR), ACTOR, None);
+        store.record(&approved, BAR);
         let held = store.approval_comments(name, &id);
         let [(comment, _)] = held.as_slice() else {
             panic!("{name}: one approval comment: {held:?}");
         };
-
-        // Approved again, but the comment it would edit is deleted once it was listed: the
-        // edit finds nothing, nothing is answered recorded, and nothing stands.
-        store.edit_by_hand(name, &id);
-        let again = request(&store.snapshot(&id, BAR), ACTOR, None);
-        store.delete_after_listing(name, comment);
-        let (kind, message) = store.refused(&record(BAR), Some(&again.to_string()));
-        assert_eq!(kind, "approval-unconfirmed", "{name}: {message}");
-        assert!(store.approval_comments(name, &id).is_empty(), "{name}");
-        assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
-
-        // Asked again, it is recorded as a comment of its own.
-        store.record(&again, BAR);
-        let held = store.approval_comments(name, &id);
-        let [(comment, _)] = held.as_slice() else {
-            panic!("{name}: one approval comment: {held:?}");
-        };
-        assert_eq!(
-            store.check(&id, KIND, Some(BAR))["state"],
-            "valid",
-            "{name}"
-        );
 
         // An undo whose comment is deleted once it was listed has nothing left to do.
         store.delete_after_listing(name, comment);
-        store.undo(&again);
+        store.undo(&approved);
         assert!(store.approval_comments(name, &id).is_empty(), "{name}");
         assert_eq!(store.check(&id, KIND, None)["state"], "absent", "{name}");
     }
@@ -2085,8 +2061,8 @@ fn the_readme_s_approval_comment_is_what_the_store_renders_for_its_record() {
         "Linear's form is its collapsible section"
     );
     for rule in [
-        "never written",
-        "approval-ambiguous",
+        "never\nwritten by any of the three verbs",
+        "**The newest counts.**",
         "account the source's credential signs in as",
     ] {
         assert!(section.contains(rule), "the README states {rule:?}");
@@ -2493,7 +2469,8 @@ fn two_linear_documents_of_one_project_each_keep_their_own_approval_comment() {
     }
 
     // Renamed, the document keeps its approval comment — its title is part of what was
-    // approved, so the approval is void — and approving it again edits that comment.
+    // approved, so the approval is void — and approving it again adds another under its new
+    // title, leaving the earlier one as it was.
     linear.retitle("documents", &native(&design), "Design, renamed");
     let moved = store.holds(
         &design,
@@ -2511,21 +2488,18 @@ fn two_linear_documents_of_one_project_each_keep_their_own_approval_comment() {
         "approved under its new title",
     );
     let renamed = store.comments("linear", &design);
-    assert_eq!(renamed.len(), 3, "{renamed:?}");
-    assert_eq!(
-        (&renamed[0], &renamed[1].0, &renamed[2]),
-        (&person, &all[1].0, &all[2])
-    );
+    assert_eq!(renamed.len(), 4, "{renamed:?}");
+    assert_eq!(renamed[..3], all[..]);
     assert!(
-        renamed[1]
+        renamed[3]
             .1
             .starts_with("onetaskgraph comment on the document [Design, renamed](")
-            && renamed[1].1.contains("/design,-renamed-"),
+            && renamed[3].1.contains("/design,-renamed-"),
         "{}",
-        renamed[1].1
+        renamed[3].1
     );
 
-    // Each undo removes its own document's comment and nothing else.
+    // Each undo removes its own document's comments and nothing else.
     store.undo(&of_design);
     assert_eq!(store.check(&design, KIND, None)["state"], "absent");
     store.holds(
@@ -2596,7 +2570,8 @@ fn a_linear_document_s_approval_stays_on_the_project_it_was_approved_in() {
 }
 
 #[test]
-fn an_approval_an_earlier_release_left_on_a_linear_document_is_edited_and_removed_there() {
+fn an_approval_an_earlier_release_left_on_a_linear_document_counts_until_a_newer_one_and_is_removed()
+ {
     let store = Store::hosted();
     store.seed();
     let id = store.design_in("linear");
@@ -2612,24 +2587,20 @@ fn an_approval_an_earlier_release_left_on_a_linear_document_is_edited_and_remove
     let authored = store.authored(&id);
     store.holds(&id, "valid", Value::Null, "an earlier release's approval");
 
-    // Nothing of it depends on the project, so it is kept however the document is filed.
-    for filed in [Some(project.as_str()), None] {
-        linear.refile_document(native, filed);
-        let again = request(&store.snapshot(&id, BAR), ACTOR, Some("grace"));
-        store.record(&again, BAR);
-        let held = linear.document_comments(native);
-        assert_eq!(held.len(), 1, "{held:?}");
-        assert_eq!(held[0]["id"], legacy);
-        let now = held[0]["body"].as_str().expect("a body");
-        assert!(
-            now.starts_with("✅ ") && now.contains("on behalf of `grace`"),
-            "{now}"
-        );
-        assert!(linear.project_comments(&project).is_empty());
-        store.holds(&id, "valid", Value::Null, "edited in place");
-    }
-    store.undo(&approved);
+    // Approved again, a comment on the project is added beside it, and is the newest.
+    let again = request(&store.snapshot(&id, "bar-2"), ACTOR, Some("grace"));
+    store.record(&again, "bar-2");
+    let held = linear.document_comments(native);
+    assert_eq!(held.len(), 1, "{held:?}");
+    assert_eq!(held[0]["id"], legacy);
+    assert_eq!(held[0]["body"].as_str(), Some(body.as_str()));
+    assert_eq!(linear.project_comments(&project).len(), 1);
+    assert_eq!(store.check(&id, KIND, Some("bar-2"))["state"], "valid");
+
+    // An undo takes back both, wherever each is kept.
+    store.undo(&again);
     assert!(linear.document_comments(native).is_empty());
+    assert!(linear.project_comments(&project).is_empty());
     assert_eq!(store.check(&id, KIND, None)["state"], "absent");
     assert_eq!(store.authored(&id), authored);
 }

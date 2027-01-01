@@ -128,6 +128,10 @@ set -euo pipefail
 printf '%s\n' "$*" >> "${ONETASKGRAPH_NX_RECORD:?ONETASKGRAPH_NX_RECORD is unset}"
 RECORDER
 chmod +x "$REPO/scripts/nx.sh"
+# Section 1 plans real jobs and caches nothing, so nothing is keyed there.
+"$PYTHON" "$ROOT/scripts/drop-runtime-inputs.py" "$REPO" || fatal \
+  "could not take the runtime inputs out of $REPO's Nx configuration" \
+  "read the diagnostic above, then rerun"
 
 # The plugin's current version, and the one every version fixture below bumps it to. Read
 # before the base is committed, because the two decoys planted into it carry the version
@@ -887,6 +891,8 @@ case "${OS:-}${OSTYPE:-}" in
       "could not copy node_modules into $REPO, so the real-Nx cases cannot run" \
       "check 'df -h' for free space, then rerun"
     export NX_DAEMON=false
+    # And each Nx here loads its plugins itself rather than starting a process for each.
+    export NX_ISOLATE_PLUGINS=false
     export NX_CACHE_DIRECTORY="$scratch/nx-cache"
     export NX_WORKSPACE_DATA_DIRECTORY="$scratch/nx-workspace-data"
 

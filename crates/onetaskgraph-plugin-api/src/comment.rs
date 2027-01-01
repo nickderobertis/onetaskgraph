@@ -334,7 +334,7 @@ pub struct TaskDetailRead {
 /// plugin knows how its backend spells the signed-in account — a login on one, a user id on
 /// another — and a comment's [`Comment::author`] is a name a person reads, not an identity: a
 /// reader that trusts only what its own credential wrote reads [`Self::written_by`].
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DocumentComment {
     /// The comment.
     pub comment: Comment,
@@ -344,7 +344,8 @@ pub struct DocumentComment {
 
 /// Who wrote a [`DocumentComment`], as the source holding it tells it apart: the identity its
 /// own credential writes as, or anybody else.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
 pub enum WrittenBy {
     /// The identity this source's credential writes as — a GitHub login, a Linear user id.
     ThisSource,

@@ -50,6 +50,8 @@ git -C "$REPO" config user.name "check-ci-recipes"
 # catch a recursive invocation: the recipes below run the same tasks again and again, and
 # each phase of a job runs at once, so under that root each would read as a loop.
 export NX_DAEMON=false
+# And each Nx here loads its plugins itself rather than starting a process for each.
+export NX_ISOLATE_PLUGINS=false
 export NX_WORKSPACE_DATA_DIRECTORY="$scratch/nx-workspace-data"
 unset NX_INVOCATION_ROOT_PID
 # No credential reaches the recipes: the live decision still runs, and no session opens.
@@ -59,8 +61,9 @@ unset GH_PROJECTS_TOKEN LINEAR_API_KEY ONETASKGRAPH_LIVE_REQUIRED
 unset ONETASKGRAPH_TESTS_UNDER_COVERAGE ONETASKGRAPH_DISTRIBUTION_UNDER_RELATIVE_INTERPRETER
 
 # Every run-commands target becomes a recorder that succeeds, uncached; `FAILING` names the
-# one task (`project:target`) that fails instead.
+# one task (`project:target`) that fails instead. Nothing being cached, nothing is keyed either.
 record_targets() {
+  "$PYTHON" "$ROOT/scripts/drop-runtime-inputs.py" "$REPO"
   (cd "$REPO" && FAILING="${1:-}" "$PYTHON" - <<'PY'
 import json, os, subprocess
 failing = os.environ["FAILING"]

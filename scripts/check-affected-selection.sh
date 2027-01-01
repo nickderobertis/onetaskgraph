@@ -30,7 +30,25 @@
 # A project graph that looks right and selects wrong is the expensive failure here, so
 # this makes real edits in a scratch clone, commits them, and runs the real affected
 # selection against them. Reading nx.json and reasoning about it does not prove anything.
+#
+#   scripts/check-affected-selection.sh [--contract-case]
+#
+# `--contract-case` stops after the first selection. scripts/check-line-reads.sh asks for it: it
+# reads the plugin set back out of that case's report, which names every plugin, and the other
+# cases are gated by this script's own run in `workspace:test`.
 set -euo pipefail
+
+contract_case_only=false
+case "$#:${1:-}" in
+  0:) ;;
+  1:--contract-case) contract_case_only=true ;;
+  *)
+    echo "check-affected-selection: usage: scripts/check-affected-selection.sh [--contract-case]" >&2
+    echo "check-affected-selection: next: run it with no argument for every selection" >&2
+    exit 2
+    ;;
+esac
+readonly contract_case_only
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly ROOT
@@ -56,6 +74,17 @@ case "${OS:-}${OSTYPE:-}" in
     exit 0
     ;;
 esac
+# Absolute, because it runs inside the scratch clone, where a relative PATH entry such as a
+# virtualenv's resolves to nothing (AGENTS.md).
+PYTHON="$(command -v python3)" || {
+  echo "check-affected-selection: python3 is not on PATH; next: install Python 3, then re-run." >&2
+  exit 1
+}
+case "$PYTHON" in
+  /*) ;;
+  *) PYTHON="$(cd "$(dirname "$PYTHON")" && pwd)/$(basename "$PYTHON")" ;;
+esac
+readonly PYTHON
 # From scripts/plugin-crates.sh, so a plugin added later is covered without an edit here.
 # llmlint: ignore[boundary_inputs_validated] these names are not external input:
 # scripts/plugin-crates.sh reads them from this repository's own committed
@@ -113,6 +142,9 @@ cp -a "$ROOT/node_modules" "$scratch/repo/node_modules"
 
 git -C "$scratch/repo" config user.email "check-affected-selection@invalid"
 git -C "$scratch/repo" config user.name "check-affected-selection"
+# Part of the tree every case starts from, so it is in no case's diff.
+"$PYTHON" "$ROOT/scripts/drop-runtime-inputs.py" "$scratch/repo"
+git -C "$scratch/repo" commit --quiet --no-verify -am "test: key nothing this guard caches"
 
 # `nx show projects` is a graph query, so keep it away from the daemon and the shared
 # cache — a stale daemon answering for a different tree is precisely the failure mode
@@ -120,6 +152,8 @@ git -C "$scratch/repo" config user.name "check-affected-selection"
 # the native workspace state the outer sweep locks, and the default puts it in .nx/ under
 # whichever workspace root Nx picked.
 export NX_DAEMON=false
+# And each Nx here loads its plugins itself rather than starting a process for each.
+export NX_ISOLATE_PLUGINS=false
 export NX_CACHE_DIRECTORY="$scratch/nx-cache"
 export NX_WORKSPACE_DATA_DIRECTORY="$scratch/nx-workspace-data"
 # The caller's invocation chain belongs to another workspace. Each independent phase
@@ -162,7 +196,7 @@ select_after_editing() {
   fi
   # tr: the caller compares these names line for line, which a trailing CR defeats.
   if ! printf '%s' "$raw" \
-    | python3 -c '
+    | "$PYTHON" -c '
 import json, sys
 projects = json.load(sys.stdin)
 if not isinstance(projects, list) or not all(isinstance(n, str) for n in projects):
@@ -226,6 +260,19 @@ report_on_failure() {
   fi
 }
 
+# Say what to inspect when an expectation broke, and exit with the verdict.
+conclude() {
+  if [ "$failures" -ne 0 ]; then
+    echo "check-affected-selection: $failures expectation(s) failed." >&2
+    echo "check-affected-selection: the gate now silently under- or over-runs. Compare each" >&2
+    echo "check-affected-selection: crate's implicitDependencies in project.json against its" >&2
+    echo "check-affected-selection: Cargo dependencies, and check nx.json's namedInputs for a" >&2
+    echo "check-affected-selection: glob reaching past its own crate." >&2
+    exit 1
+  fi
+  exit 0
+}
+
 # 1. The contract moved, so every implementation of it re-runs.
 selection="$(select_after_editing crates/onetaskgraph-plugin-api/src/lib.rs)"
 before=$failures
@@ -236,6 +283,9 @@ expect_selected "editing the contract crate" onetaskgraph-core "$selection"
 expect_selected "editing the contract crate" onetaskgraph "$selection"
 report_on_failure "editing onetaskgraph-plugin-api" "$selection" "$before"
 reset_scratch
+if "$contract_case_only"; then
+  conclude
+fi
 
 # 2. The engine changed, and no plugin can see it.
 selection="$(select_after_editing crates/onetaskgraph-core/src/registry.rs)"
@@ -368,7 +418,7 @@ done
 # real: the asset journey is selected by the graph and the main session by the job, and a
 # failure of the main session the job added must fail the job as well.
 for outcome in success failure; do
-  (cd "$scratch/repo" && python3 - "$outcome" <<'PYTARGETS'
+  (cd "$scratch/repo" && "$PYTHON" - "$outcome" <<'PYTARGETS'
 import json
 import pathlib
 import subprocess
@@ -518,11 +568,4 @@ done
 report_on_failure "editing crates/onetaskgraph/src/main.rs" "$selection" "$before"
 reset_scratch
 
-if [ "$failures" -ne 0 ]; then
-  echo "check-affected-selection: $failures expectation(s) failed." >&2
-  echo "check-affected-selection: the gate now silently under- or over-runs. Compare each" >&2
-  echo "check-affected-selection: crate's implicitDependencies in project.json against its" >&2
-  echo "check-affected-selection: Cargo dependencies, and check nx.json's namedInputs for a" >&2
-  echo "check-affected-selection: glob reaching past its own crate." >&2
-  exit 1
-fi
+conclude

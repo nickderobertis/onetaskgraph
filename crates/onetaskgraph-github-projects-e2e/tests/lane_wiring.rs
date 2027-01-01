@@ -384,6 +384,128 @@ fn each_budget_scope_judges_only_its_own_side_of_the_live_session() {
     );
 }
 
+/// The budgets of seconds a person waits are timed by the step that judges them, over the binary
+/// it names: nothing an earlier run left is ever judged in their place.
+#[test]
+fn a_timed_budget_is_judged_on_what_its_own_step_timed_and_on_nothing_else() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.subdirectory("timed-budgets");
+    std::fs::create_dir_all(&root).unwrap();
+    let results = root.join("budget-results.json");
+    let runner = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lane_runner.py");
+    const TIMED: [&str; 2] = ["plan-approval-seconds", "plan-read-seconds"];
+    let judged = |binary: &std::path::Path| {
+        // What an earlier run recorded: a figure any limit would let through.
+        for budget in TIMED {
+            std::fs::write(
+                root.join(format!("{budget}.json")),
+                json!({"budget": budget, "value": 0.001, "detail": "an earlier run's", "runs": 10,
+                       "workload": {"board": 2000, "tasks": 20, "documents": 1, "images": 1,
+                                    "body_megabytes": 1.2, "held": true}})
+                .to_string(),
+            )
+            .unwrap();
+        }
+        let _ = std::fs::remove_file(&results);
+        let output = std::process::Command::new("python3")
+            .arg(&runner)
+            .args(["budgets", "--offline"])
+            .args(TIMED)
+            .env("GITHUB_ASSET_TELEMETRY_DIR", &root)
+            .env("GITHUB_BUDGET_RESULTS_FILE", &results)
+            .env("ONETASKGRAPH_TIMES_COMMANDS", "1")
+            .env("ONETASKGRAPH_TIMED_BINARY", binary)
+            .env("CARGO_TARGET_DIR", running_target_directory())
+            .env_remove("GH_PROJECTS_TOKEN")
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        let saved = std::fs::read_to_string(&results)
+            .unwrap_or_else(|error| panic!("no results were saved: {error}: {said}"));
+        assert!(!saved.contains("an earlier run's"), "{saved}");
+        (output.status.success(), said, saved)
+    };
+    // Whether the two are within their limits is the budgets step's to say, on a quiet machine;
+    // here each is judged on ten runs this step made.
+    let (_, said, saved) = judged(onetaskgraph_e2e_support::binary());
+    for budget in TIMED {
+        let recorded: Value = std::fs::read(root.join(format!("{budget}.json")))
+            .map(|held| serde_json::from_slice(&held).unwrap())
+            .unwrap_or_else(|error| panic!("{budget} was not recorded: {error}: {said}"));
+        assert_eq!(recorded["runs"], 10, "{said}");
+        let detail = recorded["detail"].as_str().unwrap();
+        assert!(
+            saved.contains(&detail[..detail.find(';').unwrap()]),
+            "{budget} is judged on {detail}: {saved}"
+        );
+    }
+    // With no binary nothing is timed, and the step fails naming what to build.
+    let (passed, said, _) = judged(&root.join("never-built"));
+    assert!(!passed, "{said}");
+    assert!(
+        said.contains("nothing was timed") && said.contains("onetaskgraph:build"),
+        "{said}"
+    );
+    for budget in TIMED {
+        assert!(!root.join(format!("{budget}.json")).exists(), "{budget}");
+    }
+}
+
+/// Only the job that says it times commands judges them; any other leaves them out and says so.
+#[test]
+fn a_timed_budget_is_left_out_by_name_wherever_commands_are_not_timed() {
+    let sandbox = Sandbox::new();
+    let root = sandbox.subdirectory("untimed-budgets");
+    std::fs::create_dir_all(&root).unwrap();
+    let results = root.join("budget-results.json");
+    let runner = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("lane_runner.py");
+    let run = |times: &str, ids: &[&str]| {
+        let _ = std::fs::remove_file(&results);
+        let output = std::process::Command::new("python3")
+            .arg(&runner)
+            .args(["budgets", "--offline"])
+            .args(ids)
+            .env("ONETASKGRAPH_TIMES_COMMANDS", times)
+            .env("ONETASKGRAPH_TIMED_BINARY", root.join("never-built"))
+            .env("GITHUB_ASSET_TELEMETRY_DIR", &root)
+            .env("GITHUB_BUDGET_RESULTS_FILE", &results)
+            .env("CARGO_TARGET_DIR", running_target_directory())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        let judged: Vec<String> = std::fs::read(&results).map_or_else(
+            |_| Vec::new(),
+            |saved| {
+                let saved: Value = serde_json::from_slice(&saved).unwrap();
+                saved["results"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|result| result["id"].as_str().unwrap().to_owned())
+                    .collect()
+            },
+        );
+        (output.status.success(), said, judged)
+    };
+    const ASSETS: &str = "github-asset-requests-per-new-asset";
+    const READ: &str = "plan-read-seconds";
+    let (_, said, judged) = run("", &[ASSETS, READ]);
+    assert_eq!(judged, [ASSETS], "{said}");
+    assert!(
+        said.contains("plan-approval-seconds, plan-read-seconds: not judged here"),
+        "{said}"
+    );
+    // Where commands are timed it is judged, and with nothing timed it fails.
+    let (passed, said, judged) = run("1", &[READ]);
+    assert!(!passed, "{said}");
+    assert_eq!(judged, [READ], "{said}");
+    let (passed, said, judged) = run("yes", &[READ]);
+    assert!(!passed && said.contains("1 or unset"), "{said}");
+    assert!(judged.is_empty(), "{judged:?}");
+}
+
 #[test]
 fn the_real_policy_gives_each_invocation_a_fresh_directory_and_refuses_unsafe_identities() {
     let sandbox = Sandbox::new();

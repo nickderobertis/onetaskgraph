@@ -341,7 +341,9 @@ else
     "could not copy node_modules into $selection" \
     "run 'just bootstrap' so node_modules exists, then rerun"
 
-  OUTPUT="$(bash "$selection/scripts/check-affected-selection.sh" 2>&1)" \
+  # Its first case alone, whose report names each plugin of the set: the rest are
+  # `workspace:test`'s, and repeating them here was most of this whole check's cost.
+  OUTPUT="$(bash "$selection/scripts/check-affected-selection.sh" --contract-case 2>&1)" \
     && STATUS=0 || STATUS=$?
   expect_refused_naming "a spaced, CRLF-terminated plugin line, one element per report line" \
     "expected phantom  plugin to be selected, but it was not."

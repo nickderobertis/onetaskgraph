@@ -555,6 +555,36 @@ impl WorkKind {
 }
 
 impl LocalMdSource {
+    /// The page `p` of the tasks of `tasks` every predicate `q` carries keeps.
+    fn narrowed<T: std::borrow::Borrow<Task>>(
+        &self,
+        tasks: impl Iterator<Item = T>,
+        q: &TaskQuery,
+        p: &PageRequest,
+    ) -> Result<Page<Task>, SourceError> {
+        let items = tasks
+            .filter(|t| {
+                let t: &Task = t.borrow();
+                labels_match(&t.labels, &q.labels)
+                    && (q.statuses.is_empty() || q.statuses.contains(&t.status.category))
+                    && (q.priorities.is_empty() || q.priorities.contains(&t.priority))
+                    && q.metadata_matches(&t.metadata)
+                    && q.origin_matches(&t.metadata)
+                    && match &q.project {
+                        ProjectFilter::Any => true,
+                        ProjectFilter::Orphans => t.project.is_none(),
+                        ProjectFilter::Is(id) => t.project.as_ref() == Some(id),
+                    }
+                    && q.text
+                        .as_ref()
+                        .is_none_or(|x| text_match(&t.title, t.content.as_deref(), x))
+            })
+            .map(|t| t.borrow().clone())
+            .collect();
+        let items = self.commented_since(items, q)?;
+        self.paginate(items, p)
+    }
+
     /// Canonicalize and validate a configured source root.
     pub fn new(config: LocalMdConfig) -> Result<Self, SourceError> {
         let root = fs::canonicalize(&config.root).map_err(|e| SourceError::Config {
@@ -1649,28 +1679,33 @@ impl TaskSource for LocalMdSource {
         Ok(self.find(WorkKind::Project, id)?.map(project))
     }
     async fn query_tasks(&self, q: &TaskQuery, p: &PageRequest) -> Result<Page<Task>, SourceError> {
-        let items = self
-            .parse_work_records(WorkKind::Task, &q.project)?
-            .into_iter()
-            .map(task)
-            .filter(|t| {
-                labels_match(&t.labels, &q.labels)
-                    && (q.statuses.is_empty() || q.statuses.contains(&t.status.category))
-                    && (q.priorities.is_empty() || q.priorities.contains(&t.priority))
-                    && q.metadata_matches(&t.metadata)
-                    && q.origin_matches(&t.metadata)
-                    && match &q.project {
-                        ProjectFilter::Any => true,
-                        ProjectFilter::Orphans => t.project.is_none(),
-                        ProjectFilter::Is(id) => t.project.as_ref() == Some(id),
-                    }
-                    && q.text
-                        .as_ref()
-                        .is_none_or(|x| text_match(&t.title, t.content.as_deref(), x))
+        let tasks = self.parse_work_records(WorkKind::Task, &q.project)?;
+        self.narrowed(tasks.into_iter().map(task), q, p)
+    }
+    /// Every query over the whole folder answered from one read of it, since the reading is all
+    /// that one of them costs; one naming a project reads that project's tasks for itself.
+    async fn query_tasks_batch(
+        &self,
+        asks: &[(TaskQuery, PageRequest)],
+    ) -> Vec<Result<Page<Task>, SourceError>> {
+        let folder: std::cell::OnceCell<Result<Vec<Task>, SourceError>> =
+            std::cell::OnceCell::new();
+        asks.iter()
+            .map(|(q, p)| {
+                if q.project != ProjectFilter::Any {
+                    let tasks = self.parse_work_records(WorkKind::Task, &q.project)?;
+                    return self.narrowed(tasks.into_iter().map(task), q, p);
+                }
+                let tasks = folder.get_or_init(|| {
+                    let tasks = self.parse_work_records(WorkKind::Task, &ProjectFilter::Any)?;
+                    Ok(tasks.into_iter().map(task).collect())
+                });
+                match tasks {
+                    Ok(tasks) => self.narrowed(tasks.iter(), q, p),
+                    Err(error) => Err(error.clone()),
+                }
             })
-            .collect();
-        let items = self.commented_since(items, q)?;
-        self.paginate(items, p)
+            .collect()
     }
     async fn query_projects(
         &self,

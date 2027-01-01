@@ -13,6 +13,14 @@ import uuid
 
 LIVE_LABEL = "live-session"
 HOST_LABEL = "host"
+# The budgets of seconds a person waits for one command, and the label they carry. This step
+# times them itself, just before they are judged, and only where ci-job.sh says it may: beside
+# the suites they were taken from other work's waits for a core, which the limits leave no room for.
+TIMED_LABEL = "timed"
+BudgetId = NewType("BudgetId", str)  # an id of budgets.yaml, which onebudgetspec validates
+TIMED_BUDGETS = (BudgetId("plan-approval-seconds"), BudgetId("plan-read-seconds"))
+TIMES_COMMANDS = "ONETASKGRAPH_TIMES_COMMANDS"  # `1` in test-linux alone (scripts/ci-job.sh)
+TIMED_BINARY = "ONETASKGRAPH_TIMED_BINARY"  # the binary those journeys spawn (tests/seconds)
 # Every text this step decodes, in the encoding its producer is made to write on every
 # platform. Left to the default, Windows pipes carry the ANSI code page, where the selection
 # helper's em dash is byte 0x97 and refuses to decode as UTF-8.
@@ -93,7 +101,8 @@ def executable(name: str) -> str:
     resolved = shutil.which(name)
     if resolved is None:
         raise ValueError(f"executable not found: {name}")
-    return str(Path(resolved).resolve())
+    # Absolute, and by the name it was found under: rustup is `cargo` only when called `cargo`.
+    return os.path.abspath(resolved)
 
 
 def decoded(raw: bytes | None, encoding: str | None) -> str:
@@ -151,7 +160,46 @@ async def select(policy: str, command: list[str], root: Path) -> int:
     return (await execute([*command, *exclusions], root, environment=environment)).status
 
 
-async def budgets(root: Path, ids: list[str], scope: Scope = Scope.ALL) -> int:
+def timed_budgets(ids: list[BudgetId], scope: Scope) -> list[BudgetId]:
+    """The timed budgets this invocation judges: those of `ids`, or all when it names none,
+    where the job says it times commands, and none of them elsewhere."""
+    times = os.environ.get(TIMES_COMMANDS, "")
+    if times not in ("", "1"):
+        raise ValueError(f"{TIMES_COMMANDS} is {times!r}; it is 1 or unset")
+    if scope is Scope.LIVE or not times:
+        return []
+    return [budget for budget in TIMED_BUDGETS if not ids or budget in ids]
+
+
+async def time_commands(root: Path, timed: list[BudgetId]) -> int:
+    """Time the commands of `timed` now, with the ordinary build of the binary. What an earlier
+    run recorded goes first, so a run that does not happen leaves no figure to judge."""
+    directory = Path(os.environ.get("GITHUB_ASSET_TELEMETRY_DIR") or
+                     root / "target/debug/telemetry/onetaskgraph-github-projects-e2e")
+    recordings = [directory / f"{budget}.json" for budget in timed]
+    for recording in recordings:
+        recording.unlink(missing_ok=True)
+    binary = Path(os.environ.get(TIMED_BINARY) or
+                  root / "target/debug" / ("onetaskgraph.exe" if os.name == "nt" else "onetaskgraph"))
+    if not binary.is_file():
+        print(f"{', '.join(timed)}: nothing was timed, because there is no binary at {binary}; "
+              "build it with `bun x nx run onetaskgraph:build`, then rerun", file=sys.stderr, flush=True)
+        return 1
+    # The harness may be the coverage build's, which that job already holds; the binary is not.
+    environment = {**os.environ, TIMED_BINARY: str(binary),
+                   "GITHUB_ASSET_TELEMETRY_DIR": str(directory)}
+    status = (await execute(["cargo", "test", "--quiet", "-p", "onetaskgraph-github-projects-e2e",
+                             "--all-features", "--locked", "--test", "seconds"],
+                            root, environment=environment)).status
+    missing = [recording.name for recording in recordings if not recording.is_file()]
+    if status or missing:
+        print(f"{', '.join(timed)}: the timing run exited {status} and left unrecorded: "
+              f"{', '.join(missing) or 'nothing'}", file=sys.stderr, flush=True)
+        return status or 1
+    return 0
+
+
+async def budgets(root: Path, ids: list[BudgetId], scope: Scope = Scope.ALL) -> int:
     try:
         selected = Selection(os.environ.get("GITHUB_LIVE_SELECTION", Selection.RUN.value))
     except ValueError as error:
@@ -165,16 +213,23 @@ async def budgets(root: Path, ids: list[str], scope: Scope = Scope.ALL) -> int:
     # Delegate ID validation and selection to the same checker. With no operands the
     # gate still measures every budget of its scope; callers can ask about a specific recording.
     arguments.extend(f"--id={budget}" for budget in ids)
+    timed = timed_budgets(ids, scope)
+    # A failed timing still has every budget judged and reported, and fails the step.
+    unrecorded = await time_commands(root, timed) if timed else 0
+    if not os.environ.get(TIMES_COMMANDS) and scope is not Scope.LIVE:
+        print(f"{', '.join(TIMED_BUDGETS)}: not judged here; test-linux times and judges them "
+              f"({TIMES_COMMANDS}=1)", flush=True)
+        arguments.extend(["--exclude-label", TIMED_LABEL])
     if scope is Scope.OFFLINE:
         arguments.extend(["--exclude-label", LIVE_LABEL])
-        return (await execute(arguments, root)).status
+        return (await execute(arguments, root)).status or unrecorded
     if scope is Scope.LIVE:
         arguments.extend(["--label", LIVE_LABEL])
     if selected is Selection.NOT_SELECTED or not os.environ.get("GH_PROJECTS_TOKEN"):
         reason = "existing selection policy did not select the lane" if selected is Selection.NOT_SELECTED else "no GitHub credential was supplied"
         print(f"github-live-session-points unavailable: {reason}", flush=True)
         arguments.extend(["--exclude-label", LIVE_LABEL])
-    return (await execute(arguments, root)).status
+    return (await execute(arguments, root)).status or unrecorded
 
 
 async def main(arguments: list[str]) -> int:
@@ -183,11 +238,11 @@ async def main(arguments: list[str]) -> int:
         case ["select", policy, command, *remaining]:
             return await select(policy, [command, *remaining], root)
         case ["budgets", "--offline", *ids]:
-            return await budgets(root, ids, Scope.OFFLINE)
+            return await budgets(root, [BudgetId(budget) for budget in ids], Scope.OFFLINE)
         case ["budgets", "--live", *ids]:
-            return await budgets(root, ids, Scope.LIVE)
+            return await budgets(root, [BudgetId(budget) for budget in ids], Scope.LIVE)
         case ["budgets", *ids]:
-            return await budgets(root, ids)
+            return await budgets(root, [BudgetId(budget) for budget in ids])
         case _:
             raise ValueError("expected select POLICY NX_COMMAND... or "
                              "budgets [--offline | --live] [BUDGET_ID...]")

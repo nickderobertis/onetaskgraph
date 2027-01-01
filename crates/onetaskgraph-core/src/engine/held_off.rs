@@ -1203,6 +1203,35 @@ impl TaskSource for HeldOff {
         .await
     }
 
+    async fn add_document_comment_seen(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+        mark: Option<&serde_json::Value>,
+    ) -> Result<Option<onetaskgraph_plugin_api::SeenComment>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(
+                self.inner
+                    .add_document_comment_seen(document, body, mark)
+                    .await,
+            )
+        })
+        .await
+    }
+
+    async fn read_whole_project(
+        &self,
+        of: onetaskgraph_plugin_api::WholeOf<'_>,
+        held: Option<&onetaskgraph_plugin_api::WholeProject>,
+    ) -> Result<Option<onetaskgraph_plugin_api::WholeProject>, SourceError> {
+        self.gated(async {
+            self.refused()?;
+            self.noted(self.inner.read_whole_project(of, held).await)
+        })
+        .await
+    }
+
     async fn edit_document_comment(
         &self,
         document: &NativeId,

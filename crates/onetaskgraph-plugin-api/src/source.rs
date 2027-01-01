@@ -1615,6 +1615,29 @@ pub trait TaskSource: Send + Sync {
         Ok(())
     }
 
+    /// A project and everything filed under it, as it stands now, in as few requests as the
+    /// source can: every body `held` — what an earlier call answered, perhaps in another
+    /// process — still holds is taken from it, and only what may have moved is fetched.
+    ///
+    /// What it answers is what this source's own reads of the project, its tasks, its
+    /// documents, their dependencies and the documents' comments would, but for the change
+    /// token, which every record leaves out. A `held` the source cannot read is no `held`.
+    ///
+    /// Defaulted to `None`: a source with no such read, or one this project is beyond — it is
+    /// not there, or the document is filed in none — whose caller makes those reads itself.
+    ///
+    /// # Errors
+    ///
+    /// Returns a [`SourceError`] when the read fails; nothing of a partial one is answered.
+    async fn read_whole_project(
+        &self,
+        of: crate::WholeOf<'_>,
+        held: Option<&crate::WholeProject>,
+    ) -> Result<Option<crate::WholeProject>, SourceError> {
+        let _ = (of, held);
+        Ok(None)
+    }
+
     /// [`read_ahead_for_copy`](Self::read_ahead_for_copy), with what each id is at this source —
     /// a task, a project or a document — as the copy knows it: what a source whose reads by id
     /// are each of one kind needs to read them together.
@@ -2089,6 +2112,27 @@ pub trait TaskSource: Send + Sync {
     ) -> Result<Option<crate::DocumentComment>, SourceError> {
         let _ = (document, body);
         Err(commentless(self.kind()))
+    }
+
+    /// Add one comment, as [`add_document_comment`](Self::add_document_comment) does, by one
+    /// update whose own answer says whether the document is still the one `mark` was read from
+    /// ([`WholeProject::marks`](crate::WholeProject::marks)) — or, with no mark, answers the
+    /// document itself. Neither the document nor its comments are read before or after it.
+    ///
+    /// Defaulted to `None`, nothing written: a source that cannot answer both from one update,
+    /// which a caller then asks for each on its own.
+    ///
+    /// # Errors
+    ///
+    /// As [`add_document_comment`](Self::add_document_comment).
+    async fn add_document_comment_seen(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+        mark: Option<&serde_json::Value>,
+    ) -> Result<Option<crate::SeenComment>, SourceError> {
+        let _ = (document, body, mark);
+        Ok(None)
     }
 
     /// Replace the body of the document `document`'s comment `comment`, where it is, keeping its id,

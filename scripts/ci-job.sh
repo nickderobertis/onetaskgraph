@@ -30,6 +30,8 @@ usage() {
 
 [ "$#" -ge 1 ] || usage
 readonly JOB="$1"
+# The project whose budgets time commands, so nothing else of the job runs beside them.
+readonly TIMING_PROJECT=onetaskgraph-github-projects-e2e
 shift
 select_only=false
 live_exclusions=""
@@ -92,6 +94,11 @@ case "$JOB" in
     # their telemetry are coverage's here, and scripts/rust-coverage.sh writes it where
     # `budgets` reads it. Their `test` has already run in this job, so it is not run again,
     # and the cache cannot answer for telemetry its key never saw.
+    #
+    # The GitHub suite's budgets come first of them and alone, because two are seconds a person
+    # waits for a command, which that step times itself (lane_runner.py): beside another
+    # project's they would count its compiling. No other job sets this, so none judges them.
+    export ONETASKGRAPH_TIMES_COMMANDS=1
     #
     # The workspace guards also get a phase: their scratch-clone work must overlap the
     # GitHub live lane's change-token wait instead of queuing behind its occupied slots.
@@ -201,8 +208,14 @@ if [ "$JOB" = test-linux ]; then
       exit 1
     }
   fi
+  # Without Rust coverage the GitHub suite's budgets are among the excluded.
+  if ! "$skip_rust_coverage"; then
+    phases="$phases
+2 affected budgets *,!$TIMING_PROJECT --excludeTaskDependencies,--skipNxCache"
+    coverage_budget_exclusions="$TIMING_PROJECT"
+  fi
   phases="$phases
-2 affected budgets $coverage_budget_exclusions --excludeTaskDependencies,--skipNxCache"
+3 affected budgets $coverage_budget_exclusions --excludeTaskDependencies,--skipNxCache"
 fi
 
 scratch="$(mktemp -d)"

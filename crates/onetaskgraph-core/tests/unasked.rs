@@ -17,7 +17,7 @@ use onetaskgraph_core::{
 };
 use onetaskgraph_plugin_api::{
     Capabilities, DependencyEdge, Health, Label, NativeId, Page, PageRequest, Project,
-    ProjectQuery, SecretResolver, SourceError, SourceName, SourcePlugin, Task, TaskQuery,
+    ProjectQuery, SecretResolver, SourceError, SourceName, SourcePlugin, Support, Task, TaskQuery,
     TaskSource,
 };
 use secrecy::SecretString;
@@ -51,6 +51,10 @@ struct StopsAnswering {
     inner: Box<dyn TaskSource>,
     answers: u32,
     asked: Arc<AtomicU32>,
+    /// How many tasks a page of it holds at most, when a test says.
+    page: Option<u32>,
+    /// Whether it leaves a metadata predicate to the engine, answering every task.
+    unfiltered: bool,
 }
 
 #[async_trait::async_trait]
@@ -60,7 +64,14 @@ impl TaskSource for StopsAnswering {
     }
 
     fn capabilities(&self) -> Capabilities {
-        self.inner.capabilities()
+        let mut capabilities = self.inner.capabilities();
+        if let Some(page) = self.page {
+            capabilities.max_page_size = page;
+        }
+        if self.unfiltered {
+            capabilities.filter_by_metadata = Support::Unsupported;
+        }
+        capabilities
     }
 
     async fn health(&self) -> Result<Health, SourceError> {
@@ -85,7 +96,11 @@ impl TaskSource for StopsAnswering {
                 message: "the vault stopped answering".to_owned(),
             });
         }
-        self.inner.query_tasks(query, page).await
+        let mut query = query.clone();
+        if self.unfiltered {
+            query.metadata.clear();
+        }
+        self.inner.query_tasks(&query, page).await
     }
 
     async fn query_projects(
@@ -174,6 +189,17 @@ fn engine(answers: u32) -> (Engine, Arc<AtomicU32>) {
 
 /// [`engine`], with `site`'s tasks carrying `metadata` beside a copy's record.
 fn engine_marked(answers: u32, metadata: Value) -> (Engine, Arc<AtomicU32>) {
+    engine_paged(answers, metadata, None, false)
+}
+
+/// [`engine_marked`], `vault` answering at most `page` tasks at a time and, when `unfiltered`
+/// says so, leaving a metadata predicate to the engine.
+fn engine_paged(
+    answers: u32,
+    metadata: Value,
+    page: Option<u32>,
+    unfiltered: bool,
+) -> (Engine, Arc<AtomicU32>) {
     let mut recorded = json!({"onetaskgraph.copied_destination_version": "sha256:00"});
     recorded
         .as_object_mut()
@@ -192,13 +218,19 @@ fn engine_marked(answers: u32, metadata: Value) -> (Engine, Arc<AtomicU32>) {
     );
     let vault = built(
         "vault",
-        &json!({"tasks": [recorder("V-1", "T-1"), recorder("V-2", "T-2"), recorder("V-3", "T-3")]}),
+        &json!({"tasks": match page {
+            None => vec![recorder("V-1", "T-1"), recorder("V-2", "T-2"), recorder("V-3", "T-3")],
+            // Two that record one task, so what it waits on is past the first page of them.
+            Some(_) => vec![recorder("V-1", "T-1"), recorder("V-2", "T-2"), recorder("V-3", "T-1")],
+        }}),
     );
     let asked = Arc::new(AtomicU32::new(0));
     let vault = StopsAnswering {
         inner: vault,
         answers,
         asked: Arc::clone(&asked),
+        page,
+        unfiltered,
     };
     let engine = Engine::new(
         vec![
@@ -353,4 +385,79 @@ async fn a_task_whose_edges_are_on_its_record_is_not_asked_about_of_a_private_so
         0,
         "the vault was sent nothing"
     );
+}
+
+#[tokio::test]
+async fn a_whole_reading_draws_what_a_private_source_records_or_names_it_for_every_task() {
+    // Answering: each task's edge is the one `vault` records for it, and nothing is missing.
+    let (answering, asked) = engine(u32::MAX);
+    let reading = answering
+        .read_project(&id("site:P-1"))
+        .await
+        .expect("the plan reads");
+    assert!(reading.unanswered.is_empty(), "{:?}", reading.unanswered);
+    for (task, far) in [("T-1", "V-1"), ("T-2", "V-2"), ("T-3", "V-3")] {
+        let edges = reading.edges_of(&id(&format!("site:{task}")));
+        assert_eq!(edges.len(), 1, "{task}: {edges:?}");
+        assert_eq!(edges[0].to.id, id(&format!("vault:{far}")));
+    }
+    assert!(asked.load(Ordering::Relaxed) > 0);
+
+    // A check of its reviews turns on none of that, so it asks `vault` nothing.
+    let before = asked.load(Ordering::Relaxed);
+    answering
+        .check_project_attestations_batch(&id("site:P-1"), &[], &Default::default(), &[])
+        .await
+        .expect("nothing to check");
+    assert_eq!(asked.load(Ordering::Relaxed), before);
+
+    // Stopping part way, it is named for every task: a launch holds each of them back.
+    let (stopping, _) = engine(1);
+    let reading = stopping
+        .read_project(&id("site:P-1"))
+        .await
+        .expect("the plan reads without what vault could not be asked");
+    for task in ["T-1", "T-2", "T-3"] {
+        let unanswered = &reading.unanswered[&id(&format!("site:{task}"))];
+        assert_eq!(unanswered.len(), 1, "{task}: {unanswered:?}");
+        assert_eq!(
+            unanswered[0].source().map(|failure| failure.source.clone()),
+            Some(name("vault"))
+        );
+    }
+
+    // And a caller whose copy marked every edge as on its own record costs `vault` nothing.
+    let (marked, asked) = engine_marked(0, json!({"onetaskgraph.edges_on_record": true}));
+    let reading = marked
+        .read_project(&id("site:P-1"))
+        .await
+        .expect("the plan reads");
+    assert!(reading.unanswered.is_empty());
+    assert_eq!(asked.load(Ordering::Relaxed), 0);
+}
+
+#[tokio::test]
+async fn what_a_private_source_records_is_read_past_its_first_page_however_it_filters() {
+    for unfiltered in [false, true] {
+        let (engine, _) = engine_paged(u32::MAX, json!({}), Some(1), unfiltered);
+        let reading = engine
+            .read_project(&id("site:P-1"))
+            .await
+            .expect("the plan reads");
+        let waits = |task: &str| -> Vec<String> {
+            reading
+                .edges_of(&id(task))
+                .iter()
+                .map(|edge| edge.to.id.to_string())
+                .collect()
+        };
+        assert_eq!(
+            waits("site:T-1"),
+            ["vault:V-1", "vault:V-3"],
+            "unfiltered: {unfiltered}"
+        );
+        assert_eq!(waits("site:T-2"), ["vault:V-2"]);
+        assert!(waits("site:T-3").is_empty());
+        assert!(reading.unanswered.is_empty());
+    }
 }

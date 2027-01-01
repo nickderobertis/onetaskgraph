@@ -2,14 +2,7 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
-pub(super) fn directory() -> PathBuf {
-    if let Some(directory) = std::env::var_os("GITHUB_ASSET_TELEMETRY_DIR") {
-        return directory.into();
-    }
-    onetaskgraph_e2e_support::telemetry::running_build_directory()
-        .unwrap()
-        .join("telemetry/onetaskgraph-github-projects-e2e")
-}
+pub(super) use super::plan_board::telemetry_directory as directory;
 #[derive(Clone, Copy)]
 pub(super) enum Workload {
     New,
@@ -192,14 +185,22 @@ fn report_plan_copy() {
 // llmlint: ignore-end[budget_commands_measure_directly]
 // llmlint: ignore-end[tests_assert_real_behavior]
 
-// llmlint: ignore-block[tests_assert_real_behavior] A report-only command entry point budgets.yaml selects, which reports nothing without ONEBUDGETSPEC_BUDGET_ID; `the_plan_approval_report_hands_over_the_recorded_figure_and_refuses_another_workload` below asserts what it hands over and refuses.
-// llmlint: ignore-block[budget_commands_measure_directly] Every budget of this crate selects its own report-only entry here, the harness-runner convention it landed with (report_visibility_reads, report_metadata_fields), and the task registering this one names that pattern. It reads only the telemetry `approval_seconds.rs` recorded during the crate's ordinary test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
+// llmlint: ignore-block[tests_assert_real_behavior] Report-only command entry points budgets.yaml selects, which report nothing without ONEBUDGETSPEC_BUDGET_ID; `the_plan_seconds_reports_hand_over_the_recorded_figure_and_refuse_another_workload` below asserts what it hands over and refuses.
+// llmlint: ignore-block[budget_commands_measure_directly] Every budget of this crate selects its own report-only entry here, the harness-runner convention it landed with (report_visibility_reads, report_metadata_fields), and the task registering these two names that pattern. Each reads only the telemetry `approval_seconds.rs` or `read_seconds.rs` recorded during the crate's ordinary test run, refuses a recording of another workload, and hands the figure to onebudgetspec, which alone judges it.
 #[test]
 fn report_plan_approval() {
     let Some(budget) = selected() else {
         return;
     };
-    let (value, detail) = plan_approval_figure(&budget).unwrap_or_else(|error| refuse(&error));
+    let (value, detail) = plan_seconds_figure(&budget).unwrap_or_else(|error| refuse(&error));
+    hand_over(value, &detail);
+}
+#[test]
+fn report_plan_read() {
+    let Some(budget) = selected() else {
+        return;
+    };
+    let (value, detail) = plan_seconds_figure(&budget).unwrap_or_else(|error| refuse(&error));
     hand_over(value, &detail);
 }
 // llmlint: ignore-end[budget_commands_measure_directly]
@@ -365,31 +366,19 @@ fn plan_copy_scenario(budget: &str) -> &'static str {
         .unwrap_or(super::plan_copy::SCENARIOS[0])
 }
 
-/// What `approval_seconds` recorded for `budget`, refused unless it is that journey's recording
-/// of one design approval on the board copy of the generated plan, drafted private and copied
-/// screened onto a board of 2,000 items.
-fn plan_approval_figure(budget: &str) -> Result<(f64, String), String> {
+/// The figure a journey over `plan_board`'s measured plan recorded for `budget`, refused unless
+/// it was ten runs of that very workload.
+fn plan_seconds_figure(budget: &str) -> Result<(f64, String), String> {
     let value = recorded(budget)?;
-    let expected = [
-        ("plan", json!(super::plan_copy::WORKLOAD)),
-        ("board", json!(super::plan_copy::SMALL)),
-        ("private", json!(true)),
-        ("screened", json!(true)),
-        ("items", json!(10)),
-        ("images", json!(1)),
-        ("kind", json!(super::approval_seconds::KIND)),
-    ];
-    if let Some((field, _)) = expected
-        .iter()
-        .find(|(field, expected)| value[*field] != *expected)
-    {
+    if value["workload"] != super::plan_board::measured_workload(1_200_000) {
         return Err(format!(
-            "the recording's {field} is not the workload's: one design approval on a private \
-             10-item plan with one image copied screened onto a board of 2000 items"
+            "the recording is not of the workload — a held plan of 20 tasks with 1.2 MB of bodies \
+             and one design with an image, on a board of 2000 items — but of {}",
+            value["workload"]
         ));
     }
-    if !value["requests"].is_object() {
-        return Err("missing the request kinds".into());
+    if value["runs"] != json!(10) {
+        return Err("the recording is not the slowest of ten runs".into());
     }
     let figure = value["value"]
         .as_f64()
@@ -400,78 +389,67 @@ fn plan_approval_figure(budget: &str) -> Result<(f64, String), String> {
 }
 
 #[test]
-fn the_plan_approval_report_hands_over_the_recorded_figure_and_refuses_another_workload() {
+fn the_plan_seconds_reports_hand_over_the_recorded_figure_and_refuse_another_workload() {
     use onetaskgraph_e2e_support::common::Sandbox;
     let sandbox = Sandbox::new();
-    let directory = sandbox.subdirectory("plan-approval");
-    let budget = super::approval_seconds::BUDGET;
-    let run = |recorded: Option<Value>| {
-        let path = onetaskgraph_e2e_support::telemetry::file_in(&directory, budget);
-        let _ = std::fs::remove_file(&path);
-        if let Some(recorded) = recorded {
-            std::fs::write(&path, recorded.to_string()).unwrap();
-        }
-        let result = directory.join("result.json");
-        let _ = std::fs::remove_file(&result);
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "budget_runner::report_plan_approval",
-                "--exact",
-                "--nocapture",
-            ])
-            .env("GITHUB_ASSET_TELEMETRY_DIR", &directory)
-            .env("ONEBUDGETSPEC_BUDGET_ID", budget)
-            .env("ONEBUDGETSPEC_RESULT", &result)
-            .output()
-            .unwrap();
-        (output, std::fs::read_to_string(&result).ok())
-    };
-    let mut kinds = std::collections::BTreeMap::new();
-    kinds.insert(
-        "ItemRead".to_owned(),
-        json!({"count": 1, "modelled_millis": 554, "total_millis": 554}),
-    );
-    let valid = super::approval_seconds::recording(1.636, &kinds);
-    let with = |field: &str, value: Value| {
-        let mut changed = valid.clone();
-        changed[field] = value;
-        Some(changed)
-    };
-    for (recorded, message) in [
-        (None, "no telemetry"),
-        (
-            with("plan", json!("a 24-image bundle")),
-            "plan is not the workload's",
-        ),
-        (
-            with("private", json!(false)),
-            "private is not the workload's",
-        ),
-        (
-            with("kind", json!("plan-review")),
-            "kind is not the workload's",
-        ),
-        (with("requests", Value::Null), "missing the request kinds"),
-        (with("budget", json!("another-budget")), "different budget"),
-        (with("value", json!(-1.0)), "missing nonnegative figure"),
+    let directory = sandbox.subdirectory("plan-seconds");
+    for (budget, entry) in [
+        (super::plan_board::APPROVAL_BUDGET, "report_plan_approval"),
+        (super::plan_board::READ_BUDGET, "report_plan_read"),
     ] {
-        let (output, written) = run(recorded);
-        assert!(!output.status.success(), "accepted {message}");
+        let run = |recorded: Option<Value>| {
+            let path = onetaskgraph_e2e_support::telemetry::file_in(&directory, budget);
+            let _ = std::fs::remove_file(&path);
+            if let Some(recorded) = recorded {
+                std::fs::write(&path, recorded.to_string()).unwrap();
+            }
+            let result = directory.join("result.json");
+            let _ = std::fs::remove_file(&result);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([&format!("budget_runner::{entry}"), "--exact", "--nocapture"])
+                .env("GITHUB_ASSET_TELEMETRY_DIR", &directory)
+                .env("ONEBUDGETSPEC_BUDGET_ID", budget)
+                .env("ONEBUDGETSPEC_RESULT", &result)
+                .output()
+                .unwrap();
+            (output, std::fs::read_to_string(&result).ok())
+        };
+        let workload = super::plan_board::measured_workload(1_200_000);
+        let valid = super::plan_board::recording(budget, 0.9, "ten runs", &workload, 10);
+        let with = |field: &str, value: Value| {
+            let mut changed = valid.clone();
+            changed[field] = value;
+            Some(changed)
+        };
+        for (recorded, message) in [
+            (None, "no telemetry"),
+            (
+                with("workload", super::plan_board::measured_workload(300_000)),
+                "not of the workload",
+            ),
+            (with("runs", json!(1)), "slowest of ten"),
+            (with("detail", Value::Null), "missing detail"),
+            (with("budget", json!("another-budget")), "different budget"),
+            (with("value", json!(-1.0)), "missing nonnegative figure"),
+        ] {
+            let (output, written) = run(recorded);
+            assert!(!output.status.success(), "{budget}: accepted {message}");
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(message),
+                "{budget}: {message}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert_eq!(written, None, "{budget}: reported a figure over {message}");
+        }
+        let (output, written) = run(Some(valid));
         assert!(
-            String::from_utf8_lossy(&output.stderr).contains(message),
-            "{message}: {}",
+            output.status.success(),
+            "{budget}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(written, None, "reported a figure over {message}");
+        let written: Value = serde_json::from_str(&written.expect("a result")).unwrap();
+        assert_eq!(written["value"], 0.9, "{written}");
     }
-    let (output, written) = run(Some(valid));
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let written: Value = serde_json::from_str(&written.expect("a result")).unwrap();
-    assert_eq!(written["value"], 1.636, "{written}");
 }
 
 // llmlint: ignore-block[tests_assert_real_behavior] A report-only command entry point budgets.yaml selects, which reports nothing without ONEBUDGETSPEC_BUDGET_ID; `the_follow_up_cycle_report_hands_over_the_recorded_figure_and_refuses_another_workload` below asserts what it hands over and refuses.

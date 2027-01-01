@@ -61,6 +61,7 @@ pub use clock::{
 pub use config::{
     Config, ConfigError, CreateSettings, Loaded, OutputFormat, SourceCacheConfig, SourceConfig,
 };
+pub use engine::ProjectReading;
 pub use engine::boundary;
 pub use engine::{
     AddedComment, BATCH_SCHEMA_VERSION, BatchOutcome, CommentAddResult, CommentBatch,
