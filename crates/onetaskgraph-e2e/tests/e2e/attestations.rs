@@ -13,6 +13,8 @@ use std::process::Output;
 
 use serde_json::{Value, json};
 
+use onetaskgraph_e2e_support::{entries_told, reading_told, readings};
+
 use crate::common::{Sandbox, stderr, stdout};
 use crate::document_store::interpreter;
 use crate::fixtures::{
@@ -3805,4 +3807,269 @@ fn a_record_predating_image_binding_is_void_images_unbound_over_a_local_image_on
     ]);
     let fresh = plan.checked_record("document", "notes:design", KIND, "valid", Value::Null);
     assert_eq!(fresh["digest_version"], 4, "{fresh}");
+}
+
+/// An engine linked as a Rust caller links one over `plan`'s own configuration.
+fn linked(plan: &Plan) -> onetaskgraph_core::Engine {
+    let environment = onetaskgraph_core::Environment::from_pairs([(
+        "XDG_CONFIG_HOME".to_owned(),
+        path(&plan.sandbox.config_home()),
+    )]);
+    let loaded = onetaskgraph_core::config::load(
+        &plan.sandbox.project(),
+        &environment,
+        &onetaskgraph_core::config::Layer::default(),
+    )
+    .expect("the configuration loads");
+    onetaskgraph_core::Engine::build(&loaded.config, &loaded.secrets)
+}
+
+fn asked<T>(work: impl std::future::Future<Output = T>) -> T {
+    tokio::runtime::Runtime::new()
+        .expect("a runtime")
+        .block_on(work)
+}
+
+#[test]
+fn a_plan_in_a_folder_is_read_whole_as_its_separate_reads_and_checks_say_it_is() {
+    let plan = Plan::new(false);
+    let write = |file: &str, text: &str| {
+        let file = plan.notes.join(file);
+        std::fs::create_dir_all(file.parent().expect("a folder")).expect("the folder");
+        std::fs::write(file, text).expect("a record");
+    };
+    write(
+        "projects/plan-1.md",
+        "---\ntitle: A plan\nstatus: todo\nlabels: [plan]\n---\nWhat it is for.\n",
+    );
+    for (n, waits) in [
+        (1, ""),
+        (2, "depends_on: [step-1]\n"),
+        (3, "depends_on: [step-1, step-2]\n"),
+    ] {
+        write(
+            &format!("tasks/step-{n}.md"),
+            &format!(
+                "---\ntitle: Step {n}\nstatus: todo\nproject: plan-1\n{waits}metadata:\n  \
+                 plan.area: reads\n---\n## Do step {n}\n\n- and nothing else\n"
+            ),
+        );
+    }
+    write(
+        "documents/design.md",
+        "---\ntitle: The design\nproject: plan-1\n---\nHow it is done.\n",
+    );
+    for (what, id) in [
+        ("project", "notes:plan-1"),
+        ("task", "notes:step-1"),
+        ("task", "notes:step-3"),
+        ("document", "notes:design"),
+    ] {
+        plan.exits(
+            &[
+                what,
+                "attest",
+                id,
+                "--kind",
+                "plan-review",
+                "--by",
+                "ada",
+                "--bar",
+                "bar-1",
+            ],
+            0,
+        );
+    }
+    // Approved as any document of a folder is, in its own metadata.
+    let digest = |engine: &onetaskgraph_core::Engine| {
+        let reading = asked(engine.read_project(&"notes:plan-1".parse().unwrap())).unwrap();
+        reading.document_digest(&"notes:design".parse().unwrap())
+    };
+    let key = plan.json(&[
+        "document",
+        "approval",
+        "snapshot",
+        "notes:design",
+        "--kind",
+        "design-approval",
+        "--bar",
+        "bar-1",
+    ]);
+    // A known digest makes the same key a read of the document does.
+    let known = digest(&linked(&plan))
+        .expect("the design's digest")
+        .to_string();
+    assert_eq!(
+        plan.json(&[
+            "document",
+            "approval",
+            "snapshot",
+            "notes:design",
+            "--kind",
+            "design-approval",
+            "--bar",
+            "bar-1",
+            "--content-digest",
+            &known,
+        ]),
+        key
+    );
+    let request = plan.file(
+        "approval.json",
+        &json!({"board_copy": key["board_copy"], "key": key["key"], "actor": "ada",
+                "on_behalf_of": null})
+        .to_string(),
+    );
+    plan.exits(
+        &[
+            "document",
+            "approval",
+            "record",
+            "--kind",
+            "design-approval",
+            "--bar",
+            "bar-1",
+            "--input",
+            &request,
+        ],
+        0,
+    );
+    // One task changed after it was reviewed.
+    let step = plan.notes.join("tasks/step-3.md");
+    let text = std::fs::read_to_string(&step).expect("the task");
+    std::fs::write(&step, text.replace("nothing else", "something else")).expect("the edit");
+
+    let run = |arguments: &[&str]| -> Value {
+        let mut arguments = arguments.to_vec();
+        arguments.push("--json");
+        serde_json::from_str(&stdout(&plan.run(&arguments))).expect("JSON")
+    };
+    let separate = readings::separately(&run, "notes:plan-1");
+    let kinds = [("plan-review", "bar-1"), ("design-approval", "bar-1")];
+    let checks = readings::checked_separately(&run, "notes:plan-1", &separate, &kinds);
+    assert!(checks.iter().any(|entry| entry[2] == "valid"));
+    assert!(checks.iter().any(|entry| entry[2] == "void"));
+
+    let engine = linked(&plan);
+    let project = "notes:plan-1".parse().expect("a qualified id");
+    let requirements: Vec<_> = kinds
+        .iter()
+        .map(
+            |(kind, bar)| onetaskgraph_core::attestation::AttestationRequirement {
+                kind: onetaskgraph_core::attestation::AttestationKind::new(*kind).unwrap(),
+                bar: Some(
+                    onetaskgraph_core::attestation::AttestationLabel::new("bar", *bar).unwrap(),
+                ),
+            },
+        )
+        .collect();
+    let read = asked(engine.read_project(&project)).expect("the plan reads");
+    // A folder is this host's own, so what it holds of the plan is the folder as it stands.
+    let held = asked(engine.held_project(&project))
+        .expect("the folder reads")
+        .expect("the folder holds the plan");
+    for (what, reading) in [("read", read), ("held", held)] {
+        readings::assert_told_alike(what, &reading_told!(reading), &separate);
+        let checked =
+            asked(engine.check_reading(&reading, &requirements, &Default::default(), &[]))
+                .expect("the reading checks");
+        readings::assert_told_alike(
+            what,
+            &Value::from(entries_told!(checked)),
+            &Value::from(checks.clone()),
+        );
+        assert!(reading.unanswered.is_empty());
+        assert_eq!(
+            reading
+                .attestation_kinds()
+                .iter()
+                .map(|kind| kind.as_str())
+                .collect::<Vec<_>>(),
+            ["design-approval", "plan-review"]
+        );
+    }
+    assert!(
+        asked(engine.held_project(&"notes:nowhere".parse().unwrap()))
+            .expect("the folder reads")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_reading_names_each_task_a_private_source_could_not_be_asked_about() {
+    for answers in [true, false] {
+        let sandbox = Sandbox::new();
+        let (site, vault) = (sandbox.subdirectory("site"), sandbox.subdirectory("vault"));
+        for folder in ["projects", "tasks"] {
+            std::fs::create_dir_all(site.join(folder)).expect("a folder");
+            std::fs::create_dir_all(vault.join(folder)).expect("a folder");
+        }
+        std::fs::write(
+            site.join("projects/plan-1.md"),
+            "---\ntitle: A plan\nstatus: todo\n---\n",
+        )
+        .expect("the project");
+        // Landed by a copy that kept an edge of it on the private side; the other holds its own.
+        for (name, metadata) in [
+            (
+                "copied",
+                "metadata:\n  onetaskgraph.copied_destination_version: 'sha256:00'\n",
+            ),
+            ("authored", ""),
+        ] {
+            std::fs::write(
+                site.join(format!("tasks/{name}.md")),
+                format!("---\ntitle: {name}\nstatus: todo\nproject: plan-1\n{metadata}---\n"),
+            )
+            .expect("a task");
+        }
+        std::fs::write(
+            vault.join("tasks/first.md"),
+            "---\ntitle: First\nstatus: todo\nmetadata:\n  onetaskgraph.depended_on_by:\n    \
+             'site:copied': {id: 'site:copied', kind: task}\n---\n",
+        )
+        .expect("the private task");
+        let private = if answers {
+            json!({"plugin": "local-md", "visibility": "private", "config": {"root": vault}})
+        } else {
+            // Its credential is nowhere, so it cannot be asked anything.
+            json!({"plugin": "linear", "visibility": "private",
+                   "config": {"team": "ENG", "api_key_env": "NO_SUCH_CREDENTIAL"}})
+        };
+        sandbox.project_document(&document(&json!({
+            "site": {"plugin": "local-md", "visibility": "public", "config": {"root": site}},
+            "vault": private,
+        })));
+        let plan = Plan {
+            notes: site,
+            templates: sandbox.subdirectory("templates"),
+            sandbox,
+            linear: None,
+        };
+        let engine = linked(&plan);
+        let project = "site:plan-1".parse().expect("a qualified id");
+        let copied = "site:copied".parse().expect("a qualified id");
+        let authored = "site:authored".parse().expect("a qualified id");
+        let reading = asked(engine.read_project(&project)).expect("the plan reads");
+        assert!(reading.edges_of(&authored).is_empty());
+        assert!(!reading.unanswered.contains_key(&authored));
+        if answers {
+            assert!(reading.unanswered.is_empty(), "{:?}", reading.unanswered);
+            let edges = reading.edges_of(&copied);
+            assert_eq!(edges.len(), 1, "{edges:?}");
+            assert_eq!(edges[0].to.id.to_string(), "vault:first");
+            // The edge is the private source's to hold, so no digest of the task covers it.
+            assert!(reading.dependencies[&copied].is_empty());
+        } else {
+            let unanswered = &reading.unanswered[&copied];
+            assert_eq!(unanswered.len(), 1, "{unanswered:?}");
+            assert_eq!(
+                unanswered[0]
+                    .source()
+                    .map(|failure| failure.source.as_str()),
+                Some("vault")
+            );
+            assert!(reading.edges_of(&copied).is_empty());
+        }
+    }
 }

@@ -68,7 +68,7 @@ impl DocumentTracker for GitHubBoardFields {
         ("<!-- onetaskgraph.metadata\n", "\n-->")
     }
     fn moving() -> &'static [&'static str] {
-        &["body", "updatedAt", "itemUpdatedAt"]
+        &["body", "updatedAt", "itemUpdatedAt", "lastEditedAt"]
     }
     fn retitle(&self, id: &str, title: &str) {
         self.edit_title(id, title);

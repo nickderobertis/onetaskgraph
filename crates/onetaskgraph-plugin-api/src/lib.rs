@@ -38,6 +38,7 @@ mod source;
 mod status_mapping;
 mod update;
 mod visibility;
+mod whole;
 mod work;
 mod write;
 
@@ -88,6 +89,7 @@ pub use source::{Health, SecretResolver, SourcePlugin, TaskSource};
 pub use status_mapping::{StatusMapping, StatusName, StatusNames, UnmappedStatus};
 pub use update::{TaskUpdate, TaskUpdateOutcome, UpdatedField};
 pub use visibility::{Visibility, WriteTarget};
+pub use whole::{SeenComment, SeenDocument, WholeOf, WholeProject};
 pub use work::{
     Classification, DependencyEdge, DependencyEndpoint, DependencyKind, Designator, Direction,
     Document, EndpointRefusal, ItemKind, Label, Location, Priority, Project, Repository, Status,

@@ -2986,7 +2986,7 @@ impl Engine {
     }
 
     /// [`admit_known`](Self::admit_known), for an item already classified.
-    async fn admit_classified(
+    pub(crate) async fn admit_classified(
         &self,
         destination: &ResolvedSource,
         item: &str,

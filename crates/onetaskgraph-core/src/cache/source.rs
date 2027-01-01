@@ -1979,6 +1979,27 @@ impl TaskSource for CachedSource {
         self.inner.add_document_comment(document, body).await
     }
 
+    async fn add_document_comment_seen(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+        mark: Option<&Value>,
+    ) -> Result<Option<onetaskgraph_plugin_api::SeenComment>, SourceError> {
+        self.inner
+            .add_document_comment_seen(document, body, mark)
+            .await
+    }
+
+    // What this host holds of the project is the engine's to hand over and to keep, because it
+    // keeps beside it what only the engine can answer: see `crate::cache::plans`.
+    async fn read_whole_project(
+        &self,
+        of: onetaskgraph_plugin_api::WholeOf<'_>,
+        held: Option<&onetaskgraph_plugin_api::WholeProject>,
+    ) -> Result<Option<onetaskgraph_plugin_api::WholeProject>, SourceError> {
+        self.inner.read_whole_project(of, held).await
+    }
+
     async fn edit_document_comment(
         &self,
         document: &NativeId,

@@ -69,6 +69,25 @@ pub fn running_build_directory() -> Option<PathBuf> {
     build_directory(&std::env::current_exe().ok()?, tests_under_coverage())
 }
 
+/// The directory the suite `suite` records its telemetry in and its budgets read it from: the one
+/// `variable` names, or that suite's own under the build directory this executable belongs to.
+///
+/// # Panics
+///
+/// When this executable is in no build directory, so there is nowhere its figures belong.
+#[must_use]
+pub fn suite_directory(variable: &str, suite: &str) -> PathBuf {
+    std::env::var_os(variable).map_or_else(
+        || {
+            running_build_directory()
+                .expect("a test executable runs from its build directory")
+                .join("telemetry")
+                .join(suite)
+        },
+        PathBuf::from,
+    )
+}
+
 /// One file-name spelling for a budget's recorder and reader.
 #[must_use]
 // llmlint: ignore[invalid_states_unrepresentable] Recording callers supply literal budget IDs; domain readers validate external IDs against onebudgetspec's ID_PATTERN before resolving a filename. The report-boundary journey proves traversal is refused without a figure.

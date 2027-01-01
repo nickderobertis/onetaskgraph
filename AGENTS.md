@@ -83,7 +83,8 @@ silence. See the note on `Health` below for the one difference it carries delibe
   `ParentAnswer`, `TaskLink`, `LinkDirection`, `NativeLink`, `NativeWord`, `LinkTypes` and
   `LinkTypeConfig`; the
   comment types `Comment`, `CommentBody`, `NewComment`, `CommentOrigin`, `CommentCopy`,
-  `AuthorKind`, `TaskDetailRead`, `DocumentComment` and `WrittenBy`; the section types `StoredHeading`, `BodyMarkup` and `SharedBodyMarkup`; the
+  `AuthorKind`, `TaskDetailRead`, `DocumentComment` and `WrittenBy`; the whole-project types
+  `WholeOf`, `WholeProject`, `SeenComment` and `SeenDocument`; the section types `StoredHeading`, `BodyMarkup` and `SharedBodyMarkup`; the
   document-titling type `TitleTemplate`; the
   metering types `Metering` and `Metered`; the quota types `QuotaReading`, `RequestGate`,
   `GatedRequest`, `AdmittedRequest`, `ReportedCost`, `RequestReport` and `RequestOutcome`; the metadata-projection types `ProjectedValue` and `ProjectedField`; the `status_mapping` types `StatusMapping`,

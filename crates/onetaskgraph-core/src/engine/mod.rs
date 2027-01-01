@@ -47,6 +47,7 @@ mod narrow;
 mod plan_graph;
 mod projection;
 mod quota;
+mod reading;
 pub(crate) mod relations;
 mod rendered;
 mod resume;
@@ -132,6 +133,7 @@ pub use metadata::MetadataSet;
 pub use narrow::{GuardOutcome, PriorityGuard, TaskContentSet, TaskPrioritySet};
 pub use plan_graph::{PlanCreated, PlanMember, PlannedMember, PlannedProject};
 pub use quota::SourceQuota;
+pub use reading::ProjectReading;
 pub use relations::{
     LinkBatch, LinkItem, LinkOp, LinkOutcome, LinkResult, LinksWritten, OtherEnd, ParentBatch,
     ParentEdge, ParentOutcome, ParentResult, ParentsSet, RELATIONS_SCHEMA_VERSION, ReadLink,
@@ -2412,6 +2414,9 @@ pub struct Engine {
     boundary: boundary::Boundary,
     /// The local cache of each source configured with one, by name.
     caches: BTreeMap<SourceName, std::sync::Arc<crate::cache::SourceCache>>,
+    /// What names each source's configuration to the plans its cache holds, by name: see
+    /// [`crate::cache::plans::scope`].
+    scopes: BTreeMap<SourceName, String>,
     /// The destination version a running `task copy --expect` names, while it runs.
     copy_expect: std::sync::Mutex<Option<String>>,
     /// Which tracker each source reads, as its configuration declares and its plugin answers.
@@ -2567,6 +2572,16 @@ impl Engine {
             &config.visibilities(),
         ));
         engine.caches = caches;
+        engine.scopes = config
+            .sources()
+            .iter()
+            .map(|(name, source)| {
+                (
+                    name.clone(),
+                    crate::cache::plans::scope(name, source.config()),
+                )
+            })
+            .collect();
         engine.designators = designators::Designators::configured(config);
         engine.projections = crate::task_projection::configured(config);
         engine.creates = config
@@ -2650,6 +2665,7 @@ impl Engine {
             routes: Routes::default(),
             boundary: boundary::Boundary::default(),
             caches: BTreeMap::new(),
+            scopes: BTreeMap::new(),
             copy_expect: std::sync::Mutex::new(None),
             designators: designators::Designators::default(),
             projections: BTreeMap::new(),

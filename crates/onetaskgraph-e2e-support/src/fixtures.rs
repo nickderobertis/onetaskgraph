@@ -29,6 +29,7 @@ use crate::common::{Sandbox, SourceBoundary};
 use crate::loopback;
 
 mod github_assignees;
+mod github_plans;
 mod github_relations;
 pub use github_assignees::{GITHUB_PEOPLE, github_person_id};
 
@@ -2527,8 +2528,7 @@ impl GitHubBoardFields {
     /// Rewrite one issue's body, as a person editing it on GitHub would.
     pub fn edit_body(&self, id: &str, body: &str) {
         let mut board = self.board.lock().unwrap();
-        board.find(&json!(id))["body"] = json!(body);
-        board.touch_issue(&json!(id));
+        board.rewrite_body(&json!(id), json!(body));
     }
 
     /// Give one issue the creation time GitHub reports for it, which no edit moves; an issue
@@ -2718,8 +2718,7 @@ impl GitHubBoardFields {
             }
             None => format!("{body}\n\n{open}{}\n-->", json!({ key: value })),
         };
-        item["body"] = json!(rewritten);
-        board.touch_issue(&json!(id));
+        board.rewrite_body(&json!(id), json!(rewritten));
     }
 
     /// Set a person's own text field on one item's board card — a board field this product
@@ -2978,8 +2977,7 @@ impl GitHubBoardFields {
             "this release mirrors the origin into the slot: {body}"
         );
         let rewritten = format!("{}{}{}", &body[..start], Value::Object(slot), &body[end..]);
-        item["body"] = json!(rewritten);
-        board.touch_issue(&json!(id));
+        board.rewrite_body(&json!(id), json!(rewritten));
     }
 
     /// The origin field this board holds for one issue.
@@ -3323,6 +3321,21 @@ impl GitHubBoard {
             .find(|item| item["id"] == *id)
         {
             item["updatedAt"] = json!(at);
+        }
+    }
+
+    /// Write `body` onto the issue `id`, moving its `updatedAt` and, as GitHub does for a body
+    /// alone, its `lastEditedAt` with it.
+    fn rewrite_body(&mut self, id: &Value, body: Value) {
+        self.touch_issue(id);
+        if let Some(item) = self
+            .items
+            .iter_mut()
+            .chain(self.pending.iter_mut())
+            .find(|item| item["id"] == *id)
+        {
+            item["body"] = body;
+            item["lastEditedAt"] = item["updatedAt"].clone();
         }
     }
 
@@ -5828,6 +5841,9 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             "items":{"nodes":nodes,"pageInfo":{"hasNextPage":end < board.items.len(),
                 "endCursor":end.to_string()}}}}});
     }
+    if let Some(answer) = github_plans::answer(&mut board, query, variables) {
+        return answer;
+    }
     // The account the token signs in as: who this board signs every comment the plugin adds.
     if query == onetaskgraph_github_projects::graphql::VIEWER_LOGIN {
         return json!({"viewer":{"login":GITHUB_COMMENTER}});
@@ -6074,7 +6090,7 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
         let mut created = json!({"item":format!("ITEM-{id}"),"id":id,"type":"Issue",
             "title":input["title"],"body":input["body"],"state":"OPEN","reason":null,
             "parent":Value::Null,"repo":repo,"status":"Todo",
-            "origin":"","labels":[],"updatedAt":at,
+            "origin":"","labels":[],"updatedAt":at,"born":at,
             "listedCreatedAt": listed_created_at});
         if board.files_without_status {
             created["status"] = Value::Null;
@@ -6164,12 +6180,14 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             .chain(pending.iter_mut())
             .find(|item| item["id"] == input["id"])
             .expect("updateIssue names an issue this fixture holds");
+        let mut rewritten = false;
         if let Some(title) = input["title"].as_str() {
             held["title"] = json!(title);
         }
         // A body arrives without a title when only the metadata slot changes, and it is the
         // whole new body either way.
         if input.get("body").is_some_and(|body| !body.is_null()) {
+            rewritten = held["body"] != input["body"];
             held["body"] = input["body"].clone();
         }
         let state = input["stateInput"].clone();
@@ -6177,7 +6195,11 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
             held["state"] = state["value"].clone();
             held["reason"] = state["stateReason"].clone();
         }
-        board.touch_issue(&input["id"]);
+        if rewritten {
+            board.rewrite_body(&input["id"], input["body"].clone());
+        } else {
+            board.touch_issue(&input["id"]);
+        }
         return json!({"updateIssue":{"issue":{"id":input["id"]}}});
     }
     if query.contains("updateProjectV2ItemFieldValue(input:$input)")

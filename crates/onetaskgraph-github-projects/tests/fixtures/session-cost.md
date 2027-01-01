@@ -415,3 +415,13 @@ pricing rounds have identical inputs and share one probe. This adds one request
 and 10,000 nodes, bringing the session to 242 requests and 346,057 nodes. The live
 journey itself sends no new reads; this records the added pricing probe rather than
 changing a budget limit.
+
+## A project read whole, 2027-01-01
+
+Reading a plan became one request — `graphql::PLAN_LIGHT` for what may have moved, and
+`graphql::PLAN_WHOLE`, `graphql::PLAN_OF_DOCUMENT` or `graphql::PLAN_MOVED` where a body is
+needed — and the reconciliation of every document's node count and price now covers the four of
+them: four more pricing probes, each charged nothing by its `dryRun`, to 246 requests and 393,075
+nodes. The journey itself reads no project this way, so no other request moved. Two are priced at
+four points in `tests/point_cost.rs` because their page variable can name a hundred items; what a
+plan is first asked for is a page of forty-five, two points whole and one light.

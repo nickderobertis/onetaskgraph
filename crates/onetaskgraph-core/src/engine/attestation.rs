@@ -9,10 +9,9 @@
 //! reusing the member listing for a project check.
 //! Versions 1 and 2 retain their frozen lineage and withheld-root lookup behavior.
 
-use crate::attestation::GraphIdentity;
 use onetaskgraph_plugin_api::{
     DependencyEdge, Document, ItemKind, MetadataKey, MetadataMatch, MetadataRecord, Repository,
-    SourceName,
+    SourceName, Task,
 };
 use serde_json::Value;
 use std::collections::{BTreeSet, HashMap};
@@ -20,14 +19,19 @@ use std::collections::{BTreeSet, HashMap};
 use super::copy::{Level, forward_edges};
 use super::delivery::source_failed;
 use super::dependents::could_not_answer;
-use super::{Engine, EngineError, Filters, Paging, ProjectRequest, ProjectSelector, TaskRequest};
+use super::{
+    Engine, EngineError, Filters, Paging, ProjectReading, ProjectRequest, ProjectSelector,
+    TaskRequest,
+};
 use crate::GlobalId;
 use crate::attestation::{
     Attestation, AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, Attested,
-    Authored, AuthoredEdge, FarEnd, IMAGE_BOUND_DIGEST, Images, ProjectAttestationCheck,
-    TaskAttestationCheck, TaskCheckFilter, TaskContentDigest, VISIBLE_GRAPH_DIGEST,
-    bound_digest_at, check_bound, content_digest, now, record_of, records,
+    Authored, AuthoredEdge, FarEnd, GraphIdentity, IMAGE_BOUND_DIGEST, Images,
+    ProjectAttestationBatch, ProjectAttestationCheck, ProjectRecordCheck, TaskAttestationCheck,
+    TaskCheckFilter, TaskContentDigest, VISIBLE_GRAPH_DIGEST, bound_digest_at, check_bound,
+    content_digest, digest_beside, now, record_of, records,
 };
+use crate::cache::plans::KnownDigest;
 use crate::config::SourceVisibility;
 use crate::resolve::ResolvedSource;
 use crate::template::Sha256Digest;
@@ -82,6 +86,8 @@ pub(super) enum GraphEdges {
 /// together, and held for the rest of the operation; nothing outlives it.
 #[derive(Default)]
 pub(super) struct Endpoints {
+    /// The forward edges and the images a reading already holds of each item.
+    read: HashMap<(ItemKind, GlobalId), (Vec<DependencyEdge>, Images)>,
     held: HashMap<(ItemKind, GlobalId), Endpoint>,
 }
 
@@ -170,6 +176,32 @@ impl Read {
             return None;
         }
         bound_digest_at(version, &self.authored_at(version), excludes, self.images())
+    }
+
+    /// [`digest_at`](Self::digest_at), taken from `known` where one was already taken of this
+    /// very body beside everything else it covers as it stands.
+    pub(super) fn known_digest(
+        &self,
+        version: u32,
+        excludes: &[MetadataKey],
+        known: &[KnownDigest],
+    ) -> Option<KnownDigest> {
+        if visible_graph(version) && self.ambiguous() {
+            return None;
+        }
+        let beside = digest_beside(version, &self.authored_at(version), excludes, self.images());
+        let taken = known.iter().find(|taken| {
+            taken.version == version && taken.excludes == excludes && taken.beside == beside
+        });
+        match taken {
+            Some(taken) => Some(taken.clone()),
+            None => Some(KnownDigest {
+                version,
+                excludes: excludes.to_vec(),
+                beside,
+                digest: self.digest_at(version, excludes)?,
+            }),
+        }
     }
 
     /// The images the item holds, and where it serves them.
@@ -384,9 +416,8 @@ impl Engine {
     /// Returns [`EngineError::UnknownSource`] for a source nothing configures,
     /// [`EngineError::NoDocuments`] for a document of a source holding none,
     /// [`EngineError::NoSuchTask`], [`EngineError::NoSuchProject`] or
-    /// [`EngineError::NoSuchDocument`] when the item is not there,
-    /// [`EngineError::ApprovalAmbiguous`] when a hosted document holds more than one approval
-    /// comment of the kind, and [`EngineError::SourceFailed`] when a read fails.
+    /// [`EngineError::NoSuchDocument`] when the item is not there, and
+    /// [`EngineError::SourceFailed`] when a read fails.
     pub async fn check_attestation(
         &self,
         record: MetadataRecord,
@@ -539,35 +570,44 @@ impl Engine {
     /// # Errors
     ///
     /// As [`check_project_attestations_filtered`](Self::check_project_attestations_filtered)
-    /// and [`check_attestation`](Self::check_attestation), including ambiguous approvals.
+    /// and [`check_attestation`](Self::check_attestation).
     pub async fn check_project_attestations_batch(
         &self,
         project: &GlobalId,
         requirements: &[crate::attestation::AttestationRequirement],
         tasks: &TaskCheckFilter,
         document_metadata: &[MetadataMatch],
-    ) -> Result<crate::attestation::ProjectAttestationBatch, EngineError> {
-        use crate::attestation::{ProjectAttestationBatch, ProjectRecordCheck};
-        use onetaskgraph_plugin_api::{DocumentComment, PageRequest};
+    ) -> Result<ProjectAttestationBatch, EngineError> {
+        let reading = Box::pin(self.read_project(project)).await?;
+        Box::pin(self.check_reading(&reading, requirements, tasks, document_metadata)).await
+    }
+
+    /// What [`check_project_attestations_batch`](Self::check_project_attestations_batch)
+    /// answers, taken from `reading`. The source is asked only about a dependency that lies
+    /// outside it.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::UnknownSource`] for a source nothing configures, and
+    /// [`EngineError::SourceFailed`] for a far end that cannot be read, and for a record of the
+    /// reading that does not say what it must.
+    pub async fn check_reading(
+        &self,
+        reading: &ProjectReading,
+        requirements: &[crate::attestation::AttestationRequirement],
+        tasks: &TaskCheckFilter,
+        document_metadata: &[MetadataMatch],
+    ) -> Result<ProjectAttestationBatch, EngineError> {
+        let project = &reading.project.id;
         let source = self.built(&project.source)?;
-        let mut entries = Vec::new();
-        let item = source
-            .source()
-            .get_project(&project.native)
-            .await
-            .map_err(|error| source_failed(source, error))?
-            .ok_or_else(|| EngineError::NoSuchProject {
-                id: project.to_string(),
-            })?;
-        let listed = self
-            .project_member_tasks(project, "for a batched attestation check")
-            .await?;
-        let mut identities = HashMap::new();
+        let item = &reading.project.item;
+        let checked = |task: &Task| tasks.keeps_status(task.status.category);
         let needs_identities = std::iter::once(&item.metadata)
             .chain(
-                listed
+                reading
+                    .tasks
                     .iter()
-                    .filter(|task| tasks.keeps_status(task.item.status.category))
+                    .filter(|task| checked(&task.item))
                     .map(|task| &task.item.metadata),
             )
             .any(|metadata| {
@@ -576,23 +616,35 @@ impl Engine {
                         .is_some_and(|record| visible_graph(record.digest_version))
                 })
             });
-        if needs_identities {
-            for task in &listed {
-                identities.insert(
-                    (ItemKind::Task, task.id.clone()),
-                    crate::attestation::graph_identity(&task.item.metadata).map_err(|message| {
-                        source_failed(
-                            source,
-                            onetaskgraph_plugin_api::SourceError::Malformed { message },
-                        )
-                    })?,
-                );
-            }
-        }
+        let mut identities = HashMap::new();
         let mut endpoints = Endpoints::default();
-        endpoints.seed(ItemKind::Project, project, &item.metadata);
-        for task in &listed {
-            endpoints.seed(ItemKind::Task, &task.id, &task.item.metadata);
+        for (kind, id, metadata) in reading
+            .tasks
+            .iter()
+            .map(|task| (ItemKind::Task, &task.id, &task.item.metadata))
+            .chain(std::iter::once((
+                ItemKind::Project,
+                project,
+                &item.metadata,
+            )))
+        {
+            if needs_identities {
+                let identity = crate::attestation::graph_identity(metadata).map_err(|message| {
+                    source_failed(
+                        source,
+                        onetaskgraph_plugin_api::SourceError::Malformed { message },
+                    )
+                })?;
+                identities.insert((kind, id.clone()), identity);
+            }
+            endpoints.seed(kind, id, metadata);
+            endpoints.read.insert(
+                (kind, id.clone()),
+                (
+                    reading.dependencies.get(id).cloned().unwrap_or_default(),
+                    reading.images.get(id).cloned().unwrap_or_default(),
+                ),
+            );
         }
         let identity = Identity::RecordedMany(
             requirements
@@ -600,173 +652,82 @@ impl Engine {
                 .map(|requirement| requirement.kind.clone())
                 .collect(),
         );
-        if needs_identities {
-            identities.insert(
-                (ItemKind::Project, project.clone()),
-                crate::attestation::graph_identity(&item.metadata).map_err(|message| {
-                    source_failed(
-                        source,
-                        onetaskgraph_plugin_api::SourceError::Malformed { message },
-                    )
-                })?,
-            );
-        }
+        let mut answers = Answers {
+            reading,
+            requirements,
+            entries: Vec::new(),
+            taken: std::collections::BTreeMap::new(),
+        };
         let read = self
             .authored_from(
                 source,
                 project,
                 ItemKind::Project,
                 Held {
-                    title: item.title,
-                    content: item.content,
-                    repositories: item.repositories,
-                    metadata: item.metadata,
-                    version: item.version,
+                    title: item.title.clone(),
+                    content: item.content.clone(),
+                    repositories: item.repositories.clone(),
+                    metadata: item.metadata.clone(),
+                    version: None,
                 },
                 identity.clone(),
                 (&mut identities, &mut endpoints),
             )
             .await?;
-        for requirement in requirements {
-            entries.push(ProjectRecordCheck::new(
-                project.clone(),
-                MetadataRecord::Project,
-                check_bound(
-                    &requirement.kind,
-                    record_of(read.metadata(), &requirement.kind),
-                    |version, excludes| read.digest_at(version, excludes),
-                    read.references_images(),
-                    requirement.bar.as_ref(),
-                ),
-            ));
-        }
-        for task in listed {
-            if !tasks.keeps_status(task.item.status.category) {
-                continue;
-            }
+        answers.check(project, MetadataRecord::Project, &read, |_| None, |_| true);
+        for task in reading.tasks.iter().filter(|task| checked(&task.item)) {
             let read = self
                 .authored_from(
                     source,
                     &task.id,
                     ItemKind::Task,
                     Held {
-                        title: task.item.title,
-                        content: task.item.content,
-                        repositories: task.item.repositories,
-                        metadata: task.item.metadata,
-                        version: task.item.version,
+                        title: task.item.title.clone(),
+                        content: task.item.content.clone(),
+                        repositories: task.item.repositories.clone(),
+                        metadata: task.item.metadata.clone(),
+                        version: None,
                     },
                     identity.clone(),
                     (&mut identities, &mut endpoints),
                 )
                 .await?;
-            for requirement in requirements {
-                let checked = check_bound(
-                    &requirement.kind,
-                    record_of(read.metadata(), &requirement.kind),
-                    |version, excludes| read.digest_at(version, excludes),
-                    read.references_images(),
-                    requirement.bar.as_ref(),
-                );
-                if tasks.keeps_state(checked.state) {
-                    entries.push(ProjectRecordCheck::new(
-                        task.id.clone(),
-                        MetadataRecord::Task,
-                        checked,
-                    ));
-                }
-            }
+            answers.check(
+                &task.id,
+                MetadataRecord::Task,
+                &read,
+                |_| None,
+                |state| tasks.keeps_state(state),
+            );
         }
-        let documents: Vec<_> = self
-            .project_documents(project)
-            .await?
-            .into_iter()
-            .filter(|doc| {
-                document_metadata
-                    .iter()
-                    .all(|wanted| wanted.holds(&doc.item.metadata))
-            })
-            .collect();
-        let mut comments: Vec<Vec<DocumentComment>> = vec![Vec::new(); documents.len()];
-        if source.source().keeps_document_comments() {
-            let mut pending: Vec<_> = documents
+        for document in reading.documents.iter().filter(|document| {
+            document_metadata
                 .iter()
-                .enumerate()
-                .map(|(index, doc)| {
-                    (
-                        index,
-                        (
-                            doc.id.native.clone(),
-                            PageRequest {
-                                cursor: None,
-                                limit: 100,
-                            },
-                        ),
-                    )
-                })
-                .collect();
-            while !pending.is_empty() {
-                let asked: Vec<_> = pending.iter().map(|(_, request)| request.clone()).collect();
-                let answers = source
-                    .source()
-                    .document_comments_many(&asked)
-                    .await
-                    .map_err(|error| source_failed(source, error))?;
-                if answers.len() != pending.len() {
-                    return Err(source_failed(
-                        source,
-                        onetaskgraph_plugin_api::SourceError::Malformed {
-                            message: "batched document comments did not answer every input".into(),
-                        },
-                    ));
-                }
-                let mut next = Vec::new();
-                for ((index, (id, page)), answer) in pending.into_iter().zip(answers) {
-                    let answer = answer.ok_or_else(|| EngineError::NoSuchDocument {
-                        id: documents[index].id.to_string(),
-                    })?;
-                    super::fetch::fits(answer.items.len(), page.limit)
-                        .map_err(|error| source_failed(source, error))?;
-                    super::fetch::unrepeated(
-                        answer.next.as_ref(),
-                        page.cursor.as_ref(),
-                        "document comments for an attestation check",
-                    )
-                    .map_err(|error| source_failed(source, error))?;
-                    comments[index].extend(answer.items);
-                    if let Some(cursor) = answer.next {
-                        next.push((
-                            index,
-                            (
-                                id,
-                                PageRequest {
-                                    cursor: Some(cursor),
-                                    limit: page.limit,
-                                },
-                            ),
-                        ));
-                    }
-                }
-                pending = next;
-            }
+                .all(|wanted| wanted.holds(&document.item.metadata))
+        }) {
+            let read = Read::Document(
+                document.item.clone(),
+                reading
+                    .images
+                    .get(&document.id)
+                    .cloned()
+                    .unwrap_or_default(),
+            );
+            let comments = reading
+                .comments
+                .get(&document.id)
+                .map_or(&[][..], Vec::as_slice);
+            answers.check(
+                &document.id,
+                MetadataRecord::Document,
+                &read,
+                |kind| Self::read_comment_record(&document.id, kind, comments),
+                |_| true,
+            );
         }
-        for (document, comments) in documents.into_iter().zip(comments) {
-            let read = self.document_read(source, document.item).await?;
-            for requirement in requirements {
-                let commented =
-                    Self::read_comment_record(&document.id, &requirement.kind, &comments)?;
-                entries.push(ProjectRecordCheck::new(
-                    document.id.clone(),
-                    MetadataRecord::Document,
-                    check_bound(
-                        &requirement.kind,
-                        commented.or_else(|| record_of(read.metadata(), &requirement.kind)),
-                        |version, excludes| read.digest_at(version, excludes),
-                        read.references_images(),
-                        requirement.bar.as_ref(),
-                    ),
-                ));
-            }
+        let Answers { entries, taken, .. } = answers;
+        if !taken.is_empty() {
+            self.keep_digests(reading, taken);
         }
         Ok(ProjectAttestationBatch {
             project: project.clone(),
@@ -940,7 +901,11 @@ impl Engine {
         let visible = versions.iter().any(|version| visible_graph(*version));
         let mut edges = Vec::new();
         let mut legacy_edges = Vec::new();
-        let forward = forward_edges(source, &id.native, level).await?;
+        let given = endpoints.read.remove(&(kind, id.clone()));
+        let (forward, held_images) = match given {
+            Some((edges, images)) => (edges, Some(images)),
+            None => (forward_edges(source, &id.native, level).await?, None),
+        };
         if visible || legacy {
             self.fetch_endpoints(source.name(), &forward, endpoints)
                 .await;
@@ -968,15 +933,19 @@ impl Engine {
                 .iter()
                 .any(|edge| crate::attestation::names_identity(edge, *identity))
         });
-        let images = self
-            .images_of(
-                source,
-                &id.native,
-                (kind == ItemKind::Task).then_some(MetadataRecord::Task),
-                authoring.content.as_deref(),
-                &authoring.metadata,
-            )
-            .await?;
+        let images = match held_images {
+            Some(images) => images,
+            None => {
+                self.images_of(
+                    source,
+                    &id.native,
+                    (kind == ItemKind::Task).then_some(MetadataRecord::Task),
+                    authoring.content.as_deref(),
+                    &authoring.metadata,
+                )
+                .await?
+            }
+        };
         Ok(Read::Work {
             images,
             held: authoring,
@@ -1377,6 +1346,65 @@ impl Engine {
                 }
                 _ => return Ok(found),
             }
+        }
+    }
+}
+
+/// The entries one check of a reading answers, and the digests it took to answer them.
+struct Answers<'a> {
+    reading: &'a ProjectReading,
+    requirements: &'a [crate::attestation::AttestationRequirement],
+    entries: Vec<ProjectRecordCheck>,
+    /// Every digest of each record something new was digested of.
+    taken: std::collections::BTreeMap<GlobalId, Vec<KnownDigest>>,
+}
+
+impl Answers<'_> {
+    /// Hold `read`, the record `id`, to every requirement, keeping the entries `keeps` keeps.
+    /// `commented` is the record a document's comments hold of a kind, which answers before one
+    /// in its body.
+    fn check(
+        &mut self,
+        id: &GlobalId,
+        record: MetadataRecord,
+        read: &Read,
+        commented: impl Fn(&AttestationKind) -> Option<Attestation>,
+        keeps: impl Fn(crate::attestation::AttestationState) -> bool,
+    ) {
+        let mut known = self.reading.digests.get(id).cloned().unwrap_or_default();
+        let mut taken_anew = false;
+        for requirement in self.requirements {
+            let held = commented(&requirement.kind)
+                .or_else(|| record_of(read.metadata(), &requirement.kind));
+            // Only a record predating image binding is asked whether its item references one.
+            let images = held.as_ref().is_some_and(|held| {
+                crate::attestation::predates_images(held.digest_version) && read.references_images()
+            });
+            let checked = check_bound(
+                &requirement.kind,
+                held,
+                |version, excludes| {
+                    let taken = read.known_digest(version, excludes, &known)?;
+                    let digest = taken.digest.clone();
+                    if !known.contains(&taken) {
+                        known.retain(|was| {
+                            (was.version, &was.excludes) != (version, &taken.excludes)
+                        });
+                        known.push(taken);
+                        taken_anew = true;
+                    }
+                    Some(digest)
+                },
+                images,
+                requirement.bar.as_ref(),
+            );
+            if keeps(checked.state) {
+                self.entries
+                    .push(ProjectRecordCheck::new(id.clone(), record, checked));
+            }
+        }
+        if taken_anew {
+            self.taken.insert(id.clone(), known);
         }
     }
 }

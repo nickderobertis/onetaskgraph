@@ -23,11 +23,8 @@ mod attestation_batch;
 mod attestation_copy;
 // Opt-in assignees on a board, against the loopback board.
 mod assignees;
-// The `plan-approval-seconds` workload runs in this crate's `test` target, whose saved telemetry
-// its reporter reads and whose `budgets` target judges it, as every budget of this crate does;
-// it is loopback-only and seconds long, beside the plan copy it builds on.
-mod approval_seconds;
 mod batched_calls;
+mod document_approvals;
 // The `github-batched-find-points` workload runs in this crate's `test` target, whose telemetry its
 // reporter reads and whose `budgets` target judges it, as every budget of this crate does.
 mod batched_find_cost;
@@ -65,9 +62,13 @@ mod narrow_write_cost;
 // llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The github-open-board-list-requests workload must run in this crate's `test` target, whose saved telemetry its reporter reads and whose `budgets` target judges it, as every budget of this crate does (`relation_batch`, `store_cost`); it is loopback-only, on the simulated clock, and seconds long.
 mod open_list;
 mod oversize;
+// The seconds of each command it times are `tests/seconds`'s to read, which shares it.
+#[allow(dead_code)]
+mod plan_board;
 mod plan_copy;
 mod plan_locations;
 mod plan_pacing;
+mod plan_reading;
 mod plan_reads;
 mod plan_writes;
 mod private_home;

@@ -12,7 +12,7 @@ use onetaskgraph_core::attestation::{
     AttestationCheck, AttestationKind, AttestationLabel, AttestationNote, AttestationState,
     Attested, ProjectAttestationCheck, TaskCheckFilter, TaskContentDigest,
 };
-use onetaskgraph_core::{AttestRequest, Failure, Loaded, OutputFormat};
+use onetaskgraph_core::{AttestRequest, Failure, Loaded, OutputFormat, Sha256Digest};
 use onetaskgraph_plugin_api::{MetadataKey, MetadataRecord};
 
 use crate::cli::{
@@ -194,10 +194,30 @@ pub(crate) async fn approval(
         ApprovalCommand::Snapshot(args) => {
             let id = qualified(&args.id)?;
             let (kind, bar) = (kind(&args.bound.kind)?, label(&args.bound.bar)?);
-            let snapshot = engine(loaded)
-                .document_approval_snapshot(&id, &kind, &bar)
-                .await
-                .map_err(|error| Failure::from(&error))?;
+            let digest = args
+                .content_digest
+                .as_deref()
+                .map(Sha256Digest::parse)
+                .transpose()
+                .map_err(|error| {
+                    Failure::decided(
+                        "invalid-approval",
+                        format!(
+                            "--content-digest: {error}\nnext: pass the digest the document was \
+                             read at, or leave the flag out to have it read"
+                        ),
+                    )
+                })?;
+            let engine = engine(loaded);
+            let snapshot = match &digest {
+                Some(digest) => {
+                    engine
+                        .document_approval_snapshot_at(&id, &kind, &bar, digest)
+                        .await
+                }
+                None => engine.document_approval_snapshot(&id, &kind, &bar).await,
+            }
+            .map_err(|error| Failure::from(&error))?;
             let text =
                 |approval: &DocumentApproval| format!("{}\t{}", approval.board_copy, approval.key);
             rendering(loaded, &snapshot, text, "the approval snapshot")?

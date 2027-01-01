@@ -697,6 +697,7 @@ mod relations;
 mod reporting;
 mod usage;
 mod visibility;
+mod whole;
 
 pub use usage::{set_usage_verb, usage_environment};
 
@@ -905,16 +906,25 @@ const ORIGIN_LOOKUPS_PAGE_SIZE: u32 = 1;
 /// `session-cost.md` derives it; `tests/point_cost.rs` prices the document at one point and
 /// fails if one row more would still be priced at one.
 pub const MEMBER_PAGE_SIZE: u32 = 23;
+/// How many of one project's items a page of [`graphql::PLAN_WHOLE`] and
+/// [`graphql::PLAN_LIGHT`] asks for while the project is not known to hold more: what one point
+/// buys of the second, whose rows carry two lists each. A project this host holds more of is
+/// asked for [`MAX_PAGE_SIZE`] at once, since a second page is a second wait.
+const PLAN_PAGE_SIZE: u32 = 45;
+/// The slots of [`graphql::PLAN_LIGHT`] and [`graphql::PLAN_MOVED`], by the name their variables
+/// and their aliases are numbered from.
+pub const PLAN_SLOTS: [&str; 5] = ["document", "label", "far", "item", "unknown"];
 
 pub use github_graphql_node_count::{NodeCountError, Variables};
 
 /// The largest value this source can bind to each page-size variable its documents name.
 ///
-/// Every `first:` in [`graphql`] reads one of these seven, and each is capped at the
+/// Every `first:` in [`graphql`] reads one of these eight, and each is capped at the
 /// constant above it wherever a caller's own limit could reach it — `$first` at
 /// [`MAX_PAGE_SIZE`], `$commentFirst` at [`MAX_PAGE_SIZE`], `$nestedFirst` at `NESTED_PAGE_SIZE`, `$boardItems` at
 /// `BOARD_ITEMS_PAGE_SIZE`, `$originFirst` at `ORIGIN_PAGE_SIZE`, `$lookupFirst` at
-/// `ORIGIN_LOOKUPS_PAGE_SIZE`, `$memberFirst` at [`MEMBER_PAGE_SIZE`]. So this is the worst case a caller can drive this source to,
+/// `ORIGIN_LOOKUPS_PAGE_SIZE`, `$memberFirst` at [`MEMBER_PAGE_SIZE`], `$planFirst` at
+/// [`MAX_PAGE_SIZE`]. So this is the worst case a caller can drive this source to,
 /// not one configuration of it, which is what makes a bound computed under it a bound on
 /// every read.
 pub fn largest_page_sizes() -> Variables {
@@ -926,6 +936,7 @@ pub fn largest_page_sizes() -> Variables {
         ("originFirst".to_owned(), ORIGIN_PAGE_SIZE),
         ("lookupFirst".to_owned(), ORIGIN_LOOKUPS_PAGE_SIZE),
         ("memberFirst".to_owned(), MEMBER_PAGE_SIZE),
+        ("planFirst".to_owned(), MAX_PAGE_SIZE),
     ]);
     // Each slot of a batched search or document comment read pages at most 100 rows.
     for slot in 0..100 {
@@ -2533,6 +2544,265 @@ pub mod graphql {
         issue_comment!(),
         r#"}}}"#
     );
+    /// The variables every read of a whole project binds.
+    macro_rules! plan_variables {
+        () => {
+            "$nestedFirst:Int!,$boardItems:Int!,$duplicates:Boolean!,$statusField:String!,$priorityField:String!"
+        };
+    }
+
+    /// The variables a read carrying an item whole, or a document's own half, binds beside them.
+    macro_rules! plan_item_variables {
+        () => {
+            ",$first:Int!,$originField:String!"
+        };
+    }
+
+    /// One issue of a project read whole: everything a reading holds of it, with what tells a
+    /// later read whether it moved. No count of comments or events is here, and each board
+    /// field is asked for by name rather than as a list of them, because GitHub walks every
+    /// list asked for once per row and a person waits for this answer.
+    macro_rules! plan_item {
+        () => {
+            concat!(
+                " fragment PlanItem on Issue{__typename id number title url body createdAt updatedAt lastEditedAt state stateReason(enableDuplicate:$duplicates) repository{nameWithOwner} parent{id} subIssuesSummary{total} labels(first:$nestedFirst){nodes{id name color}pageInfo{hasNextPage}} projectItems(first:$boardItems){nodes{id updatedAt project{id number} status:fieldValueByName(name:$statusField){...PlanValue} priority:fieldValueByName(name:$priorityField){...PlanValue} origin:fieldValueByName(name:$originField){...PlanValue}}pageInfo{hasNextPage endCursor}} blockedBy(first:$nestedFirst){nodes{id}pageInfo{hasNextPage}}}",
+                " fragment PlanValue on ProjectV2ItemFieldValue{... on ProjectV2ItemFieldSingleSelectValue{name optionId field{... on ProjectV2SingleSelectField{id name}}} ... on ProjectV2ItemFieldTextValue{text field{... on ProjectV2Field{id name}}}}"
+            )
+        };
+    }
+
+    /// The comments of one issue a project read whole may hold as a document.
+    macro_rules! plan_comments {
+        () => {
+            concat!(
+                " fragment PlanComments on Issue{comments(first:$first){nodes{",
+                issue_comment!(),
+                "}pageInfo{hasNextPage endCursor}}}"
+            )
+        };
+    }
+
+    /// An issue outside the project something in it is blocked by: what its kind turns on, but
+    /// the body that kind is recorded in.
+    macro_rules! plan_far {
+        () => {
+            " fragment PlanFar on Issue{id createdAt updatedAt lastEditedAt parent{id} subIssuesSummary{total}}"
+        };
+    }
+
+    macro_rules! plan_members {
+        () => {
+            "...PlanItem subIssues(first:$planFirst,after:$after){pageInfo{hasNextPage endCursor} nodes{...PlanItem ...PlanComments}}"
+        };
+    }
+
+    /// One project whole, every body included: what reading a plan asks where this host holds
+    /// nothing of it. Every member carries a page of comments, because which of them is a
+    /// document is recorded in its body, and a document's approvals are its comments.
+    pub const PLAN_WHOLE: &str = concat!(
+        "query($id:ID!,$planFirst:Int!,$after:String,",
+        plan_variables!(),
+        plan_item_variables!(),
+        "){viewer{login} node(id:$id){__typename ... on Issue{",
+        plan_members!(),
+        "}}}",
+        plan_item!(),
+        plan_comments!()
+    );
+
+    /// [`PLAN_WHOLE`] of the project one of its documents names.
+    pub const PLAN_OF_DOCUMENT: &str = concat!(
+        "query($id:ID!,$planFirst:Int!,$after:String,",
+        plan_variables!(),
+        plan_item_variables!(),
+        "){viewer{login} node(id:$id){__typename ... on Issue{id project:parent{",
+        plan_members!(),
+        "}}}}",
+        plan_item!(),
+        plan_comments!()
+    );
+
+    macro_rules! plan_light_head {
+        () => {
+            concat!(
+                "query($id:ID!,$board:ID!,$planFirst:Int!,$after:String,",
+                plan_variables!()
+            )
+        };
+    }
+    macro_rules! plan_light_root {
+        () => {
+            "){viewer{login} board:node(id:$board){... on ProjectV2{status:field(name:$statusField){...PlanOptions} priority:field(name:$priorityField){...PlanOptions}}} node(id:$id){...PlanMark ... on Issue{subIssues(first:$planFirst,after:$after){pageInfo{hasNextPage endCursor} nodes{...PlanMark}}}}"
+        };
+    }
+    macro_rules! plan_mark {
+        () => {
+            concat!(
+                " fragment PlanOptions on ProjectV2SingleSelectField{options{id name}}",
+                " fragment PlanMark on Issue{id title e:lastEditedAt u:updatedAt s:state r:stateReason(enableDuplicate:$duplicates) p:projectItems(first:$boardItems){n:nodes{id u:updatedAt}} b:blockedBy(first:$nestedFirst){n:nodes{id} i:pageInfo{hasNextPage}}}"
+            )
+        };
+    }
+    macro_rules! plan_document {
+        () => {
+            concat!(
+                " fragment PlanDocument on Issue{id updatedAt labels(first:$nestedFirst){nodes{id name color}pageInfo{hasNextPage}} projectItems(first:$boardItems){nodes{project{number} origin:fieldValueByName(name:$originField){... on ProjectV2ItemFieldTextValue{text}}}} comments(first:$first){nodes{",
+                issue_comment!(),
+                "}pageInfo{hasNextPage endCursor}}}"
+            )
+        };
+    }
+    macro_rules! plan_document_slot {
+        () => {
+            " document0:node(id:$document0){...PlanDocument}"
+        };
+    }
+    macro_rules! plan_label_slot {
+        () => {
+            " label0:node(id:$label0){... on Label{id name color}}"
+        };
+    }
+    macro_rules! plan_far_slot {
+        () => {
+            " far0:node(id:$far0){...PlanFar}"
+        };
+    }
+    macro_rules! plan_item_slot {
+        () => {
+            " item0:node(id:$item0){...PlanItem ...PlanComments}"
+        };
+    }
+    macro_rules! plan_unknown_slot {
+        () => {
+            " unknown0:node(id:$unknown0){...PlanFar ... on Issue{title body}}"
+        };
+    }
+
+    /// What may have moved in a project this host holds whole, and no body of it: when each
+    /// item and its card last changed, and outright what no time shows — its title, whether it
+    /// is open, what blocks it, which items there are, what the board's options are called.
+    ///
+    /// Beside that, in the same request, each as its own slot: every held document's comments
+    /// and labels (`document`), every label an item holds (`label`), every issue outside the
+    /// project something in it is blocked by (`far`), and whole, every item changed too shortly
+    /// before it was held for its times to show a later change (`item`).
+    ///
+    /// The inventoried form, with one slot of each. What is sent is this document sized to the
+    /// call by [`sized`], with no fragment or variable of a slot it does not hold, which GitHub
+    /// refuses. Slots rather than `nodes(ids:)`, for the reason [`ISSUE_DETAILS`] gives.
+    pub const PLAN_LIGHT: &str = concat!(
+        plan_light_head!(),
+        plan_item_variables!(),
+        ",$document0:ID!,$label0:ID!,$far0:ID!,$item0:ID!",
+        plan_light_root!(),
+        plan_document_slot!(),
+        plan_label_slot!(),
+        plan_far_slot!(),
+        plan_item_slot!(),
+        "}",
+        plan_mark!(),
+        plan_document!(),
+        plan_far!(),
+        plan_item!(),
+        plan_comments!()
+    );
+
+    macro_rules! plan_moved_root {
+        () => {
+            "){viewer{login}"
+        };
+    }
+
+    /// What [`PLAN_LIGHT`] found moved, whole and together (`item`), and each issue outside the
+    /// project whose kind is not known, with the body it is recorded in (`unknown`). Sized to
+    /// the call, as that document is.
+    pub const PLAN_MOVED: &str = concat!(
+        "query(",
+        plan_variables!(),
+        plan_item_variables!(),
+        ",$item0:ID!,$unknown0:ID!",
+        plan_moved_root!(),
+        plan_item_slot!(),
+        plan_unknown_slot!(),
+        "}",
+        plan_item!(),
+        plan_comments!(),
+        plan_far!()
+    );
+
+    /// Adds one comment to a document, answered with what says whether the document is still
+    /// the one this host last read: its title, and when its body was last edited.
+    pub const ADD_COMMENT_SEEN: &str = concat!(
+        r#"mutation($input:AddCommentInput!){addComment(input:$input){subject{... on Issue{id title createdAt lastEditedAt}} commentEdge{node{"#,
+        issue_comment!(),
+        "}}}}"
+    );
+
+    /// Adds one comment to a document, answered with the document itself: sent where this host
+    /// holds no time that would show a change.
+    pub const ADD_COMMENT_READ: &str = concat!(
+        "mutation($input:AddCommentInput!,$nestedFirst:Int!,$boardItems:Int!,$duplicates:Boolean!,$statusField:String!,$priorityField:String!,$originField:String!){addComment(input:$input){subject{... on Issue{id ...PlanItem}} commentEdge{node{",
+        issue_comment!(),
+        "}}}}",
+        plan_item!()
+    );
+
+    /// [`PLAN_LIGHT`] or [`PLAN_MOVED`] with `slots` of each of [`PLAN_SLOTS`](super::PLAN_SLOTS).
+    fn plan_sized(light: bool, slots: [usize; 5]) -> String {
+        let [documents, labels, fars, items, unknowns] = slots;
+        let mut declared = String::new();
+        let mut asked = String::new();
+        for (name, (slot, count)) in super::PLAN_SLOTS.iter().zip([
+            (plan_document_slot!(), documents),
+            (plan_label_slot!(), labels),
+            (plan_far_slot!(), fars),
+            (plan_item_slot!(), items),
+            (plan_unknown_slot!(), unknowns),
+        ]) {
+            for at in 0..count {
+                declared.push_str(&format!(",${name}{at}:ID!"));
+                asked.push_str(&slot.replace('0', &at.to_string()));
+            }
+        }
+        let fragments = [
+            (light, plan_mark!()),
+            (documents > 0, plan_document!()),
+            (light && fars > 0, plan_far!()),
+            (items > 0, plan_item!()),
+            (items > 0, plan_comments!()),
+            (unknowns > 0, plan_far!()),
+        ];
+        if documents + items > 0 {
+            declared.insert_str(0, plan_item_variables!());
+        }
+        let (head, root) = match (light, items > 0) {
+            (true, _) => (plan_light_head!(), plan_light_root!()),
+            (false, true) => (concat!("query(", plan_variables!()), plan_moved_root!()),
+            // With no item asked for whole, nothing binds the variables one is read with.
+            (false, false) => {
+                declared.remove(0);
+                ("query(", plan_moved_root!())
+            }
+        };
+        let fragments: String = fragments
+            .into_iter()
+            .filter_map(|(sent, fragment)| sent.then_some(fragment))
+            .collect();
+        format!("{head}{declared}{root}{asked}}}{fragments}")
+    }
+
+    /// The document of a whole project's read `document` is an instance of, if it is one.
+    fn plan_inventoried(document: &str) -> Option<&'static str> {
+        let slots =
+            super::PLAN_SLOTS.map(|name| document.matches(&format!(":node(id:${name}")).count());
+        if document.starts_with(plan_light_head!()) {
+            return (plan_sized(true, slots) == document).then_some(PLAN_LIGHT);
+        }
+        // Both of what a moved read asks for hold at least one slot; no other document holds any.
+        (slots.iter().sum::<usize>() > 0 && plan_sized(false, slots) == document)
+            .then_some(PLAN_MOVED)
+    }
+
     /// The login the token signs in as: who GitHub records as the author of every comment this
     /// source writes, which is what a document's approval comment is trusted by.
     pub const VIEWER_LOGIN: &str = "query{viewer{login}}";
@@ -2990,12 +3260,21 @@ pub mod graphql {
     }
 
     /// The document a request sending `document` with `variables` really sends: [`USER_IDS`]
-    /// sized to the logins `variables` binds, and every other document as it is.
+    /// sized to the logins `variables` binds, [`PLAN_LIGHT`] and [`PLAN_MOVED`] to the slots it
+    /// binds, and every other document as it is.
     #[must_use]
     pub fn sized<'a>(
         document: &'a str,
         variables: &serde_json::Value,
     ) -> std::borrow::Cow<'a, str> {
+        if document == PLAN_LIGHT || document == PLAN_MOVED {
+            let slots = super::PLAN_SLOTS.map(|name| {
+                (0..)
+                    .take_while(|slot| variables.get(format!("{name}{slot}")).is_some())
+                    .count()
+            });
+            return std::borrow::Cow::Owned(plan_sized(document == PLAN_LIGHT, slots));
+        }
         if document != USER_IDS {
             return std::borrow::Cow::Borrowed(document);
         }
@@ -3009,6 +3288,9 @@ pub mod graphql {
     /// [`user_ids`] sized, and `document` itself otherwise.
     #[must_use]
     pub fn inventoried(document: &str) -> &str {
+        if let Some(plan) = plan_inventoried(document) {
+            return plan;
+        }
         let people = document.matches(":user(login:$login").count();
         if people > 0 && user_ids(people) == document {
             USER_IDS
@@ -3204,7 +3486,22 @@ pub mod graphql {
     /// `documents_are_all_inventoried` reads this file back and fails naming any `pub
     /// const` here that this list omits, so the two cannot part — which is the same guard
     /// `CATEGORIES` carries, in the one shape available to a set of `&str` constants.
-    pub const DOCUMENTS: [(&str, &str); 74] = [
+    pub const DOCUMENTS: [(&str, &str); 80] = [
+        (PLAN_WHOLE, "reading a project whole"),
+        (
+            PLAN_OF_DOCUMENT,
+            "reading the project of one document whole",
+        ),
+        (PLAN_LIGHT, "reading what moved in a project"),
+        (PLAN_MOVED, "reading the items of a project that moved"),
+        (
+            ADD_COMMENT_SEEN,
+            "adding a comment to a document this host has read",
+        ),
+        (
+            ADD_COMMENT_READ,
+            "adding a comment and reading its document",
+        ),
         (USER_IDS, "looking up the people an assignee write names"),
         (
             ISSUE_RELATIONS,
@@ -6778,6 +7075,8 @@ impl GitHubProjectsSource {
         if is_mutation(query)
             && ![
                 graphql::ADD_COMMENT,
+                graphql::ADD_COMMENT_SEEN,
+                graphql::ADD_COMMENT_READ,
                 graphql::UPDATE_COMMENT,
                 graphql::DELETE_COMMENT,
                 graphql::ADD_COMMENT_WHOLE,
@@ -18794,6 +19093,28 @@ impl TaskSource for GitHubProjectsSource {
         .await
     }
 
+    async fn add_document_comment_seen(
+        &self,
+        document: &NativeId,
+        body: &CommentBody,
+        mark: Option<&Value>,
+    ) -> Result<Option<onetaskgraph_plugin_api::SeenComment>, SourceError> {
+        usage::operation(
+            "add_document_comment_seen",
+            self.comment_seen(document, body, mark),
+        )
+        .await
+        .map(Some)
+    }
+
+    async fn read_whole_project(
+        &self,
+        of: onetaskgraph_plugin_api::WholeOf<'_>,
+        held: Option<&onetaskgraph_plugin_api::WholeProject>,
+    ) -> Result<Option<onetaskgraph_plugin_api::WholeProject>, SourceError> {
+        usage::operation("read_whole_project", self.read_whole(of, held)).await
+    }
+
     async fn edit_document_comment(
         &self,
         document: &NativeId,
@@ -19212,14 +19533,7 @@ fn retitled(
 fn related_kind(value: &Value, meaning: SubIssues) -> Result<ItemKind, SourceError> {
     let id = required_str(value, "id")?;
     if holds_document(value)? {
-        return Err(SourceError::Refused {
-            message: format!(
-                "GitHub issue {id} is a document of this board — its metadata records {} — and \
-                 nothing may depend on a document or be depended on by one; next: remove that \
-                 issue's blocking relationship on this board",
-                TitleTemplate::METADATA_KEY
-            ),
-        });
+        return Err(document_far_end(id));
     }
     let parent = optional_str(value.get("parent").unwrap_or(&Value::Null), "id")?;
     if parent.is_some() || meaning == SubIssues::Parent {
@@ -19235,6 +19549,18 @@ fn related_kind(value: &Value, meaning: SubIssues) -> Result<ItemKind, SourceErr
     } else {
         ItemKind::Task
     })
+}
+
+/// The refusal of a dependency on the issue `id`, which this board holds as a document.
+fn document_far_end(id: &str) -> SourceError {
+    SourceError::Refused {
+        message: format!(
+            "GitHub issue {id} is a document of this board — its metadata records {} — and \
+             nothing may depend on a document or be depended on by one; next: remove that \
+             issue's blocking relationship on this board",
+            TitleTemplate::METADATA_KEY
+        ),
+    }
 }
 
 /// The reason GitHub records an issue closed as a duplicate of another under.

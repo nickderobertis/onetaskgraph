@@ -394,6 +394,12 @@ fn pinned_schema_checks_selected_fields_arguments_types_fragments_and_fixture_ke
         (graphql::ISSUE_DETAILS, None, None),
         (graphql::COMMENT_ISSUE, None, None),
         (graphql::ADD_COMMENT, None, None),
+        (graphql::PLAN_WHOLE, None, None),
+        (graphql::PLAN_OF_DOCUMENT, None, None),
+        (graphql::PLAN_LIGHT, None, None),
+        (graphql::PLAN_MOVED, None, None),
+        (graphql::ADD_COMMENT_SEEN, None, None),
+        (graphql::ADD_COMMENT_READ, None, None),
         (graphql::UPDATE_COMMENT, None, None),
         (graphql::DELETE_COMMENT, None, None),
     ];
@@ -1145,6 +1151,48 @@ fn a_lookup_sized_to_any_number_of_people_is_the_inventoried_document_github_acc
         graphql::sized(graphql::ISSUE, &serde_json::json!({"login0": "x"})),
         graphql::ISSUE
     );
+}
+
+/// A light read of a project, and the read of what it found moved, sized to any call: GitHub's
+/// complete published schema accepts each — which refuses a fragment nothing spreads and a
+/// variable nothing uses — and each is recognised as its inventoried document.
+#[test]
+fn a_plan_read_sized_to_any_call_is_the_inventoried_document_github_accepts() {
+    use onetaskgraph_github_projects::{PLAN_SLOTS, graphql};
+    let sized = |document: &str, slots: [usize; 5]| {
+        let variables: serde_json::Value = PLAN_SLOTS
+            .iter()
+            .zip(slots)
+            .flat_map(|(slot, count)| {
+                (0..count).map(move |at| (format!("{slot}{at}"), "id".into()))
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into();
+        graphql::sized(document, &variables).into_owned()
+    };
+    assert_eq!(
+        sized(graphql::PLAN_LIGHT, [1, 1, 1, 1, 0]),
+        graphql::PLAN_LIGHT
+    );
+    assert_eq!(
+        sized(graphql::PLAN_MOVED, [0, 0, 0, 1, 1]),
+        graphql::PLAN_MOVED
+    );
+    for (document, slots) in [
+        (graphql::PLAN_LIGHT, [0, 0, 0, 0, 0]),
+        (graphql::PLAN_LIGHT, [1, 3, 0, 0, 0]),
+        (graphql::PLAN_LIGHT, [0, 0, 12, 0, 0]),
+        (graphql::PLAN_LIGHT, [2, 0, 0, 23, 0]),
+        (graphql::PLAN_LIGHT, [10, 30, 30, 30, 0]),
+        (graphql::PLAN_MOVED, [0, 0, 0, 25, 0]),
+        (graphql::PLAN_MOVED, [0, 0, 0, 0, 11]),
+        (graphql::PLAN_MOVED, [0, 0, 0, 1, 1]),
+    ] {
+        let sent = sized(document, slots);
+        github_schema::validate_document(&sent)
+            .unwrap_or_else(|errors| panic!("{slots:?}: {errors:?}\n{sent}"));
+        assert_eq!(graphql::inventoried(&sent), document, "{slots:?}");
+    }
 }
 
 /// The field setup's two writes, with the variables it sends, are what GitHub accepts — and

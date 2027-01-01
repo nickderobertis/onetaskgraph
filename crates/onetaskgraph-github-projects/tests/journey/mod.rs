@@ -856,6 +856,14 @@ pub fn dry_run_variables(document: &str) -> Value {
     bind("project", json!("node-count-reconciliation"));
     bind("children", json!(true));
     bind("statusField", json!("Status"));
+    bind("priorityField", json!("Priority"));
+    bind("originField", json!(ORIGIN_FIELD));
+    bind("board", json!("node-count-reconciliation"));
+    // A light read of a whole project, and the read of what it found moved, hold one of each of
+    // their slots in the inventoried form.
+    for slot in onetaskgraph_github_projects::PLAN_SLOTS {
+        bind(&format!("{slot}0"), json!("node-count-reconciliation"));
+    }
     bind("comments", json!(true));
     bind("search", json!("repo:github/docs is:issue"));
     bind(

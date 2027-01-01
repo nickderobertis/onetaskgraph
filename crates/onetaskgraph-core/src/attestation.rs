@@ -174,7 +174,7 @@ pub const IMAGE_BOUND_DIGEST: u32 = 4;
 /// What a version-4 digest reads of an item's images beside its body: where a hosted copy serves
 /// each one — so a served URL reads as the `./<name>` reference it was copied from, and a source
 /// and its copy digest alike — and the content digest of each image the item holds.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Images {
     /// Each served URL, to the name of the image served there.
     served: BTreeMap<String, String>,
@@ -1094,6 +1094,22 @@ pub(crate) fn visible_content_digest_reusing(
         })
         .clone();
     digest_over(authored, excludes, content, DigestDocument::VisibleGraph)
+}
+
+/// A digest of everything [`bound_digest_at`] reads of an item but its body, under `version`:
+/// while it and the body stand, so does the digest taken of them.
+pub(crate) fn digest_beside(
+    version: u32,
+    authored: &Authored<'_>,
+    excludes: &[MetadataKey],
+    images: &Images,
+) -> Sha256Digest {
+    digest_over(
+        authored,
+        excludes,
+        json!([version, images]),
+        DigestDocument::VisibleGraph,
+    )
 }
 
 enum DigestDocument {

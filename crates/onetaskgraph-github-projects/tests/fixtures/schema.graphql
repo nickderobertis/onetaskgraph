@@ -96,6 +96,12 @@
 # before naming it in `assigneeIds`; a source that has not opted in sends none of them. GitHub's
 # REST documentation of the same write says a person who cannot be assigned is "silently
 # ignored", which is why each write's own answer is held to whom it asked for.
+#
+# `Issue.lastEditedAt: DateTime` ("The moment the editor made the last edit") and
+# `ProjectV2.field(name: String!): ProjectV2FieldConfiguration` ("A field of the project") are
+# pinned from `github-schema.docs.graphql` beside this file, with `Query.viewer: User!` ("The
+# currently authenticated user"): a read of a whole project holds a body by the first, asks what
+# the board's options are called now by the second, and tells its own comments by the third.
 schema {
   query: Query
   mutation: Mutation
@@ -111,6 +117,7 @@ type Query {
   node(id: ID!): Node
   search(query: String!, type: SearchType!, first: Int, after: String): SearchResultItemConnection!
   user(login: String!): User
+  viewer: User!
 }
 enum SearchType {
   ISSUE
@@ -400,6 +407,7 @@ type ProjectV2 implements Node {
   title: String!
   createdAt: DateTime!
   updatedAt: DateTime!
+  field(name: String!): ProjectV2FieldConfiguration
   fields(first: Int, after: String): ProjectV2FieldConfigurationConnection!
   items(
     first: Int
@@ -472,6 +480,7 @@ type Issue implements Node {
   url: URI!
   createdAt: DateTime!
   updatedAt: DateTime!
+  lastEditedAt: DateTime
   state: IssueState!
   stateReason(enableDuplicate: Boolean = false): IssueStateReason
   repository: Repository!
