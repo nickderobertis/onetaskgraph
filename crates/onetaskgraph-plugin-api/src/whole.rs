@@ -34,8 +34,8 @@ pub struct WholeProject {
     /// The forward dependency edges of the project and of each task, by its id: exactly what
     /// the source's own dependency reads answer.
     pub edges: BTreeMap<NativeId, Vec<DependencyEdge>>,
-    /// Every comment on each document, by the document's id, oldest first: empty for a source
-    /// keeping none.
+    /// Every comment on each document, by the document's id, in the source's own order: empty for
+    /// a source keeping none.
     pub comments: BTreeMap<NativeId, Vec<DocumentComment>>,
     /// What [`TaskSource::add_document_comment_seen`](crate::TaskSource::add_document_comment_seen)
     /// compares a document with, for each one whose source can tell by it that the document is
