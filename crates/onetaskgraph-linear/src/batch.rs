@@ -24,8 +24,8 @@
 //! as the plain one is, so what a batch answers and what the cache keeps of it are what each
 //! read alone would have left. A copy's read ahead is the one exception: it is not made there.
 //!
-//! No document holds more than [`READ_BATCH`] reads, which is what keeps one inside both of the
-//! limits Linear puts on a single query.
+//! A batch of searches, of issues or of issues with their comments is sent at most [`READ_BATCH`]
+//! to a document, which keeps each inside both of the limits Linear puts on a single query.
 
 use onetaskgraph_plugin_api::{
     BatchAnswer, BatchComment, BatchUpdate, Comment, NativeId, Page, PageRequest, SourceError,

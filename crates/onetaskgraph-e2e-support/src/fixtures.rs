@@ -1249,8 +1249,6 @@ struct GitHubBoard {
     missing_items: Vec<String>,
     /// Whether the issue search stops at [`GITHUB_SEARCH_LIMIT`] results, as GitHub's does.
     search_stops: bool,
-    /// Where a listing's requests of one kind wait for each other, when a journey asks it.
-    gate: Option<Arc<Gate>>,
     /// Repositories the token cannot see, by their `owner/name`.
     unknown_repositories: Vec<String>,
     /// Items a listing found that are gone from the board by the time it reads them whole.
@@ -2789,24 +2787,6 @@ impl GitHubBoardFields {
     /// does — not, for a journey comparing with what reading every item there is would answer.
     pub fn stop_the_search_at_its_limit(&self, stops: bool) {
         self.board.lock().unwrap().search_stops = stops;
-    }
-
-    /// Answer none of the requests carrying `document` until `count` of them have arrived: what
-    /// only a client sending them side by side ever satisfies. One sent alone is answered after
-    /// ten seconds, and [`Self::met`] then says they never met.
-    pub fn answer_only_together(&self, document: &'static str, count: usize) {
-        self.board.lock().unwrap().gate = Some(Arc::new(Gate {
-            document,
-            count,
-            arrived: Mutex::new((0, false)),
-            met: std::sync::Condvar::new(),
-        }));
-    }
-
-    /// Whether the requests [`Self::answer_only_together`] waits for were all there at once.
-    pub fn met(&self) -> bool {
-        let gate = self.board.lock().unwrap().gate.clone();
-        gate.is_some_and(|gate| gate.arrived.lock().unwrap().1)
     }
 
     /// Have GitHub know nothing of the repository `slug` names, `owner/name`, from now on.
@@ -4592,7 +4572,6 @@ fn github_projects_board_at(
         unindexed: Vec::new(),
         missing_items: Vec::new(),
         search_stops: false,
-        gate: None,
         unknown_repositories: Vec::new(),
         vanishing: Vec::new(),
         documents: Vec::new(),
@@ -4898,10 +4877,6 @@ fn github_projects_board_at(
             // A document selecting the whole issue it writes is answered as its plain twin
             // is, and then with that issue as a read of it by its own id shows it.
             let plain = github_plain_of(query);
-            let gate = board.lock().unwrap().gate.clone();
-            if let Some(gate) = gate {
-                gate.arrive(query);
-            }
             let data = github_answer(&board, plain.unwrap_or(query), &variables);
             let data = match plain {
                 Some(_) => board.lock().unwrap().whole(query, data, &variables),
@@ -7080,34 +7055,6 @@ fn github_answer(board: &Arc<Mutex<GitHubBoard>>, query: &str, variables: &Value
     json!({"owner":{"projectV2":{"id":"PVT-board","title":title,
         "fields":board.fields(),
         "items":{"nodes":nodes,"pageInfo":{"hasNextPage":more,"endCursor":cursor}}}}})
-}
-
-/// Where requests carrying one document wait until enough of them are there at once.
-// llmlint: ignore[code_lands_in_the_domain_that_owns_it] Part of the loopback GitHub board, which AGENTS.md keeps in this shared harness, once.
-struct Gate {
-    document: &'static str,
-    count: usize,
-    /// How many have arrived, and whether all of them were there at once.
-    arrived: Mutex<(usize, bool)>,
-    met: std::sync::Condvar,
-}
-
-impl Gate {
-    fn arrive(&self, query: &str) {
-        if query != self.document {
-            return;
-        }
-        let mut arrived = self.arrived.lock().unwrap();
-        arrived.0 += 1;
-        if arrived.0 >= self.count {
-            arrived.1 = true;
-            self.met.notify_all();
-        }
-        let _ = self
-            .met
-            .wait_timeout_while(arrived, Duration::from_secs(10), |arrived| !arrived.1)
-            .unwrap();
-    }
 }
 
 /// How many results GitHub's search answers at most, as it documents and as the public board's

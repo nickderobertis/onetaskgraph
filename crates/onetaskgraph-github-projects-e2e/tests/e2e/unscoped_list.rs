@@ -12,10 +12,14 @@
 //! the longest of them. Nothing sleeps for a charged second, so none is counted twice.
 
 use std::collections::BTreeSet;
+use std::io::Write as _;
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::num::NonZeroU32;
 use std::process::Output;
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
+use onetaskgraph_e2e_support::loopback::{self, After, Upstream};
 use onetaskgraph_github_projects::graphql;
 use serde_json::{Value, json};
 
@@ -124,6 +128,82 @@ fn plans(
 struct Board {
     sandbox: Sandbox,
     github: GitHubBoardFields,
+    /// The board source's configuration, for a journey that puts something in front of the board.
+    config: Value,
+}
+
+/// Requests of one kind, held on their way to the board until enough of them are there at once:
+/// what only a client sending them side by side ever satisfies. One sent alone goes on after ten
+/// seconds, and the meeting then never happened.
+struct Meeting {
+    /// What the text of each such request holds one of.
+    kinds: &'static [&'static str],
+    together: usize,
+    /// How many are waiting now, and whether enough ever were at once.
+    waiting: Mutex<(usize, bool)>,
+    met: Condvar,
+}
+
+impl Meeting {
+    /// A proxy in front of the board `config` names, holding `together` requests of `kinds` for
+    /// each other, and the configuration that goes through it.
+    fn before(
+        config: &Value,
+        kinds: &'static [&'static str],
+        together: usize,
+    ) -> (Value, Arc<Self>) {
+        let meeting = Arc::new(Self {
+            kinds,
+            together,
+            waiting: Mutex::new((0, false)),
+            met: Condvar::new(),
+        });
+        let upstream: SocketAddr = config["endpoint"]
+            .as_str()
+            .and_then(|endpoint| endpoint.strip_prefix("http://"))
+            .and_then(|endpoint| endpoint.strip_suffix("/graphql"))
+            .and_then(|address| address.parse().ok())
+            .expect("the board's loopback address");
+        let listener = TcpListener::bind("127.0.0.1:0").expect("a listener");
+        let mut through = config.clone();
+        through["endpoint"] = json!(format!(
+            "http://{}/graphql",
+            listener.local_addr().expect("an address")
+        ));
+        let held = Arc::clone(&meeting);
+        loopback::serve_each(listener, move || {
+            let held = Arc::clone(&held);
+            let mut upstream = Upstream::new(upstream);
+            move |sent: &loopback::Request, stream: &mut TcpStream| {
+                held.arrive(&String::from_utf8_lossy(sent.body()));
+                // A client gone before its answer is the client's to report.
+                let _ = stream.write_all(&upstream.forward(&sent.bytes()));
+                After::KeepOpen
+            }
+        });
+        (through, meeting)
+    }
+
+    fn arrive(&self, request: &str) {
+        if !self.kinds.iter().any(|kind| request.contains(kind)) {
+            return;
+        }
+        let mut waiting = self.waiting.lock().expect("not poisoned");
+        waiting.0 += 1;
+        if waiting.0 >= self.together {
+            waiting.1 = true;
+            self.met.notify_all();
+        }
+        let (mut waiting, _) = self
+            .met
+            .wait_timeout_while(waiting, Duration::from_secs(10), |waiting| !waiting.1)
+            .expect("not poisoned");
+        waiting.0 -= 1;
+    }
+
+    fn happened(&self) -> bool {
+        self.waiting.lock().expect("not poisoned").1
+    }
 }
 
 impl Board {
@@ -131,10 +211,19 @@ impl Board {
         let sandbox = Sandbox::new();
         let (config, github) = github_projects_with_items(&sandbox, items);
         github.stop_the_search_at_its_limit(true);
-        sandbox.project_document(&document(&json!({
+        let board = Self {
+            sandbox,
+            github,
+            config,
+        };
+        board.configure(&board.config);
+        board
+    }
+
+    fn configure(&self, config: &Value) {
+        self.sandbox.project_document(&document(&json!({
             "board": {"plugin": "github-projects", "config": config}
         })));
-        Self { sandbox, github }
     }
 
     /// One command on a fresh process, and every request the board was sent for it.
@@ -504,19 +593,28 @@ fn side_by_side(document: &str) -> usize {
 
 #[test]
 fn a_page_s_items_are_read_side_by_side_and_so_are_the_two_ends_of_a_walk() {
-    // A page of a hundred is four reads, which this board answers only once all four are there.
+    // A page of a hundred is four reads of it.
     let board = Board::holding(plans(400, 30, 3, 130, 10));
-    board.github.answer_only_together(
-        graphql::LISTED_DETAILS,
+    let (config, reads) = Meeting::before(
+        &board.config,
+        &["fragment ListedItem"],
         side_by_side(graphql::LISTED_DETAILS),
     );
+    board.configure(&config);
     let (listed, _) = board.list("document", "100", None);
     assert_eq!(items(&listed).len(), 100);
-    assert!(board.github.met(), "four reads under way at once");
+    assert!(reads.happened(), "four reads under way at once");
 
     // Three hundred and fifty documents: a first page, then a pair from both ends, then the rest.
     let board = Board::holding(plans(500, 30, 3, 350, 10));
+    let (config, ends) = Meeting::before(
+        &board.config,
+        &["after:$after,query:$filter", "before:$before,query:$filter"],
+        side_by_side(graphql::LISTED_FORWARD),
+    );
+    board.configure(&config);
     let (listed, sent) = board.list("document", "1000", None);
+    assert!(ends.happened(), "both ends of the walk under way at once");
     let held = ids(&items(&listed));
     assert_eq!(held.iter().filter(|id| id.starts_with("BD-")).count(), 350);
     let walked: Vec<&str> = sent.iter().map(|(document, _)| document.as_str()).collect();

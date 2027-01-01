@@ -402,6 +402,7 @@ budgets:
     unit: seconds
     direction: max
     threshold: 20
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The task registering it fixes this budget, its unit and its workload. `github-plan-copy-points-first` prices a copy in points over a plan whose tasks name no repository, so a read per repository moved nothing it holds; this one counts the requests of a plan naming eight, which the secondary limiter meters per request and the wait follows.
   - id: github-copy-requests-many-repositories
     description: >-
       The GitHub requests one first `project copy` sends the board for a plan of 8 tasks, each
