@@ -101,7 +101,8 @@ impl Engine {
             // Recorded exactly as given or not at all, so nothing of it is the policy's to replace.
             self.check(
                 resolved,
-                &format!("the title template {title}"),
+                // Unnamed: a refusal never prints the text it refused.
+                "the title template",
                 &Exposure::metadata([title.as_str().to_owned()]),
             )
             .await?;

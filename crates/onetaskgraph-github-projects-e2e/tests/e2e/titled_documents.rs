@@ -4,13 +4,16 @@
 //! filled by reading titles.
 
 use onetaskgraph_core::cache::{ENTRY_SCHEMA, KIND_ENTRY_SCHEMA};
-use onetaskgraph_e2e_support::titled_documents::{self as journeys, TITLE_TEMPLATE, TitledPlan};
+use onetaskgraph_e2e_support::onevcs::{BoundaryCommand, OnevcsHome};
+use onetaskgraph_e2e_support::titled_documents::{
+    self as journeys, DocumentTracker, TITLE_TEMPLATE, TitledPlan,
+};
 use serde_json::{Value, json};
 
 use crate::cache::{Cached, served_by};
 use crate::cache_kinds::{listed, show};
-use crate::common::{Sandbox, SourceBoundary, stderr};
-use crate::fixtures::{GitHubBoardFields, github_projects_with_board};
+use crate::common::{Sandbox, SourceBoundary, stderr, stdout};
+use crate::fixtures::{GitHubBoardFields, document, github_projects_with_board};
 use crate::plan_copy::background;
 
 fn plan() -> TitledPlan<GitHubBoardFields> {
@@ -267,4 +270,68 @@ fn an_earlier_releases_cache_answers_no_kind_and_no_title() {
             stderr(&wrong)
         );
     }
+}
+
+/// On a public source the title template is put to the write policy before anything is sent: it is
+/// the one text a migration adds, beside the source's own name every check carries.
+#[test]
+fn a_migration_of_a_public_board_asks_the_write_policy_about_the_title_template() {
+    let sandbox = Sandbox::new();
+    let (config, board) = github_projects_with_board(&sandbox);
+    let plan = TitledPlan::new(sandbox, "github-projects", &config, board);
+    let overview = plan.document("Overview", None);
+    let landed = plan.copy();
+    let id = landed.at(&overview);
+    plan.set_title_template(&id, None);
+    plan.tracker
+        .retitle(journeys::native(&id), "SPIKE: Overview");
+
+    let mut home = OnevcsHome::new(&plan.sandbox);
+    home.private("widgetco", "vaultkeeper");
+    let record = home.recorded(&plan.sandbox);
+    let mut configured: Value = serde_json::from_str(&document(&json!({
+        "board": {"plugin": "github-projects", "config": config, "visibility": "public"},
+    })))
+    .expect("a configuration document");
+    configured["write_policy"] = record.write_policy().clone();
+    plan.sandbox.project_document(&configured.to_string());
+
+    let migrate = |template| ["sources", "migrate", "board", "--document-title", template];
+    let run = |template| {
+        plan.sandbox
+            .command()
+            .env("ONEVCS_HOME", home.path())
+            .args(migrate(template))
+            .arg("--json")
+            .assert()
+            .get_output()
+            .clone()
+    };
+    let mark = plan.tracker.served_count();
+    let refused = run("vaultkeeper: {{ title }}");
+    let said = stderr(&refused);
+    assert!(!refused.status.success() && !said.is_empty(), "{said}");
+    assert!(
+        said.contains("the title template") && !said.contains("vaultkeeper"),
+        "{said}"
+    );
+    assert_eq!(plan.tracker.served_since(mark), Vec::new());
+
+    let recorded = run("SPIKE: {{ title }}");
+    assert!(recorded.status.success(), "{}", stderr(&recorded));
+    let migrated: Value = serde_json::from_str(&stdout(&recorded)).expect("an answer");
+    assert_eq!(migrated["rewritten"][0]["id"], json!(id), "{migrated:#}");
+    let asked: Vec<_> = record
+        .calls()
+        .into_iter()
+        .filter(|call| call.command == BoundaryCommand::Check)
+        .map(|call| call.input["metadata"].clone())
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            json!(["vaultkeeper: {{ title }}", "board"]),
+            json!(["SPIKE: {{ title }}", "board"])
+        ]
+    );
 }
