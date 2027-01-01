@@ -182,6 +182,9 @@ const janitor = "onetaskgraph-live-janitor";
 const unlinkedPlugin = "crates/onetaskgraph-github-projects/";
 const pinnedSchema = `${unlinkedPlugin}tests/fixtures/schema.graphql`;
 
+// Held documents to the title prefix the store no longer has, so nothing names it as an input.
+const retiredCheck = "scripts/check-design-prefix-spelling.sh";
+
 test("Nx's own hash file details retain every original cached target's file input", () => {
   const baselines = [baseline, currentInputBase].map((ref, index) => {
     const dir = fixture(`base-${index}`, ref);
@@ -201,8 +204,6 @@ test("Nx's own hash file details retain every original cached target's file inpu
     "scripts/ci-pr-base.sh",
     ".github/macos-policy.mjs",
     ".github/policy/tests/policy.test.mjs",
-    // Held documents to the title prefix the store no longer has.
-    "scripts/check-design-prefix-spelling.sh",
     // Upstream PR #3875 replaces v1 with v4. Restore v1 only in this hash
     // fixture to prove its original path is still covered; v4 is mutated below.
     "crates/onetaskgraph-core/src/engine/boundary/onevcs-boundary-schema-v1.json",
@@ -211,6 +212,7 @@ test("Nx's own hash file details retain every original cached target's file inpu
     assert.equal(existsSync(join(root, file)), false, `${file}: intentionally retired`);
     writeFileSync(join(currentDir, file), command(baseDir, "git", ["show", `${baseline}:${file}`]));
   }
+  assert.equal(existsSync(join(root, retiredCheck)), false, `${retiredCheck}: removed`);
   command(currentDir, "git", ["add", "--", ...retiredInputs]);
   const current = hashes(currentDir, currentIds);
   for (const file of retiredInputs) {
@@ -305,7 +307,7 @@ test("Nx's own hash file details retain every original cached target's file inpu
         for (const file of task.inputs.files)
           if (file.startsWith(unlinkedPlugin) && file !== pinnedSchema) covered.add(file);
       const lost = task.inputs.files.filter(
-        (file) => !covered.has(file) && !file.endsWith("/CHANGELOG.md"),
+        (file) => !covered.has(file) && file !== retiredCheck && !file.endsWith("/CHANGELOG.md"),
       );
       assert.deepEqual(
         lost,
