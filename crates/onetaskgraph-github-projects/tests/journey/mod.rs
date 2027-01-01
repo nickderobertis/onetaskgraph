@@ -2707,9 +2707,9 @@ fn artifact_project(title: &str, status: &Status) -> Project {
 
 /// The one document this run writes.
 ///
-/// The title given here is the title a person wrote; the source puts its own design prefix
-/// in front of it on the way to the board, and takes it off again on the way back — which
-/// is the round trip this leg of the lane is for.
+/// It states no title template, so the source records the one that adds nothing, titles the
+/// issue with this title alone and reads it back as a document by that record — which is the
+/// round trip this leg of the lane is for.
 fn artifact_document(title: &str, project: Option<NativeId>) -> Document {
     Document {
         version: None,

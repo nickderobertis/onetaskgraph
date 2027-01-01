@@ -273,9 +273,9 @@ fn a_github_read_about_one_project_never_asks_that_board_for_its_items() {
 }
 
 #[test]
-fn a_github_board_serves_its_design_issues_as_documents_over_both_source_boundaries() {
-    // A board has no document type, so a document there is an issue whose title begins
-    // this source's own design prefix. Driven at both boundaries because that is journey
+fn a_github_board_serves_its_recorded_issues_as_documents_over_both_source_boundaries() {
+    // A board has no document type, so a document there is an issue whose metadata records
+    // its title template. Driven at both boundaries because that is journey
     // 19's claim about every journey: what a source can do must not change because it is a
     // process away, and a title read on one side of a pipe and rewritten on the other is
     // exactly the kind of thing a transport can lose.

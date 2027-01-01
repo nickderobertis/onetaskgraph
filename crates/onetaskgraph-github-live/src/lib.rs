@@ -17,15 +17,15 @@ use onetaskgraph_live::artifact::{CiRun, CiRunField, WIDEST_CI_STAMP, WIDEST_STA
 
 /// The prefix of every issue — and so of every board item — the GitHub Projects lane writes.
 ///
-/// The rest of a title is a stamp, in either form, and a *document* the lane writes may carry
-/// [`DOCUMENT_LABEL`] in front of the whole ([`titled_stamp`] takes it off).
+/// The rest of a title is a stamp, in either form. A *document* an earlier release of the source
+/// wrote has [`DOCUMENT_LABEL`] in front of the whole ([`titled_stamp`] takes it off).
 pub const ARTIFACT_PREFIX: &str = "onetaskgraph live cleanup ";
 
-/// The label this lane's documents carry in front of [`ARTIFACT_PREFIX`].
+/// The label residue of this lane may carry in front of [`ARTIFACT_PREFIX`].
 ///
-/// The lane's own text, which the source it drives names nowhere: a lane writing a document
-/// states it in that document's title template, and residue of a release that put it on every
-/// document is recognised by it still.
+/// Release 0.22.0 and earlier put it on the title of every document they wrote, so an
+/// interrupted run of a branch still on one leaves it behind. The source this lane drives names
+/// no label, and the lane writes none.
 pub const DOCUMENT_LABEL: &str = "DESIGN: ";
 
 /// The prefix of the one repository label each GitHub Projects lane run creates.

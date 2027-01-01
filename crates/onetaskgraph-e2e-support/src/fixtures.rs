@@ -623,7 +623,7 @@ pub const ROWS: &[Row] = &[
             // documentation records why that is what `Native` means here.
             //
             // `documents` included: a board has no document type, so this source spells
-            // one as an issue whose title begins its own design prefix — which is what the
+            // one as an issue whose metadata records a title template — which is what the
             // three `D-*` items of the fixture board above are.
             declared: Declared {
                 documents: Support::Native,
@@ -883,9 +883,8 @@ fn github_dataset(recorded: Option<&Value>) -> Vec<Value> {
             marked(json!({})),
         ),
         // The shared dataset's three documents. A board has no document type, so each is an
-        // ordinary issue whose title begins with this source's own design prefix — taken
-        // from the plugin rather than spelled again here, so this fixture cannot drift from
-        // what the source reads. The prefix is what makes them documents: `D-1` carries the
+        // ordinary issue whose metadata records the title template its title is made from.
+        // That record is what makes them documents: `D-1` carries the
         // *project* marker and sub-issues of its own, `D-3` has neither and would otherwise
         // be an empty project, and `D-2` is a sub-issue, so each of the three arms that
         // separate a project from a task is present on one of them and each must lose.
