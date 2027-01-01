@@ -1792,8 +1792,9 @@ them do; this is the inventory of what is owed, not a status board.
      issue under `--dry-run` and writes nothing, then records that one key on each, open or
      closed, its title, text, reviews and approvals standing; leaves an `--except` and every
      non-fitting item; repeats with no write; reports a refused item and records the rest; and
-     refuses a template with no text of its own before any read. A copy of a document whose issue
-     is unrecorded is refused naming it and the command, `--recreate` or not.
+     refuses a template with no text of its own before any read, and on a public source one the
+     write policy refuses before anything is sent, never printing it. A copy of a document whose
+     issue is unrecorded is refused naming it and the command, `--recreate` or not.
 189. A template's `title_template` is stored by `document create` and `document render`, the
      nearest declaration of a chain winning, one declaring none leaving the document's own, and no
      task keeping it; each form outside its grammar is refused naming the key and the rule — in
