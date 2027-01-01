@@ -166,12 +166,32 @@ fn item(id: &str, title: &str, slot: &Value) -> Value {
            "labels": [["L-1", "bug"]]})
 }
 
+/// The 256 KiB picture of the `n`th imaged document, which every board holds the same of: made
+/// once, because drawing its noise costs more than the render that uploads it.
+fn picture(n: usize) -> std::sync::Arc<Vec<u8>> {
+    type Pictures = std::collections::BTreeMap<usize, std::sync::Arc<Vec<u8>>>;
+    static DRAWN: std::sync::Mutex<Pictures> = std::sync::Mutex::new(Pictures::new());
+    let drawn = DRAWN.lock().unwrap().get(&n).cloned();
+    drawn.unwrap_or_else(|| {
+        let picture = std::sync::Arc::new(images::png(n as u64, 256 * 1024));
+        DRAWN.lock().unwrap().insert(n, picture.clone());
+        picture
+    })
+}
+
 /// A template rendering a line of text and one picture, `./shot.png`.
 const PICTURE: &str = "---\nonetaskgraph_template: 1\nvariables:\n  note:\n    description: What \
                        changed\n    type: string\n---\n# The change\n{{ note }}\n![shot](./shot.png)\n";
 
 impl Workload {
-    fn new(scale: Scale, cache: bool) -> Self {
+    fn new(scale: Scale, cache: bool, kind: &str) -> Self {
+        // Only these two kinds load a picture. Every other kind's board holds as many documents
+        // without one, so no board renders and uploads pictures nothing on it reads.
+        let pictured = if matches!(kind, "manifests" | "asset-bytes") {
+            scale.images()
+        } else {
+            0
+        };
         // Two clients: the second of the two concurrent passes runs as client 1, because a second
         // live process attaching as client 0 waits out the reattach grace and is then refused.
         let clock = SimulatedClock::start(2);
@@ -188,7 +208,7 @@ impl Workload {
                 &json!({"onetaskgraph.item_kind": "project"}),
             ));
         }
-        // The images' documents are rendered below; these are the rest.
+        // The images' documents come last on every board, rendered below or seeded without one.
         for n in 0..scale.documents() - scale.images() {
             items.push(item(
                 &document_id(n),
@@ -203,6 +223,16 @@ impl Workload {
                 json!({})
             };
             items.push(item(&task_id(n), &format!("Budget task {n}"), &slot));
+        }
+        for n in pictured..scale.images() {
+            let mut seeded = item(
+                &format!("BI-{n}"),
+                &labelled(&format!("Imaged {n}")),
+                &recorded_as_document(json!({})),
+            );
+            // Filed as the rendered ones are: a project listing passes over an item with a parent.
+            seeded["parent"] = json!("P-1");
+            items.push(seeded);
         }
         let (mut config, github) = github_projects_with_items(&sandbox, items);
         let upstream = config["endpoint"].as_str().unwrap().to_owned();
@@ -240,11 +270,11 @@ impl Workload {
             effective.to_string().contains(&workload.second.endpoint),
             "client 1 reaches the board through its own listener: {effective}"
         );
-        for n in 0..scale.images() {
+        for n in 0..pictured {
             let directory = workload.sandbox.subdirectory(&format!("image-{n}"));
             std::fs::create_dir_all(&directory).unwrap();
             let shot = directory.join("shot.png");
-            std::fs::write(&shot, images::png(n as u64, 256 * 1024)).unwrap();
+            std::fs::write(&shot, picture(n).as_slice()).unwrap();
             let template = workload.template.display().to_string();
             let shot = shot.display().to_string();
             let (created, _) = workload.run(&[
@@ -603,7 +633,7 @@ type Run = (&'static str, bool, Vec<Vec<Spent>>);
 /// One kind's four sequences at one scale, with the cache on or off, on a board of its own: its
 /// cold sequence reads nothing another kind kept, and every kind of every scale runs at once.
 fn measured(scale: Scale, cache: bool, kind: &str) -> Vec<Spent> {
-    let sequences = Workload::new(scale, cache).sequences(kind);
+    let sequences = Workload::new(scale, cache, kind).sequences(kind);
     if !cache && kind != "asset-bytes" {
         // With nothing kept, each of the two concurrent passes makes exactly the cold load's
         // reads, so a span that counted any request twice — or missed one — reads otherwise.
