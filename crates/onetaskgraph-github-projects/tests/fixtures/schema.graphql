@@ -415,6 +415,7 @@ type ProjectV2FieldConfigurationConnection {
 }
 type ProjectV2Item implements Node {
   id: ID!
+  fullDatabaseId: BigInt
   updatedAt: DateTime!
   project: ProjectV2!
   fieldValues(first: Int, after: String): ProjectV2ItemFieldValueConnection!
@@ -619,5 +620,6 @@ enum PullRequestState {
   CLOSED
   MERGED
 }
+scalar BigInt
 scalar DateTime
 scalar URI

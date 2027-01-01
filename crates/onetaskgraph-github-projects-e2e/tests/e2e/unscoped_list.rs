@@ -540,6 +540,83 @@ fn an_unscoped_list_answers_what_a_read_of_the_whole_board_does_however_far_an_i
     }
 }
 
+/// `kind` listed seven to a page, each page a process of its own.
+fn by_sevens(board: &Board, kind: &str) -> Vec<Value> {
+    let mut pages = Vec::new();
+    let mut page: Option<String> = None;
+    loop {
+        let (part, _) = board.list(kind, "7", page.as_deref());
+        pages.extend(items(&part));
+        page = part["next"].as_str().map(str::to_owned);
+        if page.is_none() {
+            return pages;
+        }
+    }
+}
+
+/// The ids `listed` names, in its order.
+fn in_order(listed: &[Value]) -> Vec<String> {
+    let id = |item: &Value| {
+        item["id"]
+            .as_str()?
+            .strip_prefix("board:")
+            .map(str::to_owned)
+    };
+    listed.iter().filter_map(id).collect()
+}
+
+#[test]
+fn an_unscoped_list_keeps_the_order_a_whole_read_had_across_its_pages() {
+    let mut held = plans(260, 30, 3, 60, 10);
+    let mut at = |id: &str, created: &str| {
+        let item = held.iter_mut().find(|item| item["id"] == id);
+        item.expect("an item")["createdAt"] = json!(created);
+    };
+    // Written long before it was put on the board, so its place there is not its age.
+    at("BD-20", "2025-01-01T00:00:00Z");
+    at("BD-41", "2025-01-02T00:00:00Z");
+    at("BP-20", "2025-01-01T00:00:00Z");
+    // Started in the same second, which their numbers part: neither their ids nor the board do.
+    at("BP-9", "2026-01-01T00:01:00Z");
+    at("BP-10", "2026-01-01T00:01:00Z");
+    let board = Board::holding(held);
+
+    // Documents, in the order the board holds them — one whose body the index left out among them.
+    board.github.omit_from_body_index("BD-7");
+    let documents = items(&board.list("document", "1000", None).0);
+    assert_eq!(documents, board.read_whole("document"), "the board's order");
+    assert_eq!(by_sevens(&board, "document"), documents, "a page at a time");
+
+    // Projects, in the issue search's: the newest first — one the search left out and one the
+    // board's own items did, each where it belongs.
+    board.github.omit_from_the_search("BP-5");
+    board.github.leave_out_of_the_items("BP-12");
+    let projects = items(&board.list("project", "1000", None).0);
+    let began = chrono::DateTime::parse_from_rfc3339("2026-01-01T00:00:00Z").expect("a time");
+    let mut held: Vec<(i64, u64, String)> = (0_i64..)
+        .zip(board.github.issues())
+        .filter_map(|(second, item)| {
+            let id = item["id"].as_str()?;
+            let number = id.strip_prefix("BP-")?.parse().ok()?;
+            let created = item["createdAt"]
+                .as_str()
+                .map_or(began.timestamp() + second, |at| {
+                    chrono::DateTime::parse_from_rfc3339(at)
+                        .expect("a time")
+                        .timestamp()
+                });
+            Some((created, number, id.to_owned()))
+        })
+        .collect();
+    held.sort();
+    held.reverse();
+    let held: Vec<String> = held.into_iter().map(|(_, _, id)| id).collect();
+    let listed: Vec<String> = in_order(&projects);
+    let ours: Vec<&String> = listed.iter().filter(|id| id.starts_with("BP-")).collect();
+    assert_eq!(ours, held.iter().collect::<Vec<_>>(), "the newest first");
+    assert_eq!(by_sevens(&board, "project"), projects, "a page at a time");
+}
+
 /// How many requests of `sent` are `document` and hold `text` in the search or filter they send.
 fn asking(sent: &[(String, Value)], document: &str, text: &str) -> usize {
     sent.iter()

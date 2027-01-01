@@ -3119,6 +3119,13 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
             )
         })
         .collect();
+    // And added to it in that order.
+    let added: std::collections::HashMap<String, String> = state
+        .items
+        .iter()
+        .zip(1_u64..)
+        .map(|(item, at)| (item.item_id.clone(), at.to_string()))
+        .collect();
     let light = |item: &Item| {
         let created = &created[&item.content_id];
         match item.typename {
@@ -3127,6 +3134,7 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
                 json!({"__typename":"DraftIssue","id":item.content_id,"createdAt":created})
             }
             _ => json!({"__typename":"Issue","id":item.content_id,"createdAt":created,
+                        "number":item.number,
                         "parent":item.parent.as_ref().map(|id| json!({"id":id})),
                         "subIssuesSummary":{"total":item.sub_issues}}),
         }
@@ -3142,6 +3150,9 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
                              "parent":item.parent.as_ref().map(|id| json!({"id":id}))});
         if searched {
             row["projectItems"] = item.as_issue(options, asked)["projectItems"].clone();
+            for node in row["projectItems"]["nodes"].as_array_mut().expect("nodes") {
+                node["fullDatabaseId"] = json!(added[&item.item_id]);
+            }
         }
         row
     };
@@ -3197,7 +3208,10 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
     let rows = |items: &[&Item]| -> Vec<Value> {
         items
             .iter()
-            .map(|item| json!({"id":item.item_id,"content":light(item)}))
+            .map(|item| {
+                json!({"id":item.item_id,"fullDatabaseId":added[&item.item_id],
+                       "content":light(item)})
+            })
             .collect()
     };
     let answered = |name: &str| -> Vec<&Item> {
@@ -3223,9 +3237,10 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
         graphql::LISTED_NEWEST => {
             let newest: Vec<Value> = shown[shown.len().saturating_sub(page("first"))..]
                 .iter()
-                .map(
-                    |item| json!({"id":item.item_id,"content":document(item, &Value::Null, false)}),
-                )
+                .map(|item| {
+                    json!({"id":item.item_id,"fullDatabaseId":added[&item.item_id],
+                                  "content":document(item, &Value::Null, false)})
+                })
                 .collect();
             json!({"listedItems":{"projectV2":{"id":"PVT_board",
                 "issues":{"totalCount":answered("issues").len()},
@@ -3276,6 +3291,7 @@ fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked)
                         Some(item) if bodies => json!({"__typename":"Issue","id":item.content_id,
                             "body":item.body.clone().unwrap_or_default()}),
                         Some(item) => json!({"__typename":"ProjectV2Item","id":item.item_id,
+                            "fullDatabaseId":added[&item.item_id],
                             "updatedAt":item.item_updated_at,
                             "fieldValues":item.field_values(&options),
                             "content":item.content(asked)}),
@@ -4485,7 +4501,15 @@ fn committed_listing(board: &Value, query: &str, variables: &Value) -> Option<Va
     use onetaskgraph_github_projects::graphql;
     let items = board
         .pointer("/data/owner/projectV2/items/nodes")?
-        .as_array()?;
+        .as_array()?
+        .iter()
+        .zip(1_u64..)
+        .map(|(node, at)| {
+            let mut node = node.clone();
+            node["fullDatabaseId"] = json!(at.to_string());
+            node
+        })
+        .collect::<Vec<Value>>();
     if query == graphql::LISTED_ITEMS {
         assert_eq!(variables["filter"], "no:parent-issue");
         let unfiled: Vec<&Value> = items
@@ -5490,8 +5514,8 @@ async fn a_read_taken_straight_after_a_write_answers_with_what_was_written() {
 
     assert_eq!(
         selected_projects(source.as_ref(), &ProjectQuery::default()).await,
-        ["I_p1", created.0.as_str()],
-        "the project this run wrote is reported though the search cannot see it yet"
+        [created.0.as_str(), "I_p1"],
+        "the project this run wrote is reported, the newest, though the search cannot see it yet"
     );
     assert!(
         !fixture.searches().is_empty(),

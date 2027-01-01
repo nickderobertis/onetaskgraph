@@ -1681,14 +1681,14 @@ pub mod graphql {
     }"#
     );
 
-    /// What tells a listed project, and nothing heavier: its parent and how many sub-issues it
-    /// has. A search finds no drafts, so it is asked for issues alone.
+    /// What tells a listed project, and nothing heavier: its parent, how many sub-issues it has,
+    /// and its place. A search finds no drafts, so it is asked for issues alone.
     macro_rules! listed_row {
         (issue) => {
-            "{__typename ... on Issue{id createdAt parent{id} subIssuesSummary{total}}}"
+            "{__typename ... on Issue{id createdAt number parent{id} subIssuesSummary{total}}}"
         };
         () => {
-            "{__typename ... on Issue{id createdAt parent{id} subIssuesSummary{total}} ... on DraftIssue{id createdAt}}"
+            "{__typename ... on Issue{id createdAt number parent{id} subIssuesSummary{total}} ... on DraftIssue{id createdAt}}"
         };
     }
 
@@ -1696,7 +1696,7 @@ pub mod graphql {
     /// it one. Found by a search, it names its board items too, so it can be read by its own.
     macro_rules! listed_document {
         (issue) => {
-            "{__typename ... on Issue{id createdAt parent{id} body projectItems(first:$boardItems){nodes{id project{id}} pageInfo{hasNextPage}}}}"
+            "{__typename ... on Issue{id createdAt parent{id} body projectItems(first:$boardItems){nodes{id fullDatabaseId project{id}} pageInfo{hasNextPage}}}}"
         };
         () => {
             "{__typename ... on Issue{id createdAt parent{id} body} ... on DraftIssue{id createdAt body}}"
@@ -1713,10 +1713,10 @@ pub mod graphql {
         r#"query($owner:String!,$number:Int!,$first:Int!,$filter:String!,$search:String!,$type:SearchType!){
       listedItems:repositoryOwner(login:$owner){
         ... on ProjectV2Owner{projectV2(number:$number){id
-          matching:items(first:$first,query:$filter){totalCount nodes{id content"#,
+          matching:items(first:$first,query:$filter){totalCount nodes{id fullDatabaseId content"#,
         listed_row!(),
         r#"} pageInfo{hasNextPage endCursor}}
-          newest:items(last:$first){nodes{id content"#,
+          newest:items(last:$first){nodes{id fullDatabaseId content"#,
         listed_row!(),
         r#"}}
         }}
@@ -1734,10 +1734,10 @@ pub mod graphql {
       listedItems:repositoryOwner(login:$owner){
         ... on ProjectV2Owner{projectV2(number:$number){id
           issues:items(first:1,query:$issues){totalCount}
-          drafts:items(first:$first,query:$drafts){nodes{id content"#,
+          drafts:items(first:$first,query:$drafts){nodes{id fullDatabaseId content"#,
         listed_row!(),
         r#"} pageInfo{hasNextPage endCursor}}
-          newest:items(last:$first){nodes{id content"#,
+          newest:items(last:$first){nodes{id fullDatabaseId content"#,
         listed_document!(),
         r#"}}
         }}
@@ -1774,7 +1774,7 @@ pub mod graphql {
         r#"query($owner:String!,$number:Int!,$filter:String!,$first:Int!,$after:String){
       listedItems:repositoryOwner(login:$owner){
         ... on ProjectV2Owner{projectV2(number:$number){id
-          items(first:$first,after:$after,query:$filter){nodes{id content"#,
+          items(first:$first,after:$after,query:$filter){nodes{id fullDatabaseId content"#,
         listed_row!(),
         r#"} pageInfo{hasNextPage endCursor}}
         }}
@@ -1787,7 +1787,7 @@ pub mod graphql {
         r#"query($owner:String!,$number:Int!,$filter:String!,$first:Int!,$before:String){
       listedItems:repositoryOwner(login:$owner){
         ... on ProjectV2Owner{projectV2(number:$number){id
-          items(last:$first,before:$before,query:$filter){nodes{id content"#,
+          items(last:$first,before:$before,query:$filter){nodes{id fullDatabaseId content"#,
         listed_row!(),
         r#"} pageInfo{hasPreviousPage startCursor}}
         }}
@@ -1835,7 +1835,7 @@ pub mod graphql {
         relationship_events_variable!(),
         "){",
         listed_slots!("ListedItem" 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24),
-        "\n    } fragment ListedItem on ProjectV2Item{__typename id updatedAt ",
+        "\n    } fragment ListedItem on ProjectV2Item{__typename id fullDatabaseId updatedAt ",
         board_item_values!(),
         board_item_content!(),
         "}"

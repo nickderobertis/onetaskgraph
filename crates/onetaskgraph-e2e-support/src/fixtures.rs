@@ -3946,12 +3946,23 @@ impl GitHubBoard {
             .collect()
     }
 
+    /// The database id of the board item `id`, which GitHub numbers as items are added and so in
+    /// the order the board holds them — one on another board here before any of this one's.
+    fn added(&self, id: &Value) -> String {
+        self.items
+            .iter()
+            .position(|item| item["item"] == *id)
+            .map_or(0, |at| at + 1)
+            .to_string()
+    }
+
     /// What a listing of projects first reads of `item`: what tells one and nothing else.
     fn light(item: &Value, created: &str, tallies: &Tallies) -> Value {
         if Self::is_draft(item) {
             return json!({"__typename":"DraftIssue","id":item["id"],"createdAt":created});
         }
         json!({"__typename":"Issue","id":item["id"],"createdAt":created,
+               "number":github_number(item["id"].as_str().expect("an id")),
                "parent":item["parent"].as_str().map(|id| json!({"id":id})),
                "subIssuesSummary":{"total":tallies.subs(&item["id"])}})
     }
@@ -3969,6 +3980,9 @@ impl GitHubBoard {
         if searched {
             row["projectItems"] =
                 Self::membership_page(self.memberships(item), 0, self.membership_first);
+            for node in row["projectItems"]["nodes"].as_array_mut().expect("nodes") {
+                node["fullDatabaseId"] = json!(self.added(&node["id"]));
+            }
         }
         row
     }
@@ -4038,7 +4052,10 @@ impl GitHubBoard {
                 phrase.admits("", body) != without
             })
             .collect();
-        matched.sort_by_key(|(created, _)| *created);
+        // Issues of one second come by their numbers, as GitHub answered three such pairs.
+        matched.sort_by_key(|(created, item)| {
+            (*created, github_number(item["id"].as_str().expect("an id")))
+        });
         if newest_first {
             matched.reverse();
         }
@@ -4108,7 +4125,7 @@ impl GitHubBoard {
             let rows = |rows: &[&Value]| -> Vec<Value> {
                 rows.iter()
                     .map(|item| {
-                        json!({"id":item["item"],
+                        json!({"id":item["item"],"fullDatabaseId":self.added(&item["item"]),
                                "content":Self::light(item, created(item), &tallies)})
                     })
                     .collect()
@@ -4128,7 +4145,7 @@ impl GitHubBoard {
                 board["issues"] = json!({"totalCount":answered("issues").len()});
                 board["drafts"] = forward(&answered("drafts"), 0);
                 board["newest"] = json!({"nodes":newest.iter()
-                    .map(|item| json!({"id":item["item"],
+                    .map(|item| json!({"id":item["item"],"fullDatabaseId":self.added(&item["item"]),
                                        "content":self.light_document(item, created(item), false)}))
                     .collect::<Vec<_>>()});
                 return Some(json!({"listedItems":{"projectV2":board}}));
@@ -4188,6 +4205,7 @@ impl GitHubBoard {
                 Some(item) => {
                     let mut node = self.rendered_counted(item, Some(&tallies));
                     node["__typename"] = json!("ProjectV2Item");
+                    node["fullDatabaseId"] = json!(self.added(&item["item"]));
                     node
                 }
                 None => {
