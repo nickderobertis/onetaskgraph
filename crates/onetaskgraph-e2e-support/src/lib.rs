@@ -47,6 +47,7 @@ pub mod loopback;
 pub mod onevcs;
 pub mod sdk;
 pub mod telemetry;
+pub mod titled_documents;
 
 /// The `onetaskgraph` executable every journey spawns.
 ///

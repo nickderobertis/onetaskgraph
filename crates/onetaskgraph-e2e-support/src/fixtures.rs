@@ -1828,10 +1828,11 @@ impl GitHubBoardFields {
             .push((fragment.to_owned(), answered));
     }
 
-    /// Refuse every aliased mutation of the next batched write naming the item `id` — a
-    /// comment on it, a field of its card, an update of its issue — at that alias's path,
-    /// applying none of them, as GitHub refuses one field of a mutation request with an error
-    /// naming its path and runs the others.
+    /// Refuse the next write naming the item `id`. In a batched one that is every aliased
+    /// mutation naming it — a comment on it, a field of its card, an update of its issue — at
+    /// that alias's path, applying none of them, as GitHub refuses one field of a mutation
+    /// request with an error naming its path and runs the others; an update of its issue alone
+    /// is refused whole.
     // llmlint: ignore[code_lands_in_the_domain_that_owns_it] A control of the loopback board's own answer to a batched write, which only its request loop here answers: that state is private to the loopback, so a suite can set it only through this handle, beside `fail_field_alias`.
     pub fn reject_mutation_of(&self, id: &str) {
         let mut board = self.board.lock().unwrap();
@@ -3145,6 +3146,17 @@ fn board_client(endpoint: &str) -> Arc<Mutex<loopback::Upstream>> {
 }
 
 impl GitHubBoard {
+    /// The issue [`GitHubBoardFields::reject_mutation_of`] refuses the next write of, when
+    /// `query` is a mutation whose one input names it — a refusal spent by this answer.
+    fn rejects(&mut self, query: &str, variables: &Value) -> Option<String> {
+        let named = variables["input"]["id"].as_str()?;
+        if !query.starts_with("mutation") {
+            return None;
+        }
+        let at = self.rejecting.iter().position(|(id, _)| id == named)?;
+        Some(self.rejecting.remove(at).0)
+    }
+
     fn issue_url(&self, id: &str, repository: &str) -> String {
         if self.insecure_issue_urls {
             return format!("http://example.invalid/{id}");
@@ -4598,6 +4610,10 @@ fn github_projects_board_at(
             json!({"data":Value::Null,
                        "errors":[{"message":format!(
                            "Something went wrong while executing your query: {operation}")}]})
+            .to_string()
+        } else if let Some(id) = board.lock().unwrap().rejects(query, &variables) {
+            json!({"data":Value::Null,
+                   "errors":[{"message":format!("Something went wrong while updating {id}")}]})
             .to_string()
         } else if let Some(refused) = github_assignees::refused(&board, query, &variables) {
             refused.to_string()
@@ -7614,6 +7630,14 @@ impl LinearWorkspace {
             .filter(|row| row[on] == id)
             .map(|row| json!({"id": row["id"], "body": row["body"], "author": row["user"]["id"]}))
             .collect()
+    }
+
+    /// Replace everything one held item's long-form field holds, its metadata slot included, as a
+    /// person editing the item's body in Linear could.
+    pub fn rewrite_long_form(&self, collection: &str, id: &str, text: &str) {
+        self.change(collection, id, collection != "documents", |row| {
+            row["_linear_description"] = json!(text);
+        });
     }
 
     /// Put `text` before everything one held item's long-form field holds — an issue's or a

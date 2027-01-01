@@ -175,6 +175,24 @@ impl crate::fixtures::LinearWorkspace {
         row(&self.state.lock().unwrap(), id).cloned()
     }
 
+    /// Take the issue `id` from under its plan issue, as a person moving it out of one does.
+    pub fn unfile_sub_issue(&self, id: &str) {
+        let mut data = self.state.lock().unwrap();
+        let row = data["tasks"]
+            .as_array_mut()
+            .and_then(|rows| rows.iter_mut().find(|row| row["id"] == id))
+            .unwrap_or_else(|| panic!("the workspace holds {id}"));
+        row.as_object_mut().map(|row| row.remove("_parent"));
+    }
+
+    /// Every issue row this workspace holds.
+    pub fn issue_rows(&self) -> Vec<Value> {
+        self.state.lock().unwrap()["tasks"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    }
+
     /// Every file uploaded under `name`, oldest first: the content type its `fileUpload` asked
     /// for and the bytes its `PUT` sent.
     pub fn uploads_named(&self, name: &str) -> Vec<(String, Vec<u8>)> {

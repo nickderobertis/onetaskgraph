@@ -386,3 +386,16 @@ budgets:
     unit: requests
     direction: max
     threshold: 8
+  - id: github-plan-document-read-requests
+    description: >-
+      The requests a GitHub Projects board receives when a person or the engine lists one plan's
+      documents once and finds one of them by its origin once. An inner measure: what is felt is
+      the hourly allowance a host's managers share, which no check may spend. The detail gives
+      each operation's requests, by query.
+    labels: [github]
+    measure: reported
+    # llmlint: ignore[budget_commands_measure_directly] Every budget of this file selects its own report-only entry in `budget_runner`, the harness-runner convention this crate's budgets landed with; this one reads only the telemetry `titled_documents.rs` recorded during the crate's test run, refuses a recording of another workload or a figure that is not its reads' requests added up, and hands the figure to onebudgetspec, which alone judges it.
+    command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-github-projects-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report_plan_document_reads", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-github-projects-e2e"]
+    unit: requests
+    direction: max
+    threshold: 3

@@ -92,6 +92,8 @@ mod status_reconcile;
 mod status_state;
 mod store_cost;
 mod store_startup;
+// llmlint: ignore[expensive_tests_stay_behind_their_own_edge] The github-plan-document-read-requests workload must run in this crate's `test` target, whose saved telemetry its reporter reads and whose `budgets` target judges it, as every budget of this crate does (`open_list`, `relation_batch`); the journeys are loopback-only and seconds long.
+mod titled_documents;
 mod write_order;
 mod write_rollback;
 

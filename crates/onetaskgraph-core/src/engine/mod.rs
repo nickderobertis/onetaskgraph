@@ -1667,8 +1667,7 @@ pub enum EngineError {
     /// Refused whatever `--recreate` says: the issue is there, so creating another would leave
     /// two, and it is recorded by one command rather than replaced.
     #[error(
-        "{item} was last copied to {held}, which source {destination} holds but does not record          as a document, so a copy would leave it as a task and create a second one
-         next: run `onetaskgraph sources migrate {destination} --document-title <TITLE_TEMPLATE>`,          giving the label that issue's title carries around `{{{{ title }}}}`, then copy again."
+        "{item} was last copied to {held}, which source {destination} holds but does not record as a document, so a copy would leave it as a task and create a second one\nnext: run `onetaskgraph sources migrate {destination} --document-title <TITLE_TEMPLATE>`, giving the label that issue's title carries around `{{{{ title }}}}`, then copy again."
     )]
     DocumentUnrecorded {
         /// The document being copied.
@@ -1681,8 +1680,7 @@ pub enum EngineError {
 
     /// A title template that is the title and nothing more was given to record documents by.
     #[error(
-        "the title template {title:?} has no text of its own, so it would match every item
-         next: give the label the documents' titles carry around `{{{{ title }}}}`.",
+        "the title template {title:?} has no text of its own, so it would match every item\nnext: give the label the documents' titles carry around `{{{{ title }}}}`.",
         title = .title.as_str()
     )]
     TitleTemplateAddsNothing {
@@ -1692,8 +1690,7 @@ pub enum EngineError {
 
     /// An item to leave alone in a migration is another source's.
     #[error(
-        "--except names {item}, which is not an item of source {source_name}
-         next: name an item as {source_name}:<ID>, as `--dry-run` lists it."
+        "--except names {item}, which is not an item of source {source_name}\nnext: name an item as {source_name}:<ID>, as `--dry-run` lists it."
     )]
     ExceptElsewhere {
         /// The item named.

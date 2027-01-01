@@ -275,3 +275,15 @@ budgets:
     unit: bytes
     direction: max
     threshold: 1000000
+  - id: linear-plan-document-read-requests
+    description: >-
+      The requests a Linear workspace that keeps plans as issues receives when a person or the
+      engine lists one plan's documents once and finds one of them by its origin once. An inner
+      measure: what is felt is the hourly allowance a host's managers share, which no check may
+      spend. The detail gives each operation's requests, by query.
+    labels: [linear]
+    measure: reported
+    command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-linear-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-linear-e2e"]
+    unit: requests
+    direction: max
+    threshold: 3

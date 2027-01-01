@@ -101,6 +101,12 @@ pub fn recorded(budget: &str) -> Result<(f64, Option<String>), String> {
     })?;
     let recorded: serde_json::Value = serde_json::from_str(&text)
         .map_err(|error| format!("{budget}: {} is not JSON ({error})", path.display()))?;
+    let (plan_document_reads, workload) = crate::budget_runner::PLAN_DOCUMENT_READS;
+    if budget == plan_document_reads {
+        return onetaskgraph_e2e_support::titled_documents::recorded_reads(&recorded, workload)
+            .map(|(value, detail)| (value, Some(detail)))
+            .map_err(|reason| format!("{budget}: {reason}"));
+    }
     let absolute = crate::cache_budget::ABSOLUTE
         .iter()
         .find(|(id, _, _)| *id == budget);
