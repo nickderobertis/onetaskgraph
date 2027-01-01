@@ -1519,6 +1519,13 @@ fn a_program_that_does_not_exist_is_reported_with_the_path_that_was_tried() {
 /// built, shipped or installed for the purpose.
 fn not_a_plugin(argument: &str) -> Result<SubprocessSource, SourceError> {
     let program = std::env::current_exe().expect("this test binary has a path");
+    // The child is given no environment (§3.1), so an instrumented one does not know where this
+    // run keeps its profiles and writes one where it stands: this crate's own directory, which the
+    // release journeys running beside coverage hold unchanged between a build and its publication.
+    // Coverage runs each test in a process of its own, so no other test moves with this one.
+    if std::env::var_os("LLVM_PROFILE_FILE").is_some() {
+        std::env::set_current_dir(std::env::temp_dir()).expect("the temporary directory");
+    }
     SubprocessSource::connect(
         &program.to_string_lossy(),
         &[argument.to_owned()],
