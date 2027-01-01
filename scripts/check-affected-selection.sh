@@ -74,6 +74,17 @@ case "${OS:-}${OSTYPE:-}" in
     exit 0
     ;;
 esac
+# Absolute, because it runs inside the scratch clone, where a relative PATH entry such as a
+# virtualenv's resolves to nothing (AGENTS.md).
+PYTHON="$(command -v python3)" || {
+  echo "check-affected-selection: python3 is not on PATH; next: install Python 3, then re-run." >&2
+  exit 1
+}
+case "$PYTHON" in
+  /*) ;;
+  *) PYTHON="$(cd "$(dirname "$PYTHON")" && pwd)/$(basename "$PYTHON")" ;;
+esac
+readonly PYTHON
 # From scripts/plugin-crates.sh, so a plugin added later is covered without an edit here.
 # llmlint: ignore[boundary_inputs_validated] these names are not external input:
 # scripts/plugin-crates.sh reads them from this repository's own committed
@@ -131,6 +142,9 @@ cp -a "$ROOT/node_modules" "$scratch/repo/node_modules"
 
 git -C "$scratch/repo" config user.email "check-affected-selection@invalid"
 git -C "$scratch/repo" config user.name "check-affected-selection"
+# Part of the tree every case starts from, so it is in no case's diff.
+"$PYTHON" "$ROOT/scripts/drop-runtime-inputs.py" "$scratch/repo"
+git -C "$scratch/repo" commit --quiet --no-verify -am "test: key nothing this guard caches"
 
 # `nx show projects` is a graph query, so keep it away from the daemon and the shared
 # cache — a stale daemon answering for a different tree is precisely the failure mode
@@ -138,6 +152,8 @@ git -C "$scratch/repo" config user.name "check-affected-selection"
 # the native workspace state the outer sweep locks, and the default puts it in .nx/ under
 # whichever workspace root Nx picked.
 export NX_DAEMON=false
+# And each Nx here loads its plugins itself rather than starting a process for each.
+export NX_ISOLATE_PLUGINS=false
 export NX_CACHE_DIRECTORY="$scratch/nx-cache"
 export NX_WORKSPACE_DATA_DIRECTORY="$scratch/nx-workspace-data"
 # The caller's invocation chain belongs to another workspace. Each independent phase
@@ -180,7 +196,7 @@ select_after_editing() {
   fi
   # tr: the caller compares these names line for line, which a trailing CR defeats.
   if ! printf '%s' "$raw" \
-    | python3 -c '
+    | "$PYTHON" -c '
 import json, sys
 projects = json.load(sys.stdin)
 if not isinstance(projects, list) or not all(isinstance(n, str) for n in projects):
@@ -388,33 +404,17 @@ for lane_input in \
 done
 # Run the real Linux job over that diff with disposable target commands, keeping CI and Nx
 # real: the asset journey is selected by the graph and the main session by the job, and a
-# failure of the main session the job added must fail the job as well. Nothing is cached here, so
-# the runtime inputs go too: they are commands Nx runs to key a result, and they select nothing.
+# failure of the main session the job added must fail the job as well.
 for outcome in success failure; do
-  (cd "$scratch/repo" && python3 - "$outcome" <<'PYTARGETS'
+  (cd "$scratch/repo" && "$PYTHON" - "$outcome" <<'PYTARGETS'
 import json
 import pathlib
 import subprocess
 import sys
 
-def keyed_by_files(inputs):
-    return [entry for entry in inputs if not (isinstance(entry, dict) and "runtime" in entry)]
-
-def without_runtime_inputs(document, targets):
-    named = document.get("namedInputs", {})
-    for name, inputs in named.items():
-        named[name] = keyed_by_files(inputs)
-    for target in document.get(targets, {}).values():
-        if "inputs" in target:
-            target["inputs"] = keyed_by_files(target["inputs"])
-
-workspace = json.loads(pathlib.Path("nx.json").read_text(encoding="utf-8"))
-without_runtime_inputs(workspace, "targetDefaults")
-pathlib.Path("nx.json").write_text(json.dumps(workspace), encoding="utf-8")
 for name in subprocess.check_output(["git", "ls-files", "*project.json"], text=True).splitlines():
     path = pathlib.Path(name)
     project = json.loads(path.read_text(encoding="utf-8"))
-    without_runtime_inputs(project, "targets")
     for name, target in project.get("targets", {}).items():
         if target.get("executor") == "nx:run-commands":
             failing = (sys.argv[1] == "failure"
