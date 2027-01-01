@@ -104,7 +104,6 @@ impl Listed {
     }
 }
 
-/// One item of a listing.
 #[derive(Clone)]
 struct Row {
     id: NativeId,
@@ -231,7 +230,6 @@ fn created_at(content: &Value) -> Result<DateTime<Utc>, SourceError> {
     })
 }
 
-/// The id of the board item `node`.
 fn board_item_id(node: &Value) -> Result<BoardItemId, SourceError> {
     Ok(BoardItemId(required_str(node, "id")?.to_owned()))
 }
