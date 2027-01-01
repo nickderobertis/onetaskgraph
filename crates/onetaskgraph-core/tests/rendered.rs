@@ -721,6 +721,38 @@ async fn an_in_memory_task_and_document_take_a_rendering_and_keep_no_answers() {
             .as_str(),
         regenerated.body_digest.as_str()
     );
+
+    // A rendering whose template states a title template records it as the document's metadata,
+    // beside the content, and titles nothing here.
+    let stating = format!(
+        "---\nonetaskgraph_template: 1\ntitle_template: \"NOTE: {{{{ title }}}}\"\n---\n{BASE}"
+    );
+    let titled = fixture
+        .engine
+        .render_document(
+            &document.id,
+            &RenderRequest {
+                template: RenderTemplate::Given(TemplateInput::Loader(fixture.loader(&stating))),
+                ..request
+            },
+        )
+        .await
+        .unwrap();
+    assert!(titled.changed);
+    let read = fixture
+        .engine
+        .document(&document.id)
+        .await
+        .unwrap()
+        .items
+        .remove(0)
+        .item;
+    assert_eq!(
+        read.metadata["onetaskgraph.title_template"],
+        json!("NOTE: {{ title }}")
+    );
+    assert_eq!(read.title, "Memo");
+    assert_eq!(read.content.as_deref(), Some(titled.body.as_str()));
 }
 
 #[tokio::test]

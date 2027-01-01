@@ -275,12 +275,13 @@ budgets:
     unit: bytes
     direction: max
     threshold: 1000000
+  # llmlint: ignore[budgets_track_product_owner_outcomes] The user ruled that every store operation the engine uses carries its own per-backend request bound, and the task registering this one states its target and workload; an hourly, point or whole-command total cannot show one operation's requests regressing, which is what this bound is for.
   - id: linear-plan-document-read-requests
     description: >-
       The requests a Linear workspace that keeps plans as issues receives when a person or the
-      engine lists one plan's documents once and finds one of them by its origin once. An inner
-      measure: what is felt is the hourly allowance a host's managers share, which no check may
-      spend. The detail gives each operation's requests, by query.
+      engine lists one plan's documents once and finds one of them by its origin once, by query in
+      the detail. An inner measure: what is felt is the hourly allowance a host's managers share,
+      which no check may spend.
     labels: [linear]
     measure: reported
     command: ["cargo", "test", "--quiet", "-p", "onetaskgraph-linear-e2e", "--all-features", "--locked", "--test", "e2e", "--", "budget_runner::report", "--exact", "--nocapture", "../../target/debug/telemetry/onetaskgraph-linear-e2e"]

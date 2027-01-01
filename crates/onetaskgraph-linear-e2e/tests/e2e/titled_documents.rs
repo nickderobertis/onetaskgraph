@@ -92,6 +92,34 @@ fn a_migration_of_a_workspace_holding_linear_documents_sends_nothing() {
     assert!(plan.tracker.document_titled("Rollout").is_some());
 }
 
+/// A Linear document regenerated from a template that states a title template keeps it as the one
+/// more entry of its metadata, beside its new content, and keeps its own title.
+#[test]
+fn a_linear_document_rendered_again_keeps_the_title_template_as_metadata() {
+    let plan = plan_over(empty(), "project");
+    let document = plan.document("Rollout", None);
+    let at = plan.copy().at(&document);
+    let held = |id: &str| plan.ok(&["document", "show", id])["items"][0]["item"].clone();
+    assert_eq!(held(&at)["metadata"].get(journeys::TITLE_TEMPLATE), None);
+
+    let rendered = plan.render(&at, Some("SPIKE: {{ title }}"));
+    assert_eq!(rendered["changed"], true, "{rendered:#}");
+    let read = held(&at);
+    assert_eq!(
+        read["metadata"][journeys::TITLE_TEMPLATE],
+        "SPIKE: {{ title }}"
+    );
+    assert_eq!(read["title"], "Rollout");
+    assert_eq!(
+        plan.tracker.document_titled("Rollout").as_deref(),
+        Some(journeys::native(&at))
+    );
+    // Rendered again unchanged, it is written nothing.
+    let mark = plan.tracker.served_count();
+    plan.render(&at, Some("SPIKE: {{ title }}"));
+    assert_eq!(plan.writes_since(mark), Vec::new());
+}
+
 #[test]
 fn a_copy_over_an_unrecorded_document_is_refused() {
     journeys::a_copy_over_an_unrecorded_document_is_refused(&plan());
