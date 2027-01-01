@@ -10,13 +10,10 @@ authors.workspace = true
 
 [dependencies]
 onetaskgraph-live.workspace = true
-# llmlint: ignore-block[new_command_or_client_gets_its_own_project] The existing scheduled janitor owns both hosted sweeps; this adds a source to that cleanup command, following its GitHub plugin dependency.
+# llmlint: ignore-block[new_command_or_client_gets_its_own_project] The existing scheduled janitor owns both hosted sweeps; this adds a source to that cleanup command.
 onetaskgraph-linear.workspace = true
 # llmlint: ignore-end[new_command_or_client_gets_its_own_project]
 onetaskgraph-github-live.workspace = true
-# Nothing here calls it: `tests/schema.rs` holds this crate's GraphQL to the schema that plugin
-# pins, and this edge is what re-runs that when the pin moves.
-onetaskgraph-github-projects.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true

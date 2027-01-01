@@ -176,6 +176,12 @@ test("real Nx over the four jobs keeps the recorded v0.13.3 release hashes excep
   );
 });
 
+// The janitor's Cargo edge to the GitHub Projects plugin went when its last use of that crate did.
+// It still reads the one file of the plugin its own suite compiles in, the pinned schema.
+const janitor = "onetaskgraph-live-janitor";
+const unlinkedPlugin = "crates/onetaskgraph-github-projects/";
+const pinnedSchema = `${unlinkedPlugin}tests/fixtures/schema.graphql`;
+
 test("Nx's own hash file details retain every original cached target's file input", () => {
   const baselines = [baseline, currentInputBase].map((ref, index) => {
     const dir = fixture(`base-${index}`, ref);
@@ -195,6 +201,8 @@ test("Nx's own hash file details retain every original cached target's file inpu
     "scripts/ci-pr-base.sh",
     ".github/macos-policy.mjs",
     ".github/policy/tests/policy.test.mjs",
+    // Held documents to the title prefix the store no longer has.
+    "scripts/check-design-prefix-spelling.sh",
     // Upstream PR #3875 replaces v1 with v4. Restore v1 only in this hash
     // fixture to prove its original path is still covered; v4 is mutated below.
     "crates/onetaskgraph-core/src/engine/boundary/onevcs-boundary-schema-v1.json",
@@ -293,6 +301,9 @@ test("Nx's own hash file details retain every original cached target's file inpu
           : tracked.filter((file) => names[runtime].has(file.split("/").at(-1))))
           covered.add(file);
       }
+      if (id.startsWith(`${janitor}:`))
+        for (const file of task.inputs.files)
+          if (file.startsWith(unlinkedPlugin) && file !== pinnedSchema) covered.add(file);
       const lost = task.inputs.files.filter(
         (file) => !covered.has(file) && !file.endsWith("/CHANGELOG.md"),
       );
@@ -894,7 +905,12 @@ test("real Nx preserves baseline affected routing for every manifest and lockfil
   for (const paths of [...manifests.map((path) => [path]), releaseFiles]) {
     const expected = affected(before, paths);
     const actual = affected(after, paths);
+    if (paths.every((path) => path.startsWith(unlinkedPlugin))) expected.delete(janitor);
     for (const project of expected)
       assert.ok(actual.has(project), `${paths.join(",")}: lost affected project ${project}`);
   }
+  assert.ok(
+    affected(after, [pinnedSchema]).has(janitor),
+    "the schema the janitor's suite compiles in selects it without the plugin edge",
+  );
 });
