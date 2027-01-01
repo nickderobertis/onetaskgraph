@@ -244,6 +244,8 @@ budgets:
     unit: writes
     direction: max
     threshold: 40
+  # llmlint: ignore-block[budgets_reuse_gate_telemetry] The suite's own recordings cannot judge these two: taken beside the other suites under coverage, an approval of 0.84 s measured 1.57 s, and GitHub's own latency leaves under a fifth of a second of the limit. So the manager of the plan these budgets come from ruled that test-linux times the two alone, with the ordinary binary, in the step that judges them; both take under ten seconds together.
+  # llmlint: ignore-block[budgets_track_product_owner_outcomes] The task registering these two requires each here by id, threshold and workload. They bound the seconds a person waits to approve a design and to launch a plan, which `github-approval-calls-points` — the token's GraphQL points for a whole approval flow — cannot show regressing.
   # Labelled `timed`: elapsed time, of which GitHub's own latency leaves under a fifth of a second
   # for the command. So `lane_runner.py budgets` times it itself, with the ordinary build of the
   # binary, just before it is judged, and judges it in test-linux alone, in the phase scripts/ci-job.sh
@@ -270,6 +272,8 @@ budgets:
     unit: seconds
     direction: max
     threshold: 1
+  # llmlint: ignore-end[budgets_track_product_owner_outcomes]
+  # llmlint: ignore-end[budgets_reuse_gate_telemetry]
   - id: github-approval-calls-points
     description: >-
       Modelled GitHub GraphQL points of one complete plan design approval, its review task's creation and resolution included, on a 2,000-item board, screened or not. It protects every manager's share of the board token.

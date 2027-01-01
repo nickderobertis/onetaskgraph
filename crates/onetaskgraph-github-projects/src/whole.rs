@@ -174,7 +174,6 @@ fn malformed(message: impl Into<String>) -> SourceError {
     }
 }
 
-/// The id `node` carries.
 fn id_of(node: &Value) -> Result<NativeId, SourceError> {
     required_str(node, "id").map(NativeId::from)
 }
@@ -1018,7 +1017,6 @@ fn plan_variables() -> Map<String, Value> {
     .collect()
 }
 
-/// Bind a slot called `name` to each of `ids`.
 fn slotted(variables: &mut Map<String, Value>, name: &str, ids: &[&NativeId]) {
     for (at, id) in ids.iter().enumerate() {
         variables.insert(format!("{name}{at}"), json!(id));

@@ -397,6 +397,74 @@ fn a_held_plan_is_the_last_one_read_and_asks_the_board_nothing() {
 }
 
 #[test]
+fn a_check_of_a_plans_reviews_keeps_what_a_private_source_last_said_of_it() {
+    let board = held();
+    board.github.set_metadata(
+        "STEP-2",
+        "onetaskgraph.copied_destination_version",
+        json!("sha256:00"),
+    );
+    let recording = json!({"plugin": "in-memory", "config": {"tasks": [{
+        "id": "V-1", "title": "Something private", "labels": [],
+        "status": {"category": "todo", "name": "Todo"},
+        "metadata": {"onetaskgraph.depended_on_by": {
+            "board:STEP-2": {"id": "board:STEP-2", "kind": "task"}}},
+    }]}});
+    let silent = json!({"plugin": "in-memory", "config": {"tasks": []}});
+    // Its credential is nowhere, so it cannot be asked.
+    let unreachable = json!({"plugin": "github-projects", "config": {
+        "owner": "nobody", "project_number": 1, "token_env": "NO_SUCH_TOKEN"}});
+    // What STEP-2 waits on in the vault, and whether the vault's word on it is missing.
+    let said = |reading: &onetaskgraph_core::ProjectReading| {
+        let step = id("STEP-2");
+        let edges = reading.edges_of(&step);
+        let waits = edges
+            .iter()
+            .any(|edge| edge.to.id.to_string() == "vault:V-1");
+        (waits, reading.unanswered.contains_key(&step))
+    };
+    for (vault, then, last) in [
+        (&recording, &silent, (true, false)),
+        (&unreachable, &recording, (false, true)),
+    ] {
+        board.with_vault(vault);
+        assert_eq!(said(&board.read()), last);
+        // The board has moved, so the check holds a new reading, and the vault would now say
+        // otherwise: what it said is what a launch finds held until one asks it again.
+        board.with_vault(then);
+        board
+            .github
+            .edit_title("STEP-1", &format!("After {last:?}"));
+        let answer = board.timed(
+            &[
+                "project",
+                "attestation",
+                "check-all",
+                "board:PLAN-1",
+                "--require",
+                "plan-review=bar-1",
+                "--json",
+            ],
+            "",
+        );
+        let answer: Value = serde_json::from_slice(&answer.output.stdout).expect("JSON");
+        assert_eq!(
+            answer["entries"].as_array().map(Vec::len),
+            Some(5),
+            "{answer}"
+        );
+        let held = board.held().expect("the plan is held");
+        assert_eq!(held.tasks[0].item.title, format!("After {last:?}"));
+        assert_eq!(said(&held), last);
+        assert_ne!(
+            said(&board.read()),
+            last,
+            "a read of the plan asks it again"
+        );
+    }
+}
+
+#[test]
 fn a_plan_of_more_items_than_a_page_is_read_whole_and_then_light() {
     // Held past one page whole, and then past one page light.
     for (tasks, whole, light) in [(60, 2, 1), (120, 3, 2)] {

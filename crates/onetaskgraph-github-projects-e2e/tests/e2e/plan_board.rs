@@ -75,6 +75,8 @@ pub(super) struct Shape {
 pub(super) struct PlanBoard {
     /// A host that holds what it reads of the board, as a host's own configuration has it.
     pub sandbox: Sandbox,
+    /// The sources that host configures.
+    sources: Value,
     /// Another host reading the same board and holding nothing: what every answer is compared
     /// with.
     pub plain: Sandbox,
@@ -216,10 +218,11 @@ impl PlanBoard {
         }
         let cache = cache.unwrap_or_else(|| sandbox.subdirectory("board-cache"));
         sandbox.secrets_file("GITHUB_PROJECTS_FIXTURE_TOKEN=test-token\n");
-        sandbox.project_document(&document(&json!({
+        let sources = json!({
             "board": {"plugin": "github-projects", "config": config,
                       "cache": {"enabled": true, "dir": cache}},
-        })));
+        });
+        sandbox.project_document(&document(&sources));
         let plain = Sandbox::new();
         plain.secrets_file("GITHUB_PROJECTS_FIXTURE_TOKEN=test-token\n");
         plain.project_document(&document(&json!({
@@ -227,12 +230,21 @@ impl PlanBoard {
         })));
         Self {
             sandbox,
+            sources,
             plain,
             github,
             cache,
             profiled: true,
             binary: onetaskgraph_e2e_support::binary().to_path_buf(),
         }
+    }
+
+    /// Configure `vault` beside the board, a source declared private.
+    pub fn with_vault(&self, vault: &Value) {
+        let mut sources = self.sources.clone();
+        sources["vault"] = vault.clone();
+        sources["vault"]["visibility"] = json!("private");
+        self.sandbox.project_document(&document(&sources));
     }
 
     /// Every task, the project and the design reviewed, and the design approved.
