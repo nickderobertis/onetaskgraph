@@ -852,6 +852,12 @@ pub fn dry_run_variables(document: &str) -> Value {
         bind(&format!("origin{slot}"), json!(true));
         bind(&format!("itemsAfter{slot}"), Value::Null);
     }
+    for slot in 0..onetaskgraph_github_projects::REPOSITORY_BATCH {
+        bind(&format!("ask{slot}"), json!(true));
+    }
+    bind("before", Value::Null);
+    bind("unindexed", json!("-title:*"));
+    bind("bucketed", json!(true));
     bind("statusName", json!("Status"));
     bind("project", json!("node-count-reconciliation"));
     bind("children", json!(true));

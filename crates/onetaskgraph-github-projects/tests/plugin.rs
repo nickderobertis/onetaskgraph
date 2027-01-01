@@ -2432,6 +2432,30 @@ fn answer(state: &Arc<Mutex<State>>, query: &str, variables: &Value) -> Value {
         );
         return json!({"node":{"__typename":"Issue","comments":comments}});
     }
+    if let Some(answer) = listed_items(&mut state, query, variables, asked) {
+        return answer;
+    }
+    if query == onetaskgraph_github_projects::graphql::REPOSITORIES {
+        let mut answer = serde_json::Map::new();
+        for slot in (0..).take_while(|slot| variables[format!("ask{slot}")].is_boolean()) {
+            if variables[format!("ask{slot}")] == true {
+                let slug = format!(
+                    "{}/{}",
+                    variables[format!("owner{slot}")].as_str().unwrap(),
+                    variables[format!("name{slot}")].as_str().unwrap()
+                );
+                answer.insert(
+                    format!("r{slot}"),
+                    if slug.ends_with("/missing") {
+                        Value::Null
+                    } else {
+                        json!({"id":repository_node_id(&slug),"nameWithOwner":slug})
+                    },
+                );
+            }
+        }
+        return Value::Object(answer);
+    }
     if query.contains("repository(owner:$owner,name:$name)") {
         // GitHub declares both arguments `String!`, so a lookup arriving without them is
         // a malformed request from the source under test, named rather than answered.
@@ -3051,6 +3075,138 @@ fn answer(state: &Arc<Mutex<State>>, query: &str, variables: &Value) -> Value {
     let root = if open_only { "openItems" } else { "owner" };
     json!({root:{"projectV2":{"id":"PVT_board","title":"Roadmap","fields":state.fields(),
         "items":{"nodes":nodes,"pageInfo":{"hasNextPage":end < visible,"endCursor":end.to_string()}}}}})
+}
+
+/// Each document a listing naming no project sends, answered over this board's items — or `None`
+/// for a document that is none of them. The index gaps GitHub leaves are the shared e2e board's to
+/// model; here every filter and the search know every item the connection lists.
+fn listed_items(state: &mut State, query: &str, variables: &Value, asked: Asked) -> Option<Value> {
+    use onetaskgraph_github_projects::graphql;
+    let page = |name: &str| variables[name].as_u64().expect("a page size") as usize;
+    let at = |name: &str| {
+        variables[name]
+            .as_str()
+            .map(|cursor| cursor.parse::<usize>().expect("a numeric cursor"))
+    };
+    let light = |item: &Item| match item.typename {
+        "PullRequest" => json!({"__typename":"PullRequest"}),
+        "DraftIssue" => {
+            json!({"__typename":"DraftIssue","id":item.content_id,"title":item.title})
+        }
+        _ => json!({"__typename":"Issue","id":item.content_id,"title":item.title,
+                    "parent":item.parent.as_ref().map(|id| json!({"id":id})),
+                    "subIssuesSummary":{"total":item.sub_issues}}),
+    };
+    let asks_for = |filter: &str, item: &Item| match filter {
+        "no:parent-issue" => item.parent.is_none(),
+        "title:\"DESIGN: *\"" => item.title.to_lowercase().starts_with("design: "),
+        "-title:*" => false,
+        other => panic!("a filter no listing sends: {other}"),
+    };
+    let searched = |state: &mut State| {
+        let search = variables["search"].as_str().expect("a search").to_owned();
+        state.searches.push(search.clone());
+        let filter = match search.as_str() {
+            "project:octo-org/7 is:issue no:parent-issue sort:created-desc" => "no:parent-issue",
+            "project:octo-org/7 is:issue in:title \"DESIGN:\" sort:created-desc" => {
+                "title:\"DESIGN: *\""
+            }
+            other => panic!("a search no listing sends: {other}"),
+        };
+        let visible = state.items.len().saturating_sub(state.lagging_reads);
+        let matched: Vec<Value> = state.items[..visible]
+            .iter()
+            .rev()
+            .filter(|item| item.listed && item.typename == "Issue" && asks_for(filter, item))
+            .map(&light)
+            .collect();
+        let from = at("after").unwrap_or(0);
+        let end = (from + page("first")).min(matched.len());
+        json!({"issueCount":matched.len(),"nodes":matched[from.min(end)..end],
+               "pageInfo":{"hasNextPage":end < matched.len(),"endCursor":end.to_string()}})
+    };
+    let listed = state
+        .items_connection_behind_from
+        .unwrap_or(state.items.len())
+        .min(state.items.len())
+        .saturating_sub(state.lagging_reads);
+    let shown: Vec<Item> = state.items[..listed]
+        .iter()
+        .filter(|item| item.listed && item.on_this_board)
+        .cloned()
+        .collect();
+    let rows = |items: &[&Item]| -> Vec<Value> {
+        items
+            .iter()
+            .map(|item| json!({"id":item.item_id,"content":light(item)}))
+            .collect()
+    };
+    let answered = |name: &str| -> Vec<&Item> {
+        let filter = variables[name].as_str().expect("a filter");
+        shown.iter().filter(|item| asks_for(filter, item)).collect()
+    };
+    let forward = |kept: &[&Item], from: usize| {
+        let end = (from + page("first")).min(kept.len());
+        json!({"totalCount":kept.len(),"nodes":rows(&kept[from.min(end)..end]),
+               "pageInfo":{"hasNextPage":end < kept.len(),"endCursor":end.to_string()}})
+    };
+    Some(match query {
+        graphql::LISTED_ITEMS => {
+            let newest: Vec<&Item> = shown
+                .iter()
+                .skip(shown.len().saturating_sub(page("first")))
+                .collect();
+            let mut board = json!({"id":"PVT_board","matching":forward(&answered("filter"), 0),
+                                   "newest":{"nodes":rows(&newest)}});
+            if variables["bucketed"] == true {
+                board["unindexed"] = forward(&answered("unindexed"), 0);
+            }
+            json!({"listedItems":{"projectV2":board},"search":searched(state)})
+        }
+        graphql::LISTED_FORWARD => json!({"listedItems":{"projectV2":{"id":"PVT_board",
+            "items":forward(&answered("filter"), at("after").expect("a cursor"))}}}),
+        graphql::LISTED_BACKWARD => {
+            let kept = answered("filter");
+            let end = at("before").unwrap_or(kept.len());
+            let start = end.saturating_sub(page("first"));
+            json!({"listedItems":{"projectV2":{"id":"PVT_board","items":{
+                "nodes":rows(&kept[start..end]),
+                "pageInfo":{"hasPreviousPage":start > 0,"startCursor":start.to_string()}}}}})
+        }
+        graphql::LISTED_SEARCH => json!({"search":searched(state)}),
+        graphql::LISTED_BODIES | graphql::LISTED_DETAILS => {
+            let options = state.options();
+            let bodies = query == graphql::LISTED_BODIES;
+            let mut answer = serde_json::Map::new();
+            for slot in (0..).take_while(|slot| variables[format!("send{slot}")].is_boolean()) {
+                if variables[format!("send{slot}")] == false {
+                    continue;
+                }
+                let id = variables[format!("id{slot}")].as_str().expect("an id");
+                let held = state.items.iter().find(|item| {
+                    id == if bodies {
+                        &item.content_id
+                    } else {
+                        &item.item_id
+                    }
+                });
+                answer.insert(
+                    format!("i{slot}"),
+                    match held {
+                        None => Value::Null,
+                        Some(item) if bodies => json!({"__typename":"Issue","id":item.content_id,
+                            "body":item.body.clone().unwrap_or_default()}),
+                        Some(item) => json!({"__typename":"ProjectV2Item","id":item.item_id,
+                            "updatedAt":item.item_updated_at,
+                            "fieldValues":item.field_values(&options),
+                            "content":item.content(asked)}),
+                    },
+                );
+            }
+            Value::Object(answer)
+        }
+        _ => return None,
+    })
 }
 
 /// The far ends a dependency read selects, each as the `Related` fragment reads one.
@@ -4170,7 +4326,9 @@ fn committed_server() -> String {
                 .unwrap()
                 .as_array()
                 .unwrap();
-            let body = if query.contains("search(query:$search") {
+            let body = if let Some(listed) = committed_listing(&board, query, variables) {
+                json!({ "data": listed })
+            } else if query.contains("search(query:$search") {
                 let search = variables["search"].as_str().expect("a search query");
                 let wanted = IssueSearch::parse(
                     search
@@ -4231,6 +4389,49 @@ fn committed_server() -> String {
         }
     });
     format!("http://{address}/graphql")
+}
+
+/// What a listing naming no project reads, answered from the committed board's own items — whose
+/// every project is one of its items filed under nothing — or `None` for any other document.
+fn committed_listing(board: &Value, query: &str, variables: &Value) -> Option<Value> {
+    use onetaskgraph_github_projects::graphql;
+    let items = board
+        .pointer("/data/owner/projectV2/items/nodes")?
+        .as_array()?;
+    if query == graphql::LISTED_ITEMS {
+        assert_eq!(variables["filter"], "no:parent-issue");
+        let unfiled: Vec<&Value> = items
+            .iter()
+            .filter(|node| node.pointer("/content/parent").is_none_or(Value::is_null))
+            .collect();
+        let ended = json!({"hasNextPage":false,"endCursor":null});
+        return Some(json!({
+            "listedItems":{"projectV2":{"id":"PVT_board",
+                "matching":{"totalCount":unfiled.len(),"nodes":unfiled,"pageInfo":ended},
+                "newest":{"nodes":items}}},
+            "search":{"issueCount":0,"nodes":[],"pageInfo":ended}}));
+    }
+    let named = match query {
+        graphql::LISTED_BODIES => "/content/id",
+        graphql::LISTED_DETAILS => "/id",
+        _ => return None,
+    };
+    let mut answer = serde_json::Map::new();
+    for slot in (0..).take_while(|slot| variables[format!("send{slot}")] == true) {
+        let held = items
+            .iter()
+            .find(|node| node.pointer(named) == Some(&variables[format!("id{slot}")]))
+            .expect("an item this board listed");
+        answer.insert(
+            format!("i{slot}"),
+            if query == graphql::LISTED_BODIES {
+                held["content"].clone()
+            } else {
+                held.clone()
+            },
+        );
+    }
+    Some(Value::Object(answer))
 }
 
 async fn selected_tasks(source: &dyn TaskSource, query: &TaskQuery) -> Vec<String> {
@@ -5105,7 +5306,7 @@ async fn the_work_one_projects_read_does_is_that_projects_size_and_not_the_board
 }
 
 #[tokio::test]
-async fn the_projects_a_board_holds_come_from_a_search_scoped_to_it_and_not_from_its_items() {
+async fn the_projects_a_board_holds_come_from_a_narrowed_listing_and_not_from_its_items() {
     // An orphan task is on this board too, so `parent` really is doing the work of telling
     // a project from a task: GitHub accepts `-has:parent` as a search qualifier and
     // silently ignores it, which is why the discriminator cannot live in the search.
@@ -5130,8 +5331,8 @@ async fn the_projects_a_board_holds_come_from_a_search_scoped_to_it_and_not_from
     );
     assert_eq!(
         items.searches(),
-        ["project:octo-org/7 is:issue"],
-        "one search, scoped to the configured board"
+        ["project:octo-org/7 is:issue no:parent-issue sort:created-desc"],
+        "one search, scoped to the configured board, for what its items are behind on"
     );
 }
 
@@ -5452,7 +5653,10 @@ async fn a_board_of_more_than_one_page_of_projects_and_of_tasks_is_read_complete
     let listed = selected_projects(many.as_ref(), &ProjectQuery::default()).await;
     assert_eq!(listed.len(), 10, "the caller asked for a page of ten");
     assert!(
-        fixture.requests("search") >= 2,
+        fixture
+            .documents()
+            .iter()
+            .any(|document| document.contains("after:$after,query:$filter")),
         "a board of 140 projects is two pages of GitHub's own maximum"
     );
 
@@ -20007,13 +20211,20 @@ async fn a_project_or_document_text_with_no_searchable_words_is_refused_before_a
             .await,
         Vec::<String>::new()
     );
-    assert_eq!(fixture.searches(), ["project:octo-org/7 is:issue"]);
+    assert_eq!(
+        fixture.searches(),
+        ["project:octo-org/7 is:issue no:parent-issue sort:created-desc"]
+    );
     let fixture = board_with_documents();
     let documents = source(&fixture);
     TextSearch::documents(ProjectFilter::Any, "   ", TextFields::Title)
         .selected(documents.as_ref())
         .await;
-    assert_eq!(fixture.requests("board"), 1);
+    assert_eq!(
+        fixture.searches(),
+        ["project:octo-org/7 is:issue in:title \"DESIGN:\" sort:created-desc"]
+    );
+    assert_eq!(fixture.board_item_reads(), Vec::<String>::new());
 }
 
 #[tokio::test]
