@@ -388,7 +388,8 @@ for lane_input in \
 done
 # Run the real Linux job over that diff with disposable target commands, keeping CI and Nx
 # real: the asset journey is selected by the graph and the main session by the job, and a
-# failure of the main session the job added must fail the job as well.
+# failure of the main session the job added must fail the job as well. Nothing is cached here, so
+# the runtime inputs go too: they are commands Nx runs to key a result, and they select nothing.
 for outcome in success failure; do
   (cd "$scratch/repo" && python3 - "$outcome" <<'PYTARGETS'
 import json
@@ -396,9 +397,24 @@ import pathlib
 import subprocess
 import sys
 
+def keyed_by_files(inputs):
+    return [entry for entry in inputs if not (isinstance(entry, dict) and "runtime" in entry)]
+
+def without_runtime_inputs(document, targets):
+    named = document.get("namedInputs", {})
+    for name, inputs in named.items():
+        named[name] = keyed_by_files(inputs)
+    for target in document.get(targets, {}).values():
+        if "inputs" in target:
+            target["inputs"] = keyed_by_files(target["inputs"])
+
+workspace = json.loads(pathlib.Path("nx.json").read_text(encoding="utf-8"))
+without_runtime_inputs(workspace, "targetDefaults")
+pathlib.Path("nx.json").write_text(json.dumps(workspace), encoding="utf-8")
 for name in subprocess.check_output(["git", "ls-files", "*project.json"], text=True).splitlines():
     path = pathlib.Path(name)
     project = json.loads(path.read_text(encoding="utf-8"))
+    without_runtime_inputs(project, "targets")
     for name, target in project.get("targets", {}).items():
         if target.get("executor") == "nx:run-commands":
             failing = (sys.argv[1] == "failure"

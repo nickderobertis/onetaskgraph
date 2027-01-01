@@ -59,14 +59,34 @@ unset GH_PROJECTS_TOKEN LINEAR_API_KEY ONETASKGRAPH_LIVE_REQUIRED
 unset ONETASKGRAPH_TESTS_UNDER_COVERAGE ONETASKGRAPH_DISTRIBUTION_UNDER_RELATIVE_INTERPRETER
 
 # Every run-commands target becomes a recorder that succeeds, uncached; `FAILING` names the
-# one task (`project:target`) that fails instead.
+# one task (`project:target`) that fails instead. Runtime inputs go with the cache: they are
+# commands Nx runs to key a result, so here each recipe would run every one to key nothing. They
+# select no project either; the file inputs, which do, stay.
 record_targets() {
   (cd "$REPO" && FAILING="${1:-}" "$PYTHON" - <<'PY'
 import json, os, subprocess
 failing = os.environ["FAILING"]
+
+def keyed_by_files(inputs):
+    return [entry for entry in inputs if not (isinstance(entry, dict) and "runtime" in entry)]
+
+def without_runtime_inputs(document, targets):
+    named = document.get("namedInputs", {})
+    for name, inputs in named.items():
+        named[name] = keyed_by_files(inputs)
+    for definition in document.get(targets, {}).values():
+        if "inputs" in definition:
+            definition["inputs"] = keyed_by_files(definition["inputs"])
+
+with open("nx.json", encoding="utf-8") as handle:
+    workspace = json.load(handle)
+without_runtime_inputs(workspace, "targetDefaults")
+with open("nx.json", "w", encoding="utf-8") as handle:
+    json.dump(workspace, handle, indent=2)
 for path in subprocess.check_output(["git", "ls-files", "*project.json"], text=True).split():
     with open(path, encoding="utf-8") as handle:
         project = json.load(handle)
+    without_runtime_inputs(project, "targets")
     name = project.get("name")
     for target, definition in project.get("targets", {}).items():
         if definition.get("executor") != "nx:run-commands":
